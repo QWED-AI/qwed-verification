@@ -174,7 +174,7 @@ def _walk(node, found, context, shipped):
                     # the pod's own manifest, so it is not the operator's.
                     if source == "shipped":
                         found.append((name, shipped_value, LITERAL))
-                    elif "valueFrom" in item and source is None:
+                    elif item.get("valueFrom") is not None and source is None:
                         found.append((name, f"valueFrom: {item['valueFrom']}", LITERAL))
                     else:
                         found.append((name, item.get("value"), here if context == LITERAL else context))
@@ -303,6 +303,9 @@ def _deploy_files():
     (".env.example", "OPENAI_MODEL='${OPENAI_MODEL}'\n", [("OPENAI_MODEL", "${OPENAI_MODEL}", LITERAL)]),
     (".env.example", "DATABASE_URL=x\nMODELS_DIR=/m\n", [("MODELS_DIR", "/m", SUBSTITUTES)]),
     (".env.example", "DATABASE_URL=x\nPORT=8000\n", []),
+    # valueFrom: null is no source at all.
+    ("deployment.yaml", "env:\n  - name: OPENAI_MODEL\n    value: ''\n    valueFrom: null\n",
+     [("OPENAI_MODEL", "", (KUBERNETES_ENV, ()))]),
     ("values.yaml", "llm:\n  modelName: custom-v1\n  deploymentName: d\n",
      [("modelName", "custom-v1", LITERAL), ("deploymentName", "d", LITERAL)]),
     (".env.example", "AZURE_OPENAI_DEPLOYMENTNAME=prod\n", [("AZURE_OPENAI_DEPLOYMENTNAME", "prod", SUBSTITUTES)]),
@@ -444,10 +447,12 @@ def test_every_model_setting_is_empty_or_refers_to_another_variable():
 def _without_variable_names(text):
     # ${MY_GPT4_MODEL} and $(MY_GPT4_MODEL) name a variable the operator
     # sets, not a model; a default after :- stays, so ${X:-gpt-4o} is read.
+    # Only an upper-case name that ends at }, ) or : is taken out: in any
+    # other shape, such as ${gpt-4}, the text is scanned as it is.
     return VARIABLE_NAME.sub(r"\1", text)
 
 
-VARIABLE_NAME = re.compile(r"(\$[{(])[A-Za-z_][A-Za-z0-9_]*")
+VARIABLE_NAME = re.compile(r"(\$[{(])[A-Z_][A-Z0-9_]*(?=[}):])")
 
 
 @pytest.mark.parametrize("text, names", [
@@ -455,6 +460,9 @@ VARIABLE_NAME = re.compile(r"(\$[{(])[A-Za-z_][A-Za-z0-9_]*")
     ("value: $(MY_GPT4_MODEL)\n", []),
     ("OPENAI_MODEL=${MY_MODEL:-gpt-4o}\n", ["gpt-4"]),
     ("model: gpt-4\n", ["gpt-4"]),
+    ("banner: '${gpt-4}'\n", ["gpt-4"]),
+    ("banner: '$(gpt4)'\n", ["gpt4"]),
+    ("OPENAI_MODEL=${MY_GPT4_MODEL-x}\n", ["GPT4"]),
 ])
 def test_the_name_scan_skips_variable_names_only(text, names):
     assert [m.group(0) for m in MODEL_NAME.finditer(_without_variable_names(text))] == names
