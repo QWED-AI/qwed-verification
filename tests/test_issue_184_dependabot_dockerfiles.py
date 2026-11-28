@@ -67,8 +67,9 @@ def _git_files(root):
         [GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=root, capture_output=True, check=False,
     )
-    if listed.returncode != 0:
-        return None
+    # In a checkout, a failed listing stops the test: the walk below would
+    # pass over tracked files in directories it skips.
+    assert listed.returncode == 0, listed.stderr.decode("utf-8", "replace")
     # os.fsdecode keeps a name that is not UTF-8 instead of failing, and a
     # file deleted from the working tree but still in the index is left out.
     names = [Path(os.fsdecode(raw)) for raw in listed.stdout.split(b"\0") if raw]
