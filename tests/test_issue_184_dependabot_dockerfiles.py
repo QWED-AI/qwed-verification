@@ -197,6 +197,19 @@ def test_in_a_checkout_the_search_reads_what_git_lists(tmp_path, monkeypatch):
     assert _dockerfile_directories() == {"/build", "/new"}
 
 
+def test_a_failed_git_listing_in_a_checkout_fails_the_search(tmp_path, monkeypatch):
+    def fake_run(args, **kwargs):
+        if "rev-parse" in args:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{tmp_path}\n", stderr="")
+        return subprocess.CompletedProcess(args, 128, stdout=b"", stderr=b"fatal: index file corrupt")
+
+    monkeypatch.setattr(sys.modules[__name__], "GIT", "git")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with pytest.raises(AssertionError, match="index file corrupt"):
+        _git_files(tmp_path)
+
+
 def test_the_repository_has_both_dockerfiles():
     assert {"/", "/docker/crosshair-sandbox"} <= _dockerfile_directories()
 
