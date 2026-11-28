@@ -69,7 +69,10 @@ def _git_files(root):
     )
     if listed.returncode != 0:
         return None
-    return [Path(name) for name in listed.stdout.decode("utf-8").split("\0") if name]
+    # os.fsdecode keeps a name that is not UTF-8 instead of failing, and a
+    # file deleted from the working tree but still in the index is left out.
+    names = [Path(os.fsdecode(raw)) for raw in listed.stdout.split(b"\0") if raw]
+    return [name for name in names if (Path(root) / name).is_file()]
 
 
 def _walked_files(root):
@@ -183,6 +186,11 @@ def test_in_a_checkout_the_search_reads_what_git_lists(tmp_path, monkeypatch):
     # git ignores; new/ is not tracked yet, and not ignored.
     git("add", "-f", "build/Dockerfile")
     git("add", ".gitignore")
+    # Tracked, then deleted from the working tree without staging it.
+    (tmp_path / "gone").mkdir()
+    (tmp_path / "gone" / "Dockerfile").write_text("FROM scratch\n")
+    git("add", "gone/Dockerfile")
+    (tmp_path / "gone" / "Dockerfile").unlink()
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
 
     assert _dockerfile_directories() == {"/build", "/new"}
