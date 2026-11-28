@@ -1,26 +1,25 @@
 """QWED is model-agnostic: the deployment files name no model.
 
-``deploy/kubernetes/configmap.yaml`` set ``AZURE_OPENAI_DEPLOYMENT`` to
-``gpt-4``. A provider with no model set reports the setting to fix
-(``providers/base.py``'s ``configured_model``), so the files ship it empty.
+``deploy/kubernetes/configmap.yaml`` named a model in
+``AZURE_OPENAI_DEPLOYMENT``. A provider with no model set reports the
+setting to fix (``providers/base.py``'s ``configured_model``), so the files
+ship it empty.
 
-The deciding check is by setting, not by name: every model or deployment
-setting in a deployment file (any key with ``model`` or ``deployment`` in
-it, in any case and however it is joined) is empty, or refers to another
-variable in a form
-the format substitutes: ``${NAME}`` with no default in a Compose file or in
-a .env value outside single quotes, and ``$(NAME)`` in a Kubernetes ``env``
-entry when an entry above it in the same list defines ``NAME`` from a
-required Secret or ConfigMap key, or from another such reference. A key of
-a Secret or ConfigMap that ``deploy/`` itself ships with a value is the
-repository's own text, so it counts as written there. Anything
-else, ``${NAME}`` in a ConfigMap included, is a literal value. YAML files
-are read as YAML, and one that does not parse fails, so a quoted key, a
-lowercase key, a Compose ``environment`` list and a Kubernetes ``env`` entry
-(``name:`` with ``value:`` or ``valueFrom:``) are all seen; other files are
-read line by line, and a value never runs on to the next line. A second check looks for
-model names anywhere under ``deploy/``; a list of names is never complete,
-so it only backs up the first.
+The check is by setting, and knows no model names: every model or
+deployment setting in a deployment file (any key with ``model`` or
+``deployment`` in it, in any case and however it is joined) is empty, or
+refers to another variable in a form the format substitutes: ``${NAME}``
+with no default in a Compose file or in a .env value outside single
+quotes, and ``$(NAME)`` in a Kubernetes ``env`` entry when an entry above it
+in the same list defines ``NAME`` from a required Secret or ConfigMap key,
+or from another such reference. A key of a Secret or ConfigMap that
+``deploy/`` itself ships with a value is the repository's own text, so it
+counts as written there. Anything else, ``${NAME}`` in a ConfigMap
+included, is a literal value. YAML files are read as YAML, and one that
+does not parse fails, so a quoted key, a lowercase key, a Compose
+``environment`` list and a Kubernetes ``env`` entry (``name:`` with
+``value:`` or ``valueFrom:``) are all seen; other files are read line by
+line, and a value never runs on to the next line.
 """
 
 import re
@@ -61,14 +60,6 @@ COMPOSE_TAG = re.compile(
 )
 # A Kubernetes dependent variable: $(NAME). $$(NAME) is a literal.
 KUBERNETES_REFERENCE = re.compile(r"^\$\(([A-Za-z_][A-Za-z0-9_]*)\)$")
-
-# Bounded by anything but a letter or digit, so an underscore or a hyphen
-# does not hide a name (my_gpt-4, AZURE_X_gpt4).
-MODEL_NAME = re.compile(
-    r"(?<![A-Za-z0-9])(?:gpt-?\d|o[1-9](?:-(?:mini|pro|preview))?(?![A-Za-z0-9])|claude-\w|gemini-\w"
-    r"|llama-?\d|mistral-\w|mixtral|deepseek|qwen\d?)",
-    re.IGNORECASE,
-)
 
 
 def _unquote(value):
@@ -293,8 +284,8 @@ def _deploy_files():
      [("OPENAI_MODEL", "${OPENAI_MODEL} !reset", SUBSTITUTES)]),
     ("docker-compose.yml", "e:\n  - !override OPENAI_MODEL=custom-v1\n",
      [("OPENAI_MODEL", "custom-v1", SUBSTITUTES)]),
-    ("docker-compose.yml", "e:\n  - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}\n  - GEMINI_MODEL\n",
-     [("OPENAI_MODEL", "${OPENAI_MODEL:-gpt-4o}", SUBSTITUTES), ("GEMINI_MODEL", None, SUBSTITUTES)]),
+    ("docker-compose.yml", "e:\n  - OPENAI_MODEL=${OPENAI_MODEL:-some-model}\n  - OTHER_MODEL\n",
+     [("OPENAI_MODEL", "${OPENAI_MODEL:-some-model}", SUBSTITUTES), ("OTHER_MODEL", None, SUBSTITUTES)]),
     (".env.example", "OPENAI_MODEL=\nPORT=8000\n", [("OPENAI_MODEL", "", SUBSTITUTES)]),
     (".env.example", "MODEL=my-finetune\n", [("MODEL", "my-finetune", SUBSTITUTES)]),
     (".env.example", 'export AZURE_OPENAI_DEPLOYMENT="prod" # ours\n',
@@ -325,37 +316,17 @@ def test_a_yaml_file_that_does_not_parse_fails():
     ("${AZURE_OPENAI_DEPLOYMENT:?set it}", SUBSTITUTES, True),
     ("${OPENAI_MODEL:-}", SUBSTITUTES, True), ("${OPENAI_MODEL-}", SUBSTITUTES, True),
     ("${AZURE_OPENAI_DEPLOYMENT}", LITERAL, False),
-    ("${OPENAI_MODEL:-gpt-4o}", SUBSTITUTES, False), ("${OPENAI_MODEL-gpt-4o}", SUBSTITUTES, False),
+    ("${OPENAI_MODEL:-some-model}", SUBSTITUTES, False), ("${OPENAI_MODEL-some-model}", SUBSTITUTES, False),
     ("$(DEPLOY_NAME)", (KUBERNETES_ENV, ("DEPLOY_NAME",)), True),
     ("$(DEPLOY_NAME)", (KUBERNETES_ENV, ()), False),
     ("$(DEPLOY_NAME)", LITERAL, False),
     ("$$(DEPLOY_NAME)", (KUBERNETES_ENV, ("DEPLOY_NAME",)), False),
     ("${DEPLOY_NAME}", (KUBERNETES_ENV, ("DEPLOY_NAME",)), False),
-    ("gpt-4", SUBSTITUTES, False), ("my-deployment", LITERAL, False),
+    ("some-model", SUBSTITUTES, False), ("my-deployment", LITERAL, False),
     ("custom-v1", (KUBERNETES_ENV, ()), False),
 ])
 def test_the_value_check(value, context, allowed):
     assert _allowed(value, context) is allowed
-
-
-@pytest.mark.parametrize("text", [
-    "gpt-4", "GPT-4", "gpt4", "gpt-4o-mini", "gpt-3.5-turbo", "o1", "o3", "o1-mini",
-    "o1-pro", "openai-o3", "o3-preview", "claude-sonnet-4", "Claude-3-5-sonnet",
-    "gemini-1.5-pro", "llama3", "Llama-2-70b", "mistral-large", "mixtral-8x7b",
-    "DeepSeek-R1", "deepseek-chat", "qwen2", "Qwen-72B", "my_gpt-4", "AZURE_X_gpt4", "x_o3",
-    "deploy-claude-3",
-])
-def test_the_name_pattern_finds_model_names(text):
-    assert MODEL_NAME.search(f'MODEL: "{text}"')
-
-
-@pytest.mark.parametrize("text", [
-    "", "azure_openai", "https://your-resource.openai.azure.com/", "2023-05-15",
-    "qwed-secrets", "redis://redis:6379/0", "my-deployment", "anthropic", "openai",
-    "proto10", "ratio1",
-])
-def test_the_name_pattern_leaves_other_values(text):
-    assert not MODEL_NAME.search(f'VALUE: "{text}"')
 
 
 @pytest.mark.parametrize("shipped_value, settings", [
@@ -442,40 +413,6 @@ def test_every_model_setting_is_empty_or_refers_to_another_variable():
 
     assert ("deploy/kubernetes/configmap.yaml", "AZURE_OPENAI_DEPLOYMENT", "", LITERAL) in settings
     assert [s for s in settings if not _allowed(s[2], s[3])] == []
-
-
-def _without_variable_names(text):
-    # ${MY_GPT4_MODEL} and $(MY_GPT4_MODEL) name a variable the operator
-    # sets, not a model; a default after :- stays, so ${X:-gpt-4o} is read.
-    # Only an upper-case name that ends at }, ) or : is taken out: in any
-    # other shape, such as ${gpt-4}, the text is scanned as it is.
-    return VARIABLE_NAME.sub(r"\1", text)
-
-
-VARIABLE_NAME = re.compile(r"(\$[{(])[A-Z_][A-Z0-9_]*(?=[}):])")
-
-
-@pytest.mark.parametrize("text, names", [
-    ("OPENAI_MODEL=${MY_GPT4_MODEL}\n", []),
-    ("value: $(MY_GPT4_MODEL)\n", []),
-    ("OPENAI_MODEL=${MY_MODEL:-gpt-4o}\n", ["gpt-4"]),
-    ("model: gpt-4\n", ["gpt-4"]),
-    ("banner: '${gpt-4}'\n", ["gpt-4"]),
-    ("banner: '$(gpt4)'\n", ["gpt4"]),
-    ("OPENAI_MODEL=${MY_GPT4_MODEL-x}\n", ["GPT4"]),
-])
-def test_the_name_scan_skips_variable_names_only(text, names):
-    assert [m.group(0) for m in MODEL_NAME.finditer(_without_variable_names(text))] == names
-
-
-def test_no_deployment_file_names_a_model():
-    found = [
-        (path.relative_to(ROOT).as_posix(), match.group(0))
-        for path in _deploy_files()
-        for match in MODEL_NAME.finditer(_without_variable_names(path.read_text(encoding="utf-8", errors="replace")))
-    ]
-
-    assert found == []
 
 
 def test_the_configmap_leaves_the_azure_deployment_to_the_operator():

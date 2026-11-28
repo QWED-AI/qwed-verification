@@ -30,12 +30,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 # Directories that are not the repository's own files: version control,
-# virtual environments, caches, installed packages and local worktrees.
-# Other dot directories, such as .devcontainer, are searched, and so is any
-# other directory without a .git of its own.
+# virtual environments, caches and installed packages. A local worktree or
+# nested checkout is skipped because it has a .git of its own. Other dot
+# directories, such as .devcontainer, are searched.
 SKIP_PARTS = {
     ".git", ".venv", "venv", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-    ".hypothesis", ".claude", "__pycache__", "node_modules", "site-packages", "build", "dist",
+    ".hypothesis", "__pycache__", "node_modules", "site-packages", "build", "dist",
 }
 
 
