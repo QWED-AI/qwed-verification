@@ -14,13 +14,19 @@ dependabot-core): ``**`` followed by another segment spans any number of
 directories, a ``**`` at the end matches one segment, like ``*``, and
 wildcards match names that start with a dot.
 
-The search covers the repository's own files: it skips caches, virtual
-environments and installed packages, and any directory with a ``.git`` of
-its own, which is another checkout (a nested repository or a worktree).
+The search covers the repository's own files. In a git checkout these are
+the files git lists: those it tracks, and new ones it does not ignore, so a
+Dockerfile anywhere in the repository counts, in build/ or dist/ as well,
+while a local file that git ignores does not. Outside a checkout the tree is
+walked instead, skipping caches, virtual environments, installed packages
+and any directory with a ``.git`` of its own (a worktree or a nested
+repository).
 """
 
 import os
 import re
+import shutil
+import subprocess
 import sys
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -29,11 +35,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-# Directories that are not the repository's own files: version control,
-# virtual environments, caches and installed packages. A local worktree or
-# nested checkout is skipped because it has a .git of its own. Other dot
-# directories, such as .devcontainer, are searched, and so are build/ and
-# dist/, so a Dockerfile kept there is not passed over.
+GIT = shutil.which("git")
+# For the walk outside a checkout: directories that are not the repository's
+# own files.
 SKIP_PARTS = {
     ".git", ".venv", "venv", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
     ".hypothesis", "__pycache__", "node_modules", "site-packages",
@@ -49,15 +53,41 @@ def _is_dockerfile(name):
     return bool(DOCKERFILE_NAME.match(name))
 
 
-def _dockerfile_directories():
-    found = set()
-    for directory, subdirectories, files in os.walk(ROOT):
+def _git_files(root):
+    """The files git lists under root (tracked, and new ones it does not
+    ignore), as paths relative to root, or None outside a checkout of root."""
+    if GIT is None:
+        return None
+    top = subprocess.run(
+        [GIT, "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True, check=False
+    )
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != Path(root).resolve():
+        return None
+    listed = subprocess.run(
+        [GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root, capture_output=True, check=False,
+    )
+    if listed.returncode != 0:
+        return None
+    return [Path(name) for name in listed.stdout.decode("utf-8").split("\0") if name]
+
+
+def _walked_files(root):
+    for directory, subdirectories, files in os.walk(root):
         subdirectories[:] = [
             d for d in subdirectories
             if d not in SKIP_PARTS and not (Path(directory) / d / ".git").exists()
         ]
-        if any(_is_dockerfile(name) for name in files):
-            parent = Path(directory).relative_to(ROOT).as_posix()
+        for name in files:
+            yield (Path(directory) / name).relative_to(root)
+
+
+def _dockerfile_directories():
+    files = _git_files(ROOT)
+    found = set()
+    for path in files if files is not None else _walked_files(ROOT):
+        if _is_dockerfile(path.name):
+            parent = path.parent.as_posix()
             found.add("/" if parent == "." else "/" + parent)
     return found
 
@@ -137,6 +167,25 @@ def test_the_search_skips_another_checkout_inside_the_repository(tmp_path, monke
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
 
     assert _dockerfile_directories() == {"/", "/.devcontainer"}
+
+
+@pytest.mark.skipif(GIT is None, reason="needs git")
+def test_in_a_checkout_the_search_reads_what_git_lists(tmp_path, monkeypatch):
+    def git(*args):
+        subprocess.run([GIT, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", ".")
+    (tmp_path / ".gitignore").write_text("build/\ndist/\n")
+    for sub in ("build", "dist", "new"):
+        (tmp_path / sub).mkdir()
+        (tmp_path / sub / "Dockerfile").write_text("FROM scratch\n")
+    # Tracked although its directory is ignored; dist/ stays a local file
+    # git ignores; new/ is not tracked yet, and not ignored.
+    git("add", "-f", "build/Dockerfile")
+    git("add", ".gitignore")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+
+    assert _dockerfile_directories() == {"/build", "/new"}
 
 
 def test_the_repository_has_both_dockerfiles():
