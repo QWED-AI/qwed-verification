@@ -11,7 +11,7 @@ number exact and every division under one rule.
 from fractions import Fraction
 from typing import Any
 
-from z3 import IntVal, RealVal, is_arith
+from z3 import IntVal, RealVal, ToReal, is_arith
 
 from qwed_new.core.decimal_literal import exact_decimal
 
@@ -98,14 +98,32 @@ def modulo(left: Any, right: Any) -> Any:
     return left % right
 
 
+def _real_operand(value: Any) -> Any:
+    """``value`` as a Real operand of a power: a whole number as a Real
+    constant, an Int term through ToReal, anything else as it is."""
+    if _is_number(value):
+        return RealVal(value)
+    if is_arith(value) and value.is_int():
+        return ToReal(value)
+    return value
+
+
 def power(base: Any, exponent: Any, int_context: bool) -> Any:
-    """``base ** exponent``; a negative whole power of a number is exact."""
+    """``base ** exponent``; a negative whole power of a number is exact.
+
+    A power with a Z3 term is a Real term, whichever z3-solver is installed:
+    Z3 5.3 gives a power of Int operands a Real sort, but 5.4 gives it an Int
+    sort, where 2 ** -1 is not 1/2 and (x ** 2) / 2 is integer division. The
+    operands are made Real here, so the sort is the one QWED chose, not the
+    solver's."""
     reject_booleans("Power", base, exponent)
-    if _is_number(base) and _is_number(exponent) and exponent < 0:
+    if _is_number(base) and _is_number(exponent):
+        if exponent >= 0:
+            return base ** exponent
         if base == 0:
             raise ValueError("zero to a negative power")
         return rational(Fraction(base) ** exponent, int_context, "Power")
-    return base ** exponent
+    return _real_operand(base) ** _real_operand(exponent)
 
 
 def integer_divide(left: Any, right: Any) -> Any:
