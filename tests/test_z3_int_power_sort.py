@@ -18,7 +18,21 @@ import re
 from pathlib import Path
 
 import pytest
-from z3 import Int, Real, RealSort
+from z3 import (
+    ArithRef,
+    Context,
+    Int,
+    IntSort,
+    Real,
+    RealSort,
+    RealVal,
+    Solver,
+    ToInt,
+    ToReal,
+    is_arith,
+    sat,
+    unsat,
+)
 
 from qwed_new.core import z3_exact
 from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier
@@ -27,6 +41,51 @@ from qwed_new.core.logic_verifier import LogicVerifier
 ROOT = Path(__file__).resolve().parent.parent
 # True on z3-solver 5.3, where Z3 itself gives Int ** Int a Real sort.
 NATIVE_REAL_POWER = (Int("a") ** Int("b")).sort() == RealSort()
+
+
+@pytest.fixture
+def int_sorted_int_power(monkeypatch):
+    """A power of Int operands gets an Int sort, as on z3-solver 5.4, so the
+    rebuild over Real operands also runs on the z3-solver this repository
+    pins. On 5.4 Z3's own power is used unchanged."""
+    z3_pow, z3_rpow = ArithRef.__pow__, ArithRef.__rpow__
+
+    def whole(value):
+        return isinstance(value, int) or (is_arith(value) and value.is_int())
+
+    def as_int(result, *operands):
+        if result.is_real() and all(whole(operand) for operand in operands):
+            return ToInt(result)
+        return result
+
+    monkeypatch.setattr(ArithRef, "__pow__", lambda self, other: as_int(z3_pow(self, other), self, other))
+    monkeypatch.setattr(ArithRef, "__rpow__", lambda self, other: as_int(z3_rpow(self, other), self, other))
+
+
+@pytest.mark.parametrize("int_context", [True, False])
+def test_an_int_sorted_power_is_built_again_over_real_operands(int_sorted_int_power, int_context):
+    x, y = Int("x"), Int("y")
+    assert (x ** 2).sort() == IntSort()
+
+    for base, exponent in [(x, 2), (x, -1), (2, x), (x, y)]:
+        assert z3_exact.power(base, exponent, int_context).sort() == RealSort(), (base, exponent)
+
+    half = z3_exact.power(x, -1, int_context)
+    for claim, verdict in [(half == 0, unsat), (half == RealVal("1/2"), sat)]:
+        solver = Solver()
+        solver.add(x == 2, claim)
+        assert solver.check() == verdict, claim
+
+
+def test_the_rebuilt_power_stays_in_its_terms_context(int_sorted_int_power):
+    ctx = Context()
+    x = Int("x", ctx)
+
+    result = z3_exact.power(x, -1, int_context=True)
+
+    assert result.ctx == ctx
+    assert result.sort() == RealSort(ctx)
+    assert result.eq(ToReal(x) ** RealVal(-1, ctx))
 
 
 @pytest.mark.parametrize("int_context", [True, False])
