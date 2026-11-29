@@ -107,7 +107,7 @@ async function subtleCrypto(): Promise<Subtle> {
     return nodeCrypto.webcrypto.subtle as unknown as Subtle;
 }
 
-function base64UrlBytes(segment: string): Uint8Array {
+function base64UrlBytes(segment: string): Uint8Array<ArrayBuffer> {
     if (!/^[A-Za-z0-9_-]*$/.test(segment)) {
         throw new AttestationError('attestation is not a JWT');
     }

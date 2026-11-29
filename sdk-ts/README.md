@@ -242,11 +242,11 @@ const client = new QWEDClient({
 
 ## Building from source
 
-Working on the SDK itself needs Node 24. The dev toolchain declares
+Working on the SDK itself needs Node 26. The dev toolchain declares
 `eslint` 10 (`^20.19.0 || ^22.13.0 || >=24`) and `vitest` 5
 (`^22.12.0 || ^24.0.0 || >=26.0.0`, peer `@types/node ^22 || >=24`):
-Node 24 satisfies both, and matches CI (`sdk-tests.yml`) and
-`@types/node ^24`. Node 21, Node 23, and Node 25 are outside the
+Node 26 satisfies both, and matches CI (`sdk-tests.yml`) and
+`@types/node ^26`. Node 21, Node 23, and Node 25 are outside the
 vitest range, so they are not supported for development.
 
 That is a build-tooling floor, not a runtime one. The published package keeps
