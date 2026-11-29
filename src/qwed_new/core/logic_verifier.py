@@ -1000,9 +1000,12 @@ class LogicVerifier:
                     opt.add(z3_constraint)
 
             obj_expr = self._parse_constraint(objective, z3_vars)
+            objective_can_be_undefined = False
             if is_expr(obj_expr) and is_arith(obj_expr):
                 # The optimum is taken where the objective has a value.
-                opt.add(defined(obj_expr))
+                where_defined = defined(obj_expr)
+                objective_can_be_undefined = not is_true(where_defined)
+                opt.add(where_defined)
             if obj_expr is None:
                 return DiagnosticResult.blocked(
                     "Logic verification blocked: invalid objective",
@@ -1023,6 +1026,13 @@ class LogicVerifier:
                 return self._handle_opt_sat(opt, handle, fields, objective, maximize)
             elif result == unsat:
                 fields["deterministic_verdict"] = "UNSAT"
+                if objective_can_be_undefined:
+                    return DiagnosticResult.unverifiable(
+                        "No feasible solution where the objective has a value: the constraints cannot "
+                        "be satisfied, or the objective is undefined (a division by zero, for example) "
+                        "at every point that satisfies them",
+                        fields,
+                    )
                 return DiagnosticResult.unverifiable(
                     "Constraints cannot be satisfied — no feasible solution",
                     fields,

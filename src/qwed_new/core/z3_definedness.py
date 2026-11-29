@@ -3,8 +3,8 @@ Undefined terms in logic formulas: a claim about one is never true (#692).
 
 Z3 makes every operation total. ``x / 0`` and ``x % 0`` take some unknown
 value, and a power at a point mathematics leaves undefined (a zero base with an
-exponent that is not positive, a negative base with an exponent that is not an
-integer) takes a value each Z3 version chooses: z3-solver 5.3 gives ``0 ** -1``
+exponent that is not positive, a negative base with an exponent that is neither
+an integer nor an odd root) takes a value each Z3 version chooses: z3-solver 5.3 gives ``0 ** -1``
 the value 0, 5.4 gives ``(-4) ** 0.5`` the value 0. A constraint with such a
 term could then be satisfied, and a theorem about it proved, although the term
 has no value at all.
@@ -23,6 +23,12 @@ defined, and a proof refutes "the claim is not definitely true", so a claim
 about an undefined term is never proved, written with ``Not`` or without. A
 formula with no division, remainder or power that can be undefined is returned
 unchanged.
+
+Bit-vector division and remainder by zero are undefined too, although SMT-LIB
+gives them a value: the formula means Python's ``/`` and ``%``, which have none.
+A power whose exponent is a Real term rather than a number is refused
+(ValueError) unless its base is a positive number: at a negative base it is
+defined only for some rational exponents, which no Z3 formula can state.
 """
 from fractions import Fraction
 from typing import Any, Dict, Optional, Tuple
@@ -34,9 +40,18 @@ from z3 import (
     Exists,
     ForAll,
     If,
-    IsInt,
     Not,
     Or,
+    Z3_OP_BSDIV,
+    Z3_OP_BSDIV_I,
+    Z3_OP_BSMOD,
+    Z3_OP_BSMOD_I,
+    Z3_OP_BSREM,
+    Z3_OP_BSREM_I,
+    Z3_OP_BUDIV,
+    Z3_OP_BUDIV_I,
+    Z3_OP_BUREM,
+    Z3_OP_BUREM_I,
     Z3_OP_DIV,
     Z3_OP_IDIV,
     Z3_OP_ITE,
@@ -48,7 +63,9 @@ from z3 import (
     is_and,
     is_app,
     is_app_of,
+    is_arith,
     is_bool,
+    is_bv_value,
     is_distinct,
     is_eq,
     is_expr,
@@ -59,10 +76,26 @@ from z3 import (
     is_quantifier,
     is_rational_value,
     is_true,
+    simplify,
     substitute_vars,
 )
 
-_DIVISIONS = (Z3_OP_DIV, Z3_OP_IDIV, Z3_OP_MOD, Z3_OP_REM)
+_DIVISIONS = (
+    Z3_OP_DIV,
+    Z3_OP_IDIV,
+    Z3_OP_MOD,
+    Z3_OP_REM,
+    Z3_OP_BSDIV,
+    Z3_OP_BUDIV,
+    Z3_OP_BSREM,
+    Z3_OP_BUREM,
+    Z3_OP_BSMOD,
+    Z3_OP_BSDIV_I,
+    Z3_OP_BUDIV_I,
+    Z3_OP_BSREM_I,
+    Z3_OP_BUREM_I,
+    Z3_OP_BSMOD_I,
+)
 
 
 def _all(conditions: list, ctx: Any) -> Any:
@@ -74,7 +107,15 @@ def _all(conditions: list, ctx: Any) -> Any:
 
 
 def _numeral(term: Any) -> Optional[Fraction]:
-    """The exact value of a numeral, also under ToReal, else None."""
+    """The exact value of a term that is a number, else None: a numeral, a
+    numeral under ToReal, a bit-vector numeral, or an arithmetic term Z3
+    simplifies to a numeral (``1/10 + 1/10``, ``-(1/3)``, ``x - x + 2``).
+    Only the value is read here; each operation inside the term is still
+    checked on its own."""
+    if is_bv_value(term):
+        return Fraction(term.as_long())
+    if is_arith(term) and not (is_int_value(term) or is_rational_value(term)):
+        term = simplify(term)
     if is_app_of(term, Z3_OP_TO_REAL):
         term = term.arg(0)
     if is_int_value(term):
@@ -95,9 +136,16 @@ def _power_defined(base: Any, exponent: Any) -> Any:
     value = _numeral(base)
     if value is not None and value > 0:
         return BoolVal(True, exponent.ctx)
+    if is_app_of(exponent, Z3_OP_TO_REAL) and exponent.arg(0).is_int():
+        # An Int term made Real to meet a Real base: still a whole exponent.
+        exponent = exponent.arg(0)
     if exponent.is_int():
         return Or(base != 0, exponent > 0)
-    return Or(base > 0, And(base == 0, exponent > 0), And(base < 0, IsInt(exponent)))
+    raise ValueError(
+        "a power with a Real exponent that is not a number is defined at a negative base only for "
+        "some rational exponents, which cannot be decided; write the exponent as a number, make it "
+        "an Int, or make the base a positive number"
+    )
 
 
 def _local_condition(term: Any) -> Optional[Any]:
@@ -116,13 +164,23 @@ def _local_condition(term: Any) -> Optional[Any]:
 
 
 class _Rewriter:
+    """Rewrites one formula. Each method's result is kept per Z3 expression,
+    since Z3 shares equal subterms: an arithmetic ``If`` reads its condition
+    once for its value and once for where it is defined, so without the cache
+    each level of nesting would double the work."""
+
     def __init__(self) -> None:
+        # The expressions are kept so that their ids are not reused.
+        self._kept: Dict[int, Any] = {}
         self._partial: Dict[int, bool] = {}
-        self._kept: list = []
+        self._truth: Dict[int, Tuple[Any, Any]] = {}
+        self._defined: Dict[int, Any] = {}
+        self._term: Dict[int, Any] = {}
 
     def _key(self, expr: Any) -> int:
-        self._kept.append(expr)
-        return expr.get_id()
+        key = expr.get_id()
+        self._kept.setdefault(key, expr)
+        return key
 
     def has_partial(self, expr: Any) -> bool:
         key = self._key(expr)
@@ -143,6 +201,12 @@ class _Rewriter:
 
     def truth(self, formula: Any) -> Tuple[Any, Any]:
         """(definitely true, definitely false) for a Boolean formula."""
+        key = self._key(formula)
+        if key not in self._truth:
+            self._truth[key] = self._truth_of(formula)
+        return self._truth[key]
+
+    def _truth_of(self, formula: Any) -> Tuple[Any, Any]:
         if not self.has_partial(formula):
             return formula, Not(formula)
         if is_quantifier(formula):
@@ -202,6 +266,12 @@ class _Rewriter:
 
     def defined(self, term: Any) -> Any:
         """Where every operation in ``term`` is defined."""
+        key = self._key(term)
+        if key not in self._defined:
+            self._defined[key] = self._defined_of(term)
+        return self._defined[key]
+
+    def _defined_of(self, term: Any) -> Any:
         if not self.has_partial(term):
             return BoolVal(True, term.ctx)
         if is_quantifier(term):
@@ -225,6 +295,12 @@ class _Rewriter:
     def term(self, term: Any) -> Any:
         """``term`` with each Boolean condition inside it read as definitely
         true, which is its value wherever ``defined(term)`` holds."""
+        key = self._key(term)
+        if key not in self._term:
+            self._term[key] = self._term_of(term)
+        return self._term[key]
+
+    def _term_of(self, term: Any) -> Any:
         if not self.has_partial(term) or not is_app(term) or term.num_args() == 0:
             return term
         args = []

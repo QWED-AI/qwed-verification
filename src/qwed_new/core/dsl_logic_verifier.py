@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
 
-from z3 import And, Not, Solver, sat, unsat
+from z3 import And, BoolVal, Not, Solver, is_bool, is_expr, sat, unsat
 
 from qwed_new.core.dsl import parse_and_validate, compile_to_z3
 from qwed_new.core.translation_record import Translation, audit_record, translation_of
@@ -283,20 +283,33 @@ class DSLLogicVerifier:
                     parsed_ast=ast,
                     constraint_id="dsl_logic_verifier.no_constraint",
                 )
-            parts.append(compile_result.compiled)
+            part = compile_result.compiled
+            if isinstance(part, bool):
+                part = BoolVal(part)
+            if not (is_expr(part) and is_bool(part)):
+                # (PLUS x 1) as a premise or a claim: not a statement that can hold.
+                return DSLVerificationResult(
+                    status="ERROR",
+                    error="Z3 compilation error: the premises and the claim must each be a Boolean formula",
+                    dsl_code=refutation,
+                    parsed_ast=ast,
+                )
+            parts.append(part)
             for name, var in (compile_result.variables or {}).items():
                 declarations[name] = str(var.sort())
         declarations = dict(sorted(declarations.items()))
         *premises, claim = parts
-        formula = And(*premises, Not(claim)) if premises else Not(claim)
         try:
+            formula = And(*premises, Not(claim)) if premises else Not(claim)
             solver = Solver()
             solver.set("timeout", self.timeout_ms)
             solver.add(formula)
             result = solver.check()
-        except Exception:
-            logger.debug("Z3 failed on a refutation", exc_info=True)
-            return DSLVerificationResult(status="ERROR", error="Z3 solver error", dsl_code=refutation)
+        except Exception as error:
+            logger.warning("Z3 failed on a refutation (%s)", type(error).__name__, exc_info=True)
+            return DSLVerificationResult(
+                status="ERROR", error=f"Z3 solver error ({type(error).__name__})", dsl_code=refutation
+            )
         if result == sat:
             model = solver.model()
             solution = {d.name(): str(model[d]) for d in model.decls()}
@@ -682,7 +695,7 @@ class DSLLogicVerifier:
         """Decide whether *claim_dsl* follows from *premises_dsl* (#631).
 
         - ``VALID``: the premises can hold, and no assignment satisfies them
-          with the claim false.
+          with the claim not true.
         - ``INVALID``: one does; ``model`` is that counterexample.
         - ``VACUOUS``: the premises cannot hold together, so every claim
           follows from them and none is proven.
@@ -690,6 +703,13 @@ class DSLLogicVerifier:
         A step the solver does not decide (UNKNOWN, ERROR, BLOCKED) comes back
         as ``verify_from_dsl`` returned it. ``dsl_code`` is always the
         statement decided: the claim, or ``(IMPLIES premises claim)``.
+
+        With premises, ``(IMPLIES premises claim)`` names an entailment: the
+        claim is definitely true wherever the premises are definitely true
+        (#692). Where a premise has no value, as ``(EQ (POW x -1) 1)`` at
+        x = 0, nothing is asked of the claim. Sent as one claim with no
+        premises, the same text is read as one formula, and an IMPLIES whose
+        premise has no value has none either, so it can be INVALID there.
 
         The refutation runs first: a counterexample meets the premises, so
         they can hold, and only a claim with none needs the premises checked.

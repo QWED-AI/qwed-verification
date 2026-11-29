@@ -82,11 +82,25 @@ Versions 8.0.0 and earlier are in [docs/CHANGELOG-archive.md](docs/CHANGELOG-arc
   `Not` holds. A guarded term stays defined where its guard holds
   (`Implies(x != 0, ...)`, `Or(x == 0, ...)`, `If(x > 0, 1 / x, 0)`, also
   under a quantifier). `prove_from_dsl` refutes "the claim is not definitely
-  true" instead of compiling `(AND premises (NOT claim))` as one formula,
-  `check_equivalence` asks for the same value everywhere, undefined included,
-  and `verify_optimization` takes the optimum where the objective has a
-  value. A formula with no division, remainder or power that can be
-  undefined is unchanged.
+  true" instead of compiling `(AND premises (NOT claim))` as one formula, so
+  its `(IMPLIES premises claim)` is an entailment: the claim must be
+  definitely true wherever the premises are. `check_equivalence` asks for the
+  same value everywhere, undefined included, and `verify_optimization` takes
+  the optimum where the objective has a value. A formula with no division,
+  remainder or power that can be undefined is unchanged.
+  - `0 ** 0` written with two numbers is refused, as `0 ** -1` already was;
+    it was worked out as 1 while `x ** 0` at `x = 0` had no value.
+  - Bit-vector division and remainder by zero are undefined too, although
+    SMT-LIB gives them a value.
+  - An exponent that is a number written another way (`0.1 + 0.1`,
+    `-(1/3)`) counts as that number, so an odd root of a negative base is
+    defined there too.
+  - A power whose exponent is a Real term rather than a number is refused
+    unless its base is a positive number: at a negative base it has a value
+    only for some rational exponents, which no formula can state. An Int
+    exponent next to a Real base is still whole.
+  - A premise or claim that is not a formula, such as `(PLUS x 1)`, is an
+    ERROR in `prove_from_dsl`.
 - **DSL: the SymPy compiler bounds an exact power** (#636). A decimal there is
   an exact `Rational` now, not a `Float`, so `(POW 0.5 10000000000)` would
   have been expanded in full. An exact power of two numbers is refused when

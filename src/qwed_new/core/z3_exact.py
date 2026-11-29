@@ -99,11 +99,14 @@ def modulo(left: Any, right: Any) -> Any:
 
 
 def power(base: Any, exponent: Any, int_context: bool) -> Any:
-    """``base ** exponent``; a negative whole power of a number is exact."""
+    """``base ** exponent``; a negative whole power of a number is exact.
+
+    Zero to a power that is not positive has no value (#692), so ``0 ** 0``
+    is refused like ``0 ** -1`` rather than folded to 1, as Python would."""
     reject_booleans("Power", base, exponent)
-    if _is_number(base) and _is_number(exponent) and exponent < 0:
+    if _is_number(base) and _is_number(exponent) and exponent <= 0:
         if base == 0:
-            raise ValueError("zero to a negative power")
+            raise ValueError("zero to a power that is not positive has no value")
         return rational(Fraction(base) ** exponent, int_context, "Power")
     return base ** exponent
 
