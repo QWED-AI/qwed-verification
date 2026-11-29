@@ -15,6 +15,7 @@ import logging
 import time
 
 from qwed_new.core.diagnostics import DiagnosticResult
+from qwed_new.core.z3_definedness import defined, definitely_true, truth_values
 
 from .verification_context import VerificationContextDocument
 
@@ -833,7 +834,15 @@ class LogicVerifier:
         rest could be satisfiable without it. Only True, False (as Z3 values)
         and Z3 Boolean expressions are formulas; anything else raises
         ValueError, and the check is BLOCKED.
+
+        The formula comes back as the condition under which it is true with
+        every term in it defined, so a claim about ``x / 0`` or ``0 ** -1``
+        is never satisfied or proved (see z3_definedness).
         """
+        return definitely_true(self._parse_raw_formula(constr, z3_vars))
+
+    def _parse_raw_formula(self, constr: str, z3_vars: Dict) -> Any:
+        """The Boolean formula as written, with no definedness condition."""
         value = self._parse_constraint(constr, z3_vars)
         if is_expr(value) and is_bool(value):
             return value
@@ -893,8 +902,8 @@ class LogicVerifier:
             if isinstance(z3_vars, DiagnosticResult):
                 return z3_vars
 
-            f1 = self._parse_formula(formula1, z3_vars)
-            f2 = self._parse_formula(formula2, z3_vars)
+            f1 = self._parse_raw_formula(formula1, z3_vars)
+            f2 = self._parse_raw_formula(formula2, z3_vars)
             if f1 is None:
                 return DiagnosticResult.blocked(
                     "Logic verification blocked: invalid formula",
@@ -906,7 +915,14 @@ class LogicVerifier:
                     {"constraint_id": _CONSTRAINT_ID_INVALID_CONSTRAINT, "constraint": formula2},
                 )
 
-            solver.add(Not(f1 == f2))
+            # Equivalent: the same value everywhere, undefined included, so a
+            # formula that is undefined where the other is false (1 / x > 0
+            # and x > 0 at x = 0) is not equivalent to it.
+            true1, false1 = truth_values(f1)
+            true2, false2 = truth_values(f2)
+            undefined1 = And(Not(true1), Not(false1))
+            undefined2 = And(Not(true2), Not(false2))
+            solver.add(Not(Or(And(true1, true2), And(false1, false2), And(undefined1, undefined2))))
 
             result = solver.check()
 
@@ -984,6 +1000,9 @@ class LogicVerifier:
                     opt.add(z3_constraint)
 
             obj_expr = self._parse_constraint(objective, z3_vars)
+            if is_expr(obj_expr) and is_arith(obj_expr):
+                # The optimum is taken where the objective has a value.
+                opt.add(defined(obj_expr))
             if obj_expr is None:
                 return DiagnosticResult.blocked(
                     "Logic verification blocked: invalid objective",

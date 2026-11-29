@@ -15,6 +15,7 @@ try:
         BoolVal, ForAll, Exists, is_bool,
     )
     from qwed_new.core import z3_exact
+    from qwed_new.core.z3_definedness import definitely_true
     Z3_AVAILABLE = True
 except ImportError:
     Z3_AVAILABLE = False
@@ -208,8 +209,24 @@ class Z3Compiler:
             raise ImportError("Z3 is not installed. Run: pip install z3-solver")
     
     def compile(
-        self, 
-        ast: Any, 
+        self,
+        ast: Any,
+        var_declarations: Optional[Dict[str, Dict[str, str]]] = None
+    ) -> CompileResult:
+        """Compile AST to the Z3 condition under which it is true with every
+        term in it defined, so a claim about (DIV x 0) or (POW 0 -1) is never
+        satisfied or proved (see z3_definedness)."""
+        result = self._compile(ast, var_declarations)
+        if result.success and result.compiled is not None:
+            try:
+                result.compiled = definitely_true(result.compiled)
+            except ValueError as e:
+                return CompileResult(success=False, error=f"Z3 compilation error: {e}")
+        return result
+
+    def _compile(
+        self,
+        ast: Any,
         var_declarations: Optional[Dict[str, Dict[str, str]]] = None
     ) -> CompileResult:
         """

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
 
-from z3 import Solver, sat, unsat
+from z3 import And, Not, Solver, sat, unsat
 
 from qwed_new.core.dsl import parse_and_validate, compile_to_z3
 from qwed_new.core.translation_record import Translation, audit_record, translation_of
@@ -133,48 +133,10 @@ class DSLLogicVerifier:
         Returns:
             DSLVerificationResult with status and model
         """
-        # 1. Parse and Validate
-        parse_result = parse_and_validate(dsl_code)
-        
-        if parse_result['status'] == 'BLOCKED':
-            return DSLVerificationResult(
-                status="BLOCKED",
-                error=parse_result.get('error'),
-                dsl_code=dsl_code
-            )
-        
-        if parse_result['status'] == 'PARSE_ERROR':
-            return DSLVerificationResult(
-                status="ERROR",
-                error=f"Parse error: {parse_result.get('error')}",
-                dsl_code=dsl_code
-            )
-        
-        if parse_result['status'] != 'SUCCESS':
-            return DSLVerificationResult(
-                status="ERROR",
-                error=parse_result.get('error', 'Unknown error'),
-                dsl_code=dsl_code
-            )
-        
-        # 2. Convert variables list to dict format for compiler
-        var_declarations = {}
-        if variables:
-            for var in variables:
-                if isinstance(var, dict) and 'name' in var:
-                    var_declarations[var['name']] = {'type': var.get('type', 'Int')}
-        
-        # 3. Compile to Z3
-        ast = parse_result['ast']
-        compile_result = compile_to_z3(ast, var_declarations)
-        
-        if not compile_result.success:
-            return DSLVerificationResult(
-                status="ERROR",
-                error=compile_result.error,
-                dsl_code=dsl_code,
-                parsed_ast=ast
-            )
+        checked = self._compile_checked(dsl_code, variables)
+        if isinstance(checked, DSLVerificationResult):
+            return checked
+        ast, compile_result = checked
 
         if compile_result.compiled is None:
             # Declarations alone state no constraint. Every assignment
@@ -241,6 +203,115 @@ class DSLLogicVerifier:
                 parsed_ast=ast
             )
     
+    def _compile_checked(self, dsl_code: str, variables: Optional[List[Dict[str, str]]]):
+        """Parse, validate and compile ``dsl_code``: ``(ast, compile_result)``,
+        or the DSLVerificationResult that stops it."""
+        # 1. Parse and Validate
+        parse_result = parse_and_validate(dsl_code)
+
+        if parse_result['status'] == 'BLOCKED':
+            return DSLVerificationResult(
+                status="BLOCKED",
+                error=parse_result.get('error'),
+                dsl_code=dsl_code
+            )
+
+        if parse_result['status'] == 'PARSE_ERROR':
+            return DSLVerificationResult(
+                status="ERROR",
+                error=f"Parse error: {parse_result.get('error')}",
+                dsl_code=dsl_code
+            )
+
+        if parse_result['status'] != 'SUCCESS':
+            return DSLVerificationResult(
+                status="ERROR",
+                error=parse_result.get('error', 'Unknown error'),
+                dsl_code=dsl_code
+            )
+
+        # 2. Convert variables list to dict format for compiler
+        var_declarations = {}
+        if variables:
+            for var in variables:
+                if isinstance(var, dict) and 'name' in var:
+                    var_declarations[var['name']] = {'type': var.get('type', 'Int')}
+
+        # 3. Compile to Z3
+        ast = parse_result['ast']
+        compile_result = compile_to_z3(ast, var_declarations)
+
+        if not compile_result.success:
+            return DSLVerificationResult(
+                status="ERROR",
+                error=compile_result.error,
+                dsl_code=dsl_code,
+                parsed_ast=ast
+            )
+
+        return ast, compile_result
+
+    def _refute(
+        self,
+        premises_dsl: str,
+        claim_dsl: str,
+        variables: Optional[List[Dict[str, str]]],
+        refutation: str,
+    ) -> DSLVerificationResult:
+        """Whether the premises can hold while the claim is not definitely true.
+
+        The compiler gives each formula as the condition under which it is
+        true with every term in it defined. Compiled as one formula,
+        ``(AND premises (NOT claim))`` would read ``(NOT claim)`` as "the claim
+        is definitely false", and a claim about an undefined term such as
+        ``(POW 0 -1)`` would have no refutation and be VALID. So the premises
+        and the claim are compiled apart, and the claim is negated after.
+        """
+        parts = []
+        declarations: Dict[str, str] = {}
+        for text in ([premises_dsl] if premises_dsl else []) + [claim_dsl]:
+            checked = self._compile_checked(text, variables)
+            if isinstance(checked, DSLVerificationResult):
+                checked.dsl_code = refutation
+                return checked
+            ast, compile_result = checked
+            if compile_result.compiled is None:
+                return DSLVerificationResult(
+                    status="BLOCKED",
+                    error="Nothing to verify: the program declares variables but states no constraint",
+                    dsl_code=refutation,
+                    parsed_ast=ast,
+                    constraint_id="dsl_logic_verifier.no_constraint",
+                )
+            parts.append(compile_result.compiled)
+            for name, var in (compile_result.variables or {}).items():
+                declarations[name] = str(var.sort())
+        declarations = dict(sorted(declarations.items()))
+        *premises, claim = parts
+        formula = And(*premises, Not(claim)) if premises else Not(claim)
+        try:
+            solver = Solver()
+            solver.set("timeout", self.timeout_ms)
+            solver.add(formula)
+            result = solver.check()
+        except Exception:
+            logger.debug("Z3 failed on a refutation", exc_info=True)
+            return DSLVerificationResult(status="ERROR", error="Z3 solver error", dsl_code=refutation)
+        if result == sat:
+            model = solver.model()
+            solution = {d.name(): str(model[d]) for d in model.decls()}
+            return DSLVerificationResult(
+                status="SAT", model=solution, dsl_code=refutation, declarations=declarations
+            )
+        if result == unsat:
+            return DSLVerificationResult(status="UNSAT", dsl_code=refutation, declarations=declarations)
+        return DSLVerificationResult(
+            status="UNKNOWN",
+            error="Solver returned unknown (possibly timeout)",
+            dsl_code=refutation,
+            declarations=declarations,
+        )
+
     def _explain_unsat(self, dsl_code: str, ast: Any) -> str:
         """
         Generate a human-readable explanation for why constraints are unsatisfiable.
@@ -625,7 +696,7 @@ class DSLLogicVerifier:
         """
         statement = f"(IMPLIES {premises_dsl} {claim_dsl})" if premises_dsl else claim_dsl
         refutation = f"(AND {premises_dsl} (NOT {claim_dsl}))" if premises_dsl else f"(NOT {claim_dsl})"
-        refuted = self.verify_from_dsl(refutation, variables)
+        refuted = self._refute(premises_dsl, claim_dsl, variables, refutation)
         if refuted.status == "SAT":
             return DSLVerificationResult(
                 status="INVALID", model=refuted.model, dsl_code=statement, declarations=refuted.declarations

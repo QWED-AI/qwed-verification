@@ -61,8 +61,10 @@ def test_a_step_the_solver_does_not_decide_reports_the_statement(premises, claim
 def test_undecided_premises_after_no_counterexample_are_returned(monkeypatch):
     # Z3 finds no counterexample, then cannot decide the premises alone.
     verifier = DSLLogicVerifier()
-    answers = iter([DSLVerificationResult(status="UNSAT"), DSLVerificationResult(status="UNKNOWN", error="timeout")])
-    monkeypatch.setattr(verifier, "verify_from_dsl", lambda dsl_code, variables=None: next(answers))
+    monkeypatch.setattr(verifier, "_refute", lambda *args: DSLVerificationResult(status="UNSAT"))
+    monkeypatch.setattr(
+        verifier, "verify_from_dsl", lambda dsl_code, variables=None: DSLVerificationResult(status="UNKNOWN", error="timeout")
+    )
 
     result = verifier.prove_from_dsl("(GT x 5)", "(GT x 3)", X)
 

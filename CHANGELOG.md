@@ -68,6 +68,25 @@ Versions 8.0.0 and earlier are in [docs/CHANGELOG-archive.md](docs/CHANGELOG-arc
   more than the process's own limit for an integer written as text, and any
   literal longer than 12,000 characters. The HTTP logic routes were not
   affected: they refuse a decimal in the model's translation.
+- **Logic: a claim about an undefined term is never satisfied or proved**
+  (#692). Z3 makes every operation total: `x / 0` and `x % 0` take an unknown
+  value, and z3-solver 5.3.2 gives `0 ** -1` the value 0. So `verify_logic`
+  returned VERIFIED for `x == 0` with `1 / x == 5`, `prove_theorem` proved
+  `x ** -1 == 0` from `x == 0`, and `prove_from_dsl` found
+  `(EQ (POW x -1) 0)` VALID from `(EQ x 0)`. `LogicVerifier` and the DSL
+  compiler now give each formula as the condition under which it is true
+  with every term in it defined, in Kleene's three-valued logic. A comparison
+  with a division or remainder by zero, a zero base with an exponent that is
+  not positive, or a negative base with an exponent that is neither an
+  integer nor an odd root is neither true nor false, so neither it nor its
+  `Not` holds. A guarded term stays defined where its guard holds
+  (`Implies(x != 0, ...)`, `Or(x == 0, ...)`, `If(x > 0, 1 / x, 0)`, also
+  under a quantifier). `prove_from_dsl` refutes "the claim is not definitely
+  true" instead of compiling `(AND premises (NOT claim))` as one formula,
+  `check_equivalence` asks for the same value everywhere, undefined included,
+  and `verify_optimization` takes the optimum where the objective has a
+  value. A formula with no division, remainder or power that can be
+  undefined is unchanged.
 - **DSL: the SymPy compiler bounds an exact power** (#636). A decimal there is
   an exact `Rational` now, not a `Float`, so `(POW 0.5 10000000000)` would
   have been expanded in full. An exact power of two numbers is refused when
