@@ -1,12 +1,15 @@
-"""A power with a Z3 term is a Real term, whichever z3-solver is installed.
+"""A power with a Z3 term has a Real sort, whichever z3-solver is installed.
 
-z3_exact.power works out a power of two numbers itself and used to leave every
-power with a Z3 term to Z3. z3-solver 5.3 gives ``x ** n`` with Int operands a
-Real sort; 5.4 gives it an Int sort, with integer exponentiation. With 5.4 and
-Int x = 2, ``x ** -1 == 0`` was satisfiable, so verify_logic returned VERIFIED
-with a model for a false claim, and with x = 3, ``(x ** 2) / 2`` became integer
-division, although the full suite passed (#687). power now makes the operands
-of such a power Real itself, so these tests hold on both versions.
+z3_exact.power works out a power of two numbers itself and leaves a power with
+a Z3 term to Z3. z3-solver 5.3 gives ``x ** n`` with Int operands a Real sort;
+5.4 gives it an Int sort, with integer exponentiation. With 5.4 and Int x = 2,
+``x ** -1 == 0`` was satisfiable, so verify_logic returned VERIFIED with a
+model for a false claim, and with x = 3, ``(x ** 2) / 2`` became integer
+division, although the full suite passed (#687). power keeps the expression Z3
+builds when its sort is Real, and builds an Int-sorted one again over Real
+operands, so these tests hold on both versions. Other Real powers can still
+differ between versions (5.4 redefines Real exponentiation for some bases);
+that is why z3-solver stays pinned.
 
 The tests install z3-solver from pyproject.toml and the server image from
 requirements-server.txt, so both must pin the same version.
@@ -22,14 +25,25 @@ from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier
 from qwed_new.core.logic_verifier import LogicVerifier
 
 ROOT = Path(__file__).resolve().parent.parent
+# True on z3-solver 5.3, where Z3 itself gives Int ** Int a Real sort.
+NATIVE_REAL_POWER = (Int("a") ** Int("b")).sort() == RealSort()
 
 
 @pytest.mark.parametrize("int_context", [True, False])
-def test_a_power_with_an_int_term_is_a_real_term(int_context):
+def test_a_power_of_int_terms_is_a_real_term(int_context):
     x, y = Int("x"), Int("y")
 
     for base, exponent in [(x, 2), (x, -1), (2, x), (x, y), (x, Real("r"))]:
         assert z3_exact.power(base, exponent, int_context).sort() == RealSort(), (base, exponent)
+
+
+def test_power_keeps_z3s_own_expression_when_its_sort_is_real():
+    x, y = Int("x"), Int("y")
+
+    for base, exponent in [(x, 2), (x, -1), (2, x), (x, y), (Real("r"), 2)]:
+        built = base ** exponent
+        if built.sort() == RealSort():
+            assert z3_exact.power(base, exponent, int_context=True).eq(built), (base, exponent)
 
 
 def test_a_power_of_two_numbers_is_still_worked_out_exactly():
@@ -39,10 +53,16 @@ def test_a_power_of_two_numbers_is_still_worked_out_exactly():
         z3_exact.power(2, -1, int_context=True)
 
 
+def test_two_to_the_minus_one_is_not_zero():
+    result = LogicVerifier().verify_logic({"x": "Int"}, ["x == 2", "x ** -1 == 0"])
+
+    assert result.status.value != "VERIFIED"
+    assert result.developer_fields.get("deterministic_verdict") == "UNSAT"
+
+
 @pytest.mark.parametrize(
     "constraints",
     [
-        ["x == 2", "x ** -1 == 0"],
         # A power is a Real term, so dividing it is real division: 9/2.
         ["x == 3", "(x ** 2) / 2 == 4"],
         ["x == 2", "2 ** x != 4"],
@@ -53,6 +73,14 @@ def test_verify_logic_finds_no_model_for_a_false_power(constraints):
 
     assert result.status.value != "VERIFIED"
     assert result.developer_fields.get("deterministic_verdict") == "UNSAT"
+
+
+@pytest.mark.skipif(not NATIVE_REAL_POWER, reason="the expression is Z3's own only where Z3 gives it a Real sort")
+def test_an_unconstrained_symbolic_exponent_still_has_a_model():
+    result = LogicVerifier().verify_logic({"x": "Int", "y": "Int"}, ["x > 0", "x ** y != 0"])
+
+    assert result.status.value == "VERIFIED"
+    assert result.developer_fields.get("deterministic_verdict") == "SAT"
 
 
 @pytest.mark.parametrize(
@@ -70,10 +98,25 @@ def test_true_power_theorems_are_proved(premises, conclusion):
     assert result.status.value == "VERIFIED"
 
 
+@pytest.mark.parametrize("conclusion", ["b ** 2 == 1", "2 ** b == 2"])
+def test_a_boolean_has_no_power(conclusion):
+    result = LogicVerifier().prove_theorem({"b": "Bool"}, ["b == True"], conclusion)
+
+    assert result.status.value == "BLOCKED"
+
+
+def test_two_to_the_minus_one_is_not_zero_in_the_dsl():
+    result = DSLLogicVerifier().verify_from_dsl(
+        "(AND (EQ x 2) (EQ (POW x -1) 0))", [{"name": "x", "type": "Int"}]
+    )
+
+    assert result.error is None, result.error
+    assert result.status == "UNSAT"
+
+
 @pytest.mark.parametrize(
     ("dsl", "status"),
     [
-        ("(AND (EQ x 2) (EQ (POW x -1) 0))", "UNSAT"),
         ("(AND (EQ x 2) (EQ (MULT 2 (POW x -1)) 1))", "SAT"),
         ("(AND (EQ x 2) (NEQ (POW 2 x) 4))", "UNSAT"),
     ],
