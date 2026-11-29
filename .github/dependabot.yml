@@ -9,12 +9,14 @@
 #   `dependencies` + ecosystem labels and `chore(deps):` prefix seen on the
 #   merged security-update PRs, so nothing is set explicitly here.
 # - one group per ecosystem: at most ~6 small PRs a month, not per-dep noise.
-#   The only exceptions are in sdk-ts, where three deps are grouped alone: two
+#   The exceptions are deps grouped alone. In sdk-ts there are three: two
 #   (typescript, vitest) have majors that current CI cannot install or build, and
-#   one (@types/node) is deliberately held to the runtime the SDK targets. Without
-#   the split, one bad member denies the whole npm group a chance to land (this is
-#   what made #400 recur monthly). Confirmed by the first run after the split:
-#   #406 and #407 arrived as lone PRs instead of bundling with adoptable updates.
+#   one (@types/node) is deliberately held to the runtime the SDK targets. In pip
+#   there are two: z3-solver, whose next minor changes logic verdicts, and mpmath,
+#   whose next minor SymPy does not accept (#687). Without the split, one bad
+#   member denies the whole group a chance to land (this is what made #400 recur
+#   monthly). Confirmed by the first run after the split: #406 and #407 arrived
+#   as lone PRs instead of bundling with adoptable updates.
 # - monthly cadence runs on the 1st (Dependabot ignores `day` for monthly
 #   schedules): CVE-driven bumps still arrive immediately via security
 #   updates; these entries only cover non-vulnerable routine updates.
@@ -37,6 +39,25 @@ updates:
       pip-deps:
         patterns:
           - "*"
+        exclude-patterns:
+          - "z3-solver"
+          - "mpmath"
+      # z3-solver is grouped alone because 5.4 gives a power of Int terms an
+      # Int sort where 5.3 gave a Real one, which changes logic verdicts (with
+      # Int x = 2, x ** -1 == 0 became satisfiable). tests/test_z3_int_power_sort.py
+      # fails on it, so the lone offer fails on its own and the rest still
+      # merge. It lands together with a power that sets its sort itself. No
+      # `ignore` rule, for the reason given under types-node below.
+      z3-solver:
+        patterns:
+          - "z3-solver"
+      # mpmath is grouped alone because SymPy 1.14 requires mpmath<1.4, and
+      # Dependabot moves the pins in requirements-server.txt without resolving
+      # them, so mpmath 1.4 broke the server image build (#687). The lone
+      # offer fails that build on its own until SymPy accepts it.
+      mpmath:
+        patterns:
+          - "mpmath"
 
   - package-ecosystem: "npm"
     directory: "/sdk-ts"

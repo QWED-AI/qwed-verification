@@ -40,6 +40,18 @@ Versions 8.0.0 and earlier are in [docs/CHANGELOG-archive.md](docs/CHANGELOG-arc
   repository's own secret scan also reads the deployment templates and TOML
   and INI files.
 
+- **Dependencies (#687).** The server image moves to FastAPI 0.162.5,
+  pydantic 2.14.4, openai 3.59.0, anthropic 2.14.0, sqlglot 30.35.0, PyYAML
+  6.0.4, psycopg 3.3.9 and newer releases of thirteen other packages, and the
+  Action image to sentry-sdk 3.0.1, PyJWT 2.15.1 and sqlglot 30.35.0.
+  `z3-solver` stays at 5.3.2.0: 5.4 gives a power of Int terms an Int sort
+  where 5.3 gave a Real one, so with Int `x = 2`, `x ** -1 == 0` became
+  satisfiable and `verify_logic` returned VERIFIED for it, and `(x ** 2) / 2`
+  became integer division. The full suite passed on 5.4, so a test now fails
+  on that change. mpmath stays at 1.3.0, since SymPy 1.14 requires
+  mpmath<1.4. Dependabot offers z3-solver and mpmath on their own, so neither
+  holds back the other updates.
+
 ### Fixed
 
 - **Logic: a decimal literal is the value written** (#636). The DSL parser
