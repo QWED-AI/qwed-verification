@@ -9,6 +9,10 @@
 # Build (the tag must match DEFAULT_CROSSHAIR_IMAGE, or set QWED_CROSSHAIR_IMAGE):
 #   docker build -t qwed-crosshair-sandbox:0.0.114 docker/crosshair-sandbox
 #
+# crosshair-tool publishes Linux wheels for x86-64 only and this image has no
+# compiler, so on an ARM64 host add --platform linux/amd64 (Docker must
+# emulate x86-64).
+#
 # The image is never pulled at runtime; if it is missing, symbolic
 # verification returns BLOCKED (symbolic_verifier.runtime_unavailable).
 

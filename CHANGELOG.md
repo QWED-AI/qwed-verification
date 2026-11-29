@@ -8,7 +8,7 @@ Versions 8.0.0 and earlier are in [docs/CHANGELOG-archive.md](docs/CHANGELOG-arc
 ### Changed
 
 - **Docker: the images run Python 3.15, and the CrossHair sandbox runs
-  CrossHair 0.0.114** (#681). The server and Action images move from
+  CrossHair 0.0.114** (#691). The server and Action images move from
   `python:3.14-slim-bookworm` to `python:3.15-slim-bookworm`, pinned by
   digest, and `requirements-server.txt` is resolved for Python 3.15 with the
   same versions: every package in it has a Python 3.15 wheel now that PyYAML
