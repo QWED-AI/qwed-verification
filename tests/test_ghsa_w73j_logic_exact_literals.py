@@ -98,8 +98,10 @@ def test_dsl_decimal_literals_are_exact():
 
 
 def test_dsl_mixed_sort_division_is_refused():
-    result = Z3Compiler().compile(["AND", ["VAR", "r", "Real"], ["EQ", ["DIV", "x", "r"], 1]])
+    # r is declared Real in the variables list; x is an undeclared Int.
+    result = Z3Compiler().compile(["EQ", ["DIV", "x", "r"], 1], {"r": {"type": "Real"}})
     assert not result.success
+    assert "mixes an Int term with a Real term" in result.error
 
 
 @pytest.mark.parametrize(

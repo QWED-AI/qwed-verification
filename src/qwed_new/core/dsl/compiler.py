@@ -165,7 +165,7 @@ def _check_comparison_sorts(operator: str, left: Any, right: Any) -> tuple:
             kind = "a Boolean literal" if literal else "a Boolean value"
             raise ValueError(
                 f"{operator} compares {kind} with a non-Boolean value: "
-                f"{left} vs {right}. Declare Boolean variables with (VAR name Bool)."
+                f"{left} vs {right}. Declare Boolean variables as Bool in the variables list."
             )
     elif left_bool or right_bool:
         raise ValueError(
@@ -355,8 +355,8 @@ class Z3Compiler:
             # None (so (NEQ (VAR x Real) 0) was true) and gave x a sort only
             # from that point on (#692).
             raise ValueError(
-                "(VAR name sort) declares a variable and has no value; declare it as its own "
-                "statement or in the variable list, not inside an expression"
+                "(VAR name sort) declares a variable and has no value; declare it in the "
+                "variables list, not inside an expression"
             )
 
         # Compile arguments recursively
