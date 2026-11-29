@@ -24,7 +24,7 @@ jobs:
         python-version: "3.11"
 
     - name: Build CrossHair sandbox image
-      run: docker build -t qwed-crosshair-sandbox:0.0.101 docker/crosshair-sandbox
+      run: docker build -t qwed-crosshair-sandbox:0.0.114 docker/crosshair-sandbox
 
     - name: Install dependencies
       run: |
