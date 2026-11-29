@@ -18,7 +18,10 @@ Versions 8.0.0 and earlier are in [docs/CHANGELOG-archive.md](docs/CHANGELOG-arc
   sandbox image tag is `qwed-crosshair-sandbox:0.0.114` now. Build it again
   (`docker build -t qwed-crosshair-sandbox:0.0.114 docker/crosshair-sandbox`)
   or point `QWED_CROSSHAIR_IMAGE` at your image; until then symbolic
-  verification returns BLOCKED, as it does without the image.
+  verification returns BLOCKED, as it does without the image. crosshair-tool
+  publishes Linux wheels for x86-64 only and the image has no compiler, so on
+  an ARM64 host add `--platform linux/amd64` to the build, which needs Docker
+  to emulate x86-64.
 
 - **TypeScript SDK: the build toolchain runs on Node 26** (#685). CI
   typechecks, builds, lints and tests the SDK on Node 26, an LTS release, and
