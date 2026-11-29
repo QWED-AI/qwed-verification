@@ -28,6 +28,11 @@ _EXPLICIT_DECLARATIONS_REQUIRED_MSG = (
     "Logic verification blocked: explicit variable declarations are required"
 )
 _PIPELINE_ERROR_MSG = "Logic verification blocked: pipeline error"
+_INFEASIBLE_MSG = "Constraints cannot be satisfied — no feasible solution"
+_NO_DEFINED_OPTIMUM_MSG = (
+    "No feasible solution where the objective has a value: the constraints cannot be satisfied, "
+    "or the objective is undefined (a division by zero, for example) at every point that satisfies them"
+)
 
 _CONSTRAINT_ID_EXPLICIT_DECLARATIONS = "logic_verifier.explicit_declarations_required"
 _CONSTRAINT_ID_EXECUTION_ERROR = "logic_verifier.execution_error"
@@ -1000,17 +1005,12 @@ class LogicVerifier:
                     opt.add(z3_constraint)
 
             obj_expr = self._parse_constraint(objective, z3_vars)
-            objective_can_be_undefined = False
-            if is_expr(obj_expr) and is_arith(obj_expr):
-                # The optimum is taken where the objective has a value.
-                where_defined = defined(obj_expr)
-                objective_can_be_undefined = not is_true(where_defined)
-                opt.add(where_defined)
             if obj_expr is None:
                 return DiagnosticResult.blocked(
                     "Logic verification blocked: invalid objective",
                     {"constraint_id": _CONSTRAINT_ID_INVALID_CONSTRAINT, "constraint": objective},
                 )
+            infeasible_message = self._optimise_where_defined(opt, obj_expr)
             if maximize:
                 handle = opt.maximize(obj_expr)
             else:
@@ -1026,17 +1026,7 @@ class LogicVerifier:
                 return self._handle_opt_sat(opt, handle, fields, objective, maximize)
             elif result == unsat:
                 fields["deterministic_verdict"] = "UNSAT"
-                if objective_can_be_undefined:
-                    return DiagnosticResult.unverifiable(
-                        "No feasible solution where the objective has a value: the constraints cannot "
-                        "be satisfied, or the objective is undefined (a division by zero, for example) "
-                        "at every point that satisfies them",
-                        fields,
-                    )
-                return DiagnosticResult.unverifiable(
-                    "Constraints cannot be satisfied — no feasible solution",
-                    fields,
-                )
+                return DiagnosticResult.unverifiable(infeasible_message, fields)
             else:
                 fields["deterministic_verdict"] = "UNKNOWN"
                 return DiagnosticResult.unverifiable(
@@ -1050,6 +1040,20 @@ class LogicVerifier:
                 _PIPELINE_ERROR_MSG,
                 {"constraint_id": _CONSTRAINT_ID_EXECUTION_ERROR, "error_type": type(exc).__name__},
             )
+
+    @staticmethod
+    def _optimise_where_defined(opt: Optimize, objective: Any) -> str:
+        """Take the optimum only where ``objective`` has a value (#692), for
+        arithmetic and bit-vector objectives alike. Returns what to say when
+        no feasible point is left: an objective that can lack a value may be
+        the reason."""
+        if not (is_expr(objective) and (is_arith(objective) or is_bv(objective))):
+            return _INFEASIBLE_MSG
+        where_defined = defined(objective)
+        if is_true(where_defined):
+            return _INFEASIBLE_MSG
+        opt.add(where_defined)
+        return _NO_DEFINED_OPTIMUM_MSG
 
     def check_vacuity(
         self,

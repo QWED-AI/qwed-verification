@@ -10,9 +10,11 @@ false, so neither it nor its negation holds, while a guarded term such as
 ``Implies(x != 0, x * x ** -1 == 1)`` stays defined where its guard holds.
 """
 import pytest
-from z3 import And, If, Int, Real
+from z3 import And, If, Int, Real, Solver, parse_smt2_string, unsat
 
 from qwed_new.core import z3_definedness
+from qwed_new.core.dsl import compiler as dsl_compiler
+from qwed_new.core.dsl.compiler import CompileResult, Z3Compiler
 from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier
 from qwed_new.core.logic_verifier import LogicVerifier
 from qwed_new.core.z3_definedness import definitely_true
@@ -372,3 +374,109 @@ def test_a_proof_reads_its_premises_as_an_entailment(dsl):
     assert proved.dsl_code == f"(IMPLIES {premise} {premise})"
     assert as_one_formula.status == "INVALID"
     assert as_one_formula.model == {"x": "0"}
+
+
+# ---------- Review round 3 ----------
+
+def test_a_declaration_inside_an_expression_is_refused(dsl):
+    # (VAR x Real) inside NEQ compiled to None, so the NEQ was true and x was
+    # Real in the premises while the claim, compiled apart, made it an Int:
+    # x = 1/2 is a counterexample, yet the proof came back VALID.
+    result = dsl.prove_from_dsl("(AND (NEQ (VAR x Real) 0) (EQ x 0.5))", "(OR (LTE x 0) (GTE x 1))")
+
+    assert result.status == "ERROR"
+    assert "declares a variable" in result.error
+
+
+def test_a_declaration_inside_an_expression_is_refused_by_verify_from_dsl(dsl):
+    result = dsl.verify_from_dsl("(AND (NEQ (VAR x Real) 0) (EQ x 0.5))")
+
+    assert result.status == "ERROR"
+
+
+def test_a_program_that_only_declares_still_states_no_constraint(dsl):
+    result = dsl.verify_from_dsl("(VAR x Real)")
+
+    assert result.status == "BLOCKED"
+    assert result.constraint_id == "dsl_logic_verifier.no_constraint"
+
+
+def test_a_variable_with_two_sorts_in_a_proof_is_an_error(dsl, monkeypatch):
+    # No input reaches this now that a declaration has no value; it guards
+    # the premises and the claim against naming two variables as one.
+    compile_checked = DSLLogicVerifier._compile_checked
+
+    def as_real_in_premises(self, text, variables):
+        if text == "(GT x 0)":
+            variables = [{"name": "x", "type": "Real"}]
+        return compile_checked(self, text, variables)
+
+    monkeypatch.setattr(DSLLogicVerifier, "_compile_checked", as_real_in_premises)
+
+    result = dsl.prove_from_dsl("(GT x 0)", "(GT x -1)", [{"name": "x", "type": "Int"}])
+
+    assert result.status == "ERROR"
+    assert "one sort in the premises and another in the claim" in result.error
+
+
+def test_a_bit_vector_objective_with_no_value_is_not_optimised(verifier):
+    result = verifier.verify_optimization({"b": "BitVec[8]"}, ["b == 3"], "b % 0", True)
+
+    assert result.status.value == "UNVERIFIABLE"
+    assert "objective has a value" in result.agent_message
+
+
+def test_a_bit_vector_objective_with_a_value_is_still_optimised(verifier):
+    result = verifier.verify_optimization({"b": "BitVec[8]"}, ["b == 7"], "b % 2", True)
+
+    assert result.status.value == "VERIFIED"
+    assert result.developer_fields["objective_value"] == "1"
+
+
+def test_a_positive_base_that_is_not_a_rational_number_has_every_real_power(verifier):
+    result = verifier.verify_logic({"e": "Real"}, ["e == 2", "(2 ** 0.5) ** e == 2"])
+
+    assert result.status.value == "VERIFIED", result.developer_fields
+    assert result.developer_fields.get("deterministic_verdict") == "SAT"
+
+
+@pytest.mark.parametrize("operator", ["bvsdiv0", "bvudiv0", "bvsrem0", "bvurem0", "bvsmod0"])
+def test_z3s_own_division_by_zero_kinds_are_undefined(operator):
+    formula = parse_smt2_string(f"(declare-const b (_ BitVec 8)) (assert (= ({operator} b) b))")[0]
+    solver = Solver()
+    solver.add(definitely_true(formula))
+
+    assert solver.check() == unsat
+
+
+def test_a_divisor_is_simplified_once_however_deep_it_sits(monkeypatch):
+    calls = []
+    simplify = z3_definedness.simplify
+
+    def counted(term, *args, **kwargs):
+        calls.append(term)
+        return simplify(term, *args, **kwargs)
+
+    monkeypatch.setattr(z3_definedness, "simplify", counted)
+    x = Real("x")
+    term = x
+    depth = 100
+    for _ in range(depth):
+        term = 1 / (term + 1)
+
+    definitely_true(term > 0)
+
+    assert len(calls) <= depth
+
+
+def test_a_rewrite_that_fails_is_a_compile_error_not_an_exception(monkeypatch):
+    def too_deep(formula):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(dsl_compiler, "definitely_true", too_deep)
+
+    result = Z3Compiler().compile(["GT", "x", 0])
+
+    assert isinstance(result, CompileResult)
+    assert not result.success
+    assert result.error == "Z3 compilation error: the formula could not be rewritten (RecursionError)"

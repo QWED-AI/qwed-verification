@@ -91,16 +91,21 @@ Versions 8.0.0 and earlier are in [docs/CHANGELOG-archive.md](docs/CHANGELOG-arc
   - `0 ** 0` written with two numbers is refused, as `0 ** -1` already was;
     it was worked out as 1 while `x ** 0` at `x = 0` had no value.
   - Bit-vector division and remainder by zero are undefined too, although
-    SMT-LIB gives them a value.
+    SMT-LIB gives them a value, and `verify_optimization` takes a
+    bit-vector optimum only where the objective has a value.
   - An exponent that is a number written another way (`0.1 + 0.1`,
     `-(1/3)`) counts as that number, so an odd root of a negative base is
     defined there too.
   - A power whose exponent is a Real term rather than a number is refused
-    unless its base is a positive number: at a negative base it has a value
-    only for some rational exponents, which no formula can state. An Int
-    exponent next to a Real base is still whole.
+    unless its base is positive (a positive number, or a term such as
+    `2 ** 0.5`): at a negative base it has a value only for some rational
+    exponents, which no formula can state. An Int exponent next to a Real
+    base is still whole.
   - A premise or claim that is not a formula, such as `(PLUS x 1)`, is an
     ERROR in `prove_from_dsl`.
+  - In the DSL, `(VAR name sort)` inside an expression is refused. It has no
+    value: it compiled to None, so `(NEQ (VAR x Real) 0)` was true, and it
+    gave `x` a sort only from that point on.
 - **DSL: the SymPy compiler bounds an exact power** (#636). A decimal there is
   an exact `Rational` now, not a `Float`, so `(POW 0.5 10000000000)` would
   have been expanded in full. An exact power of two numbers is refused when

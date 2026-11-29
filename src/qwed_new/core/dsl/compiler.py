@@ -121,6 +121,11 @@ def _is_quoted_literal(token: str) -> bool:
     return len(token) >= 2 and token[0] in ("'", '"') and token[-1] == token[0]
 
 
+def _is_declaration(node: Any) -> bool:
+    """True for a ``(VAR name sort)`` statement."""
+    return isinstance(node, list) and len(node) > 0 and isinstance(node[0], str) and node[0].upper() == 'VAR'
+
+
 def _as_bool(value: Any, role: str) -> Any:
     """``value`` as a Z3 Bool, or ValueError when it is not Boolean.
 
@@ -222,6 +227,13 @@ class Z3Compiler:
                 result.compiled = definitely_true(result.compiled)
             except ValueError as e:
                 return CompileResult(success=False, error=f"Z3 compilation error: {e}")
+            except Exception as e:
+                # A formula nested so deeply that the rewrite runs out of
+                # Python's recursion limit, for one: refused, never raised.
+                return CompileResult(
+                    success=False,
+                    error=f"Z3 compilation error: the formula could not be rewritten ({type(e).__name__})",
+                )
         return result
 
     def _compile(
@@ -242,45 +254,48 @@ class Z3Compiler:
         try:
             # Create Z3 variables from declarations
             z3_vars: Dict[str, Any] = {}
-            
-            # Process VAR declarations from AST if present
-            if isinstance(ast, list) and len(ast) > 0:
-                # Check if this is a list of expressions (multiple statements)
-                if isinstance(ast[0], list):
-                    # Process each statement, collect VAR declarations
-                    constraints = []
-                    for stmt in ast:
-                        if isinstance(stmt, list) and len(stmt) > 0:
-                            if isinstance(stmt[0], str) and stmt[0].upper() == 'VAR':
-                                # Variable declaration
-                                var_name = stmt[1]
-                                var_type = stmt[2]
-                                z3_vars[var_name] = self._create_z3_var(var_name, var_type)
-                            else:
-                                # Constraint - compile and add
-                                constraints.append(self._compile_expr(stmt, z3_vars))
-                    
-                    if len(constraints) == 0:
-                        return CompileResult(success=True, compiled=None, variables=z3_vars)
-                    elif len(constraints) == 1:
-                        return CompileResult(success=True, compiled=constraints[0], variables=z3_vars)
-                    else:
-                        return CompileResult(success=True, compiled=And(*constraints), variables=z3_vars)
-            
+
+            # A list of statements: (VAR name sort) declarations and constraints
+            if isinstance(ast, list) and len(ast) > 0 and isinstance(ast[0], list):
+                return self._compile_statements(ast, z3_vars)
+
             # Also use provided var_declarations
-            if var_declarations:
-                for name, spec in var_declarations.items():
-                    if name not in z3_vars:
-                        z3_vars[name] = self._create_z3_var(name, spec.get('type', 'Int'))
-            
+            for name, spec in (var_declarations or {}).items():
+                z3_vars[name] = self._create_z3_var(name, spec.get('type', 'Int'))
+
+            if _is_declaration(ast):
+                # A program that only declares a variable states no constraint.
+                self._declare(ast, z3_vars)
+                return CompileResult(success=True, compiled=None, variables=z3_vars)
+
             # Compile the expression
             constraint = self._compile_expr(ast, z3_vars)
-            
+
             return CompileResult(success=True, compiled=constraint, variables=z3_vars)
-            
+
         except Exception as e:
             return CompileResult(success=False, error=f"Z3 compilation error: {str(e)}")
-    
+
+    def _compile_statements(self, statements: list, z3_vars: Dict[str, Any]) -> CompileResult:
+        """Compile a program of several statements in order: each
+        ``(VAR name sort)`` declares a variable, every other statement is a
+        constraint, and the constraints are joined with And."""
+        constraints = []
+        for stmt in statements:
+            if _is_declaration(stmt):
+                self._declare(stmt, z3_vars)
+            elif isinstance(stmt, list) and len(stmt) > 0:
+                constraints.append(self._compile_expr(stmt, z3_vars))
+        if not constraints:
+            return CompileResult(success=True, compiled=None, variables=z3_vars)
+        compiled = constraints[0] if len(constraints) == 1 else And(*constraints)
+        return CompileResult(success=True, compiled=compiled, variables=z3_vars)
+
+    def _declare(self, declaration: list, z3_vars: Dict[str, Any]) -> None:
+        """Create the variable a ``(VAR name sort)`` statement declares."""
+        var_name, var_type = declaration[1], declaration[2]
+        z3_vars[var_name] = self._create_z3_var(var_name, var_type)
+
     def _create_z3_var(self, name: str, var_type: str) -> Any:
         """Create a Z3 variable of the specified type."""
         type_upper = var_type.upper() if isinstance(var_type, str) else 'INT'
@@ -335,6 +350,14 @@ class Z3Compiler:
         # not be compiled as a free variable reference.
         if operator in ('FORALL', 'EXISTS'):
             return self._compile_quantifier(operator, args, z3_vars)
+        if operator == 'VAR':
+            # A declaration has no value. Inside an expression it compiled to
+            # None (so (NEQ (VAR x Real) 0) was true) and gave x a sort only
+            # from that point on (#692).
+            raise ValueError(
+                "(VAR name sort) declares a variable and has no value; declare it as its own "
+                "statement or in the variable list, not inside an expression"
+            )
 
         # Compile arguments recursively
         compiled_args = [self._compile_expr(arg, z3_vars) for arg in args]
@@ -391,12 +414,6 @@ class Z3Compiler:
             return z3_exact.power(compiled_args[0], compiled_args[1], int_context=True)
         elif operator == 'MOD':
             return z3_exact.modulo(compiled_args[0], compiled_args[1])
-        elif operator == 'VAR':
-            # Variable declaration - create the variable
-            var_name = args[0]
-            var_type = args[1]
-            z3_vars[var_name] = self._create_z3_var(var_name, var_type)
-            return None  # VAR doesn't produce a constraint
         else:
             raise ValueError(f"Unknown operator: {operator}")
 

@@ -43,14 +43,19 @@ from z3 import (
     Not,
     Or,
     Z3_OP_BSDIV,
+    Z3_OP_BSDIV0,
     Z3_OP_BSDIV_I,
     Z3_OP_BSMOD,
+    Z3_OP_BSMOD0,
     Z3_OP_BSMOD_I,
     Z3_OP_BSREM,
+    Z3_OP_BSREM0,
     Z3_OP_BSREM_I,
     Z3_OP_BUDIV,
+    Z3_OP_BUDIV0,
     Z3_OP_BUDIV_I,
     Z3_OP_BUREM,
+    Z3_OP_BUREM0,
     Z3_OP_BUREM_I,
     Z3_OP_DIV,
     Z3_OP_IDIV,
@@ -96,6 +101,9 @@ _DIVISIONS = (
     Z3_OP_BUREM_I,
     Z3_OP_BSMOD_I,
 )
+# Z3's own names for a bit-vector division or remainder by zero, which its
+# rewriter can produce: undefined wherever they occur.
+_BY_ZERO = (Z3_OP_BSDIV0, Z3_OP_BUDIV0, Z3_OP_BSREM0, Z3_OP_BUREM0, Z3_OP_BSMOD0)
 
 
 def _all(conditions: list, ctx: Any) -> Any:
@@ -125,6 +133,17 @@ def _numeral(term: Any) -> Optional[Fraction]:
     return None
 
 
+def _positive(term: Any) -> bool:
+    """True when ``term`` is positive for every value of its variables: a
+    positive number, or a term for which Z3 simplifies ``term > 0`` to true,
+    such as ``2 ** 0.5``. Each operation inside it is still checked on its
+    own."""
+    value = _numeral(term)
+    if value is not None:
+        return value > 0
+    return is_arith(term) and is_true(simplify(term > 0))
+
+
 def _power_defined(base: Any, exponent: Any) -> Any:
     """Where ``base ** exponent`` has a real value."""
     power = _numeral(exponent)
@@ -133,8 +152,7 @@ def _power_defined(base: Any, exponent: Any) -> Any:
         if whole_or_odd_root:
             return BoolVal(True, base.ctx) if power > 0 else base != 0
         return base >= 0 if power > 0 else base > 0
-    value = _numeral(base)
-    if value is not None and value > 0:
+    if _positive(base):
         return BoolVal(True, exponent.ctx)
     if is_app_of(exponent, Z3_OP_TO_REAL) and exponent.arg(0).is_int():
         # An Int term made Real to meet a Real base: still a whole exponent.
@@ -151,6 +169,8 @@ def _power_defined(base: Any, exponent: Any) -> Any:
 def _local_condition(term: Any) -> Optional[Any]:
     """The condition under which this operation itself is defined, or None
     for an operation that is always defined."""
+    if any(is_app_of(term, op) for op in _BY_ZERO):
+        return BoolVal(False, term.ctx)
     if any(is_app_of(term, op) for op in _DIVISIONS):
         divisor = term.arg(1)
         value = _numeral(divisor)
@@ -176,11 +196,20 @@ class _Rewriter:
         self._truth: Dict[int, Tuple[Any, Any]] = {}
         self._defined: Dict[int, Any] = {}
         self._term: Dict[int, Any] = {}
+        self._local: Dict[int, Optional[Any]] = {}
 
     def _key(self, expr: Any) -> int:
         key = expr.get_id()
         self._kept.setdefault(key, expr)
         return key
+
+    def local(self, expr: Any) -> Optional[Any]:
+        """``_local_condition`` of ``expr``, worked out once: it simplifies
+        the divisor, base or exponent, which may be a large term."""
+        key = self._key(expr)
+        if key not in self._local:
+            self._local[key] = _local_condition(expr)
+        return self._local[key]
 
     def has_partial(self, expr: Any) -> bool:
         key = self._key(expr)
@@ -189,7 +218,7 @@ class _Rewriter:
         if is_quantifier(expr):
             found = self.has_partial(expr.body())
         elif is_app(expr):
-            found = _local_condition(expr) is not None or any(
+            found = self.local(expr) is not None or any(
                 self.has_partial(expr.arg(i)) for i in range(expr.num_args())
             )
         else:
@@ -287,7 +316,7 @@ class _Rewriter:
                 conditions.append(Or(arg_true, arg_false))
             else:
                 conditions.append(self.defined(arg))
-        local = _local_condition(term)
+        local = self.local(term)
         if local is not None:
             conditions.append(local)
         return _all(conditions, term.ctx)
