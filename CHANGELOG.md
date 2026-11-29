@@ -7,6 +7,14 @@ Versions 8.0.0 and earlier are in [docs/CHANGELOG-archive.md](docs/CHANGELOG-arc
 
 ### Changed
 
+- **TypeScript SDK: the build toolchain runs on Node 26** (#685). CI
+  typechecks, builds, lints and tests the SDK on Node 26, an LTS release, and
+  the npm release builds it there, with `@types/node` 26 in place of 24. The
+  published package still declares `engines.node >=18`, and CI still loads
+  the built package on Node 18. An attestation's decoded signature is a
+  `Uint8Array` over an `ArrayBuffer`, which WebCrypto's types in
+  `@types/node` 26 require.
+
 - **Kubernetes: the Secret template is `deploy/kubernetes/secret.yaml.example`**
   (#182). `secret.yaml` was tracked although `.gitignore` ignores it, so the
   rule protected nothing: a filled-in copy was committed like any other

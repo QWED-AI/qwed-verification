@@ -66,7 +66,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: '24'
+          node-version: '26'
       
       - name: Install Dependencies
         run: |
@@ -96,9 +96,9 @@ jobs:
   # ============================================
   # TypeScript SDK consumer compat (oldest supported runtime)
   # ============================================
-  # The toolchain above runs on Node 24 while engines stays >=18 by design
+  # The toolchain above runs on Node 26 while engines stays >=18 by design
   # (devDeps never ship; see sdk-ts/README.md). This job guards that promise:
-  # it builds with the Node 24 toolchain, then imports the built artifact on
+  # it builds with the Node 26 toolchain, then imports the built artifact on
   # Node 18 so a newer runtime API slipping into src/ fails CI instead of
   # reaching Node 18 consumers.
   typescript-consumer-compat:
@@ -109,10 +109,10 @@ jobs:
 
         with:
           persist-credentials: false
-      - name: Set up Node.js 24 (build toolchain)
+      - name: Set up Node.js 26 (build toolchain)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: '24'
+          node-version: '26'
 
       - name: Install + Build
         run: |
