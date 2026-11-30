@@ -500,10 +500,12 @@ def test_a_rewrite_that_fails_is_a_compile_error_not_an_exception(monkeypatch):
 
 # ---------- Boolean structure ----------
 
-def _possible(condition, *facts):
+def _check(condition, *facts):
+    """Z3's answer for ``condition`` under ``facts``: sat, unsat or unknown.
+    The tests compare it with sat or unsat, so unknown fails both."""
     solver = Solver()
     solver.add(*facts, condition)
-    return solver.check() == sat
+    return solver.check()
 
 
 @pytest.mark.parametrize(
@@ -546,10 +548,10 @@ def test_xor_and_distinct_have_no_value_where_a_side_has_none(connective):
     x = Real("x")
     true, false = z3_definedness.truth_values(connective(1 / x > 0, x < 0))
 
-    assert not _possible(true, x == 0)
-    assert not _possible(false, x == 0)
-    assert _possible(true, x == 2)
-    assert not _possible(false, x == 2)
+    assert _check(true, x == 0) == unsat
+    assert _check(false, x == 0) == unsat
+    assert _check(true, x == 2) == sat
+    assert _check(false, x == 2) == unsat
 
 
 def test_exists_is_true_where_a_witness_has_a_value(verifier):
@@ -572,19 +574,21 @@ def test_a_boolean_argument_of_a_function_must_have_a_value():
     f = Function("f", BoolSort(), IntSort())
     true, false = z3_definedness.truth_values(f(1 / x > 0) == 1)
 
-    assert not _possible(true, x == 0)
-    assert not _possible(false, x == 0)
-    assert _possible(true, x == 1)
+    assert _check(true, x == 0) == unsat
+    assert _check(false, x == 0) == unsat
+    assert _check(true, x == 1) == sat
 
 
 def test_a_division_inside_an_array_lambda_is_refused():
     # A lambda is a quantifier to Z3; read as one it would be an Exists.
     x, y = Real("x"), Real("y")
+    reciprocal = Lambda([y], 1 / y)
+    formula = Select(reciprocal, x) == 1
 
     with pytest.raises(ValueError, match="array lambda"):
-        definitely_true(Select(Lambda([y], 1 / y), x) == 1)
+        definitely_true(formula)
     with pytest.raises(ValueError, match="nested quantifier term"):
-        z3_definedness.defined(Lambda([y], 1 / y))
+        z3_definedness.defined(reciprocal)
 
 
 def test_a_boolean_objective_is_refused(verifier):
@@ -612,8 +616,10 @@ def test_a_list_of_dsl_statements_with_one_constraint_or_none():
     one = Z3Compiler().compile([["VAR", "x", "Real"], ["GT", "x", 0]])
     declarations_only = Z3Compiler().compile([["VAR", "x", "Real"], ["VAR", "y", "Int"]])
 
-    assert one.success and str(one.compiled) == "x > 0"
-    assert declarations_only.success and declarations_only.compiled is None
+    assert one.success
+    assert str(one.compiled) == "x > 0"
+    assert declarations_only.success
+    assert declarations_only.compiled is None
     assert set(declarations_only.variables) == {"x", "y"}
 
 
