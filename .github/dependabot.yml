@@ -42,12 +42,13 @@ updates:
         exclude-patterns:
           - "z3-solver"
           - "mpmath"
-      # z3-solver is grouped alone because 5.4 gives a power of Int terms an
-      # Int sort where 5.3 gave a Real one, which changes logic verdicts (with
-      # Int x = 2, x ** -1 == 0 became satisfiable). tests/test_z3_int_power_sort.py
-      # fails on it, so the lone offer fails on its own and the rest still
-      # merge. It lands together with a power that sets its sort itself. No
-      # `ignore` rule, for the reason given under types-node below.
+      # z3-solver is grouped alone because it decides logic verdicts, and its
+      # 5.4 changed them where the suite did not look: a power of Int terms
+      # got an Int sort (with Int x = 2, x ** -1 == 0 became satisfiable).
+      # z3_exact.power now sets that sort itself, but 5.4 also redefines Real
+      # exponentiation for some bases, so each solver update is reviewed on
+      # its own and the rest of the group still merges. No `ignore` rule, for
+      # the reason given under types-node below.
       z3-solver:
         patterns:
           - "z3-solver"

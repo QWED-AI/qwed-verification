@@ -11,7 +11,7 @@ number exact and every division under one rule.
 from fractions import Fraction
 from typing import Any
 
-from z3 import IntVal, RealVal, is_arith
+from z3 import IntVal, RealVal, ToReal, is_arith
 
 from qwed_new.core.decimal_literal import exact_decimal
 
@@ -98,17 +98,38 @@ def modulo(left: Any, right: Any) -> Any:
     return left % right
 
 
+def _real_operand(value: Any, ctx: Any) -> Any:
+    """``value`` as a Real operand of a power: a whole number as a Real
+    constant, an Int term through ToReal."""
+    if _is_number(value):
+        return RealVal(value, ctx)
+    if is_arith(value) and value.is_int():
+        return ToReal(value)
+    return value
+
+
 def power(base: Any, exponent: Any, int_context: bool) -> Any:
     """``base ** exponent``; a negative whole power of a number is exact.
 
     Zero to a power that is not positive has no value (#692), so ``0 ** 0``
-    is refused like ``0 ** -1`` rather than folded to 1, as Python would."""
+    is refused like ``0 ** -1`` rather than folded to 1, as Python would.
+
+    A power with a Z3 term is a Real term, whichever z3-solver is installed.
+    Z3 5.3 gives a power of Int operands a Real sort, and that expression is
+    kept as Z3 builds it. Z3 5.4 gives it an Int sort with integer
+    exponentiation, where 2 ** -1 is 0 and (x ** 2) / 2 is integer division,
+    so such a power is built again over Real operands."""
     reject_booleans("Power", base, exponent)
-    if _is_number(base) and _is_number(exponent) and exponent <= 0:
+    if _is_number(base) and _is_number(exponent):
+        if exponent > 0:
+            return base ** exponent
         if base == 0:
             raise ValueError("zero to a power that is not positive has no value")
         return rational(Fraction(base) ** exponent, int_context, "Power")
-    return base ** exponent
+    result = base ** exponent
+    if is_arith(result) and result.is_int():
+        result = _real_operand(base, result.ctx) ** _real_operand(exponent, result.ctx)
+    return result
 
 
 def integer_divide(left: Any, right: Any) -> Any:

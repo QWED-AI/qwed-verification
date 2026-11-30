@@ -7,19 +7,23 @@
 # tmpfs scratch directory and memory/CPU/PID limits.
 #
 # Build (the tag must match DEFAULT_CROSSHAIR_IMAGE, or set QWED_CROSSHAIR_IMAGE):
-#   docker build -t qwed-crosshair-sandbox:0.0.101 docker/crosshair-sandbox
+#   docker build -t qwed-crosshair-sandbox:0.0.114 docker/crosshair-sandbox
+#
+# crosshair-tool publishes Linux wheels for x86-64 only and this image has no
+# compiler, so on an ARM64 host add --platform linux/amd64 (Docker must
+# emulate x86-64).
 #
 # The image is never pulled at runtime; if it is missing, symbolic
 # verification returns BLOCKED (symbolic_verifier.runtime_unavailable).
 
 # Same pinned base as the main QWED image.
-FROM python:3.14-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-RUN pip install --no-cache-dir "crosshair-tool==0.0.101"
+RUN pip install --no-cache-dir "crosshair-tool==0.0.114"
 
 WORKDIR /workspace
 USER 65534:65534

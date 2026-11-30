@@ -35,7 +35,7 @@ CONSTRAINT_RUNTIME_UNAVAILABLE = "symbolic_verifier.runtime_unavailable"
 # docker/crosshair-sandbox/Dockerfile or point QWED_CROSSHAIR_IMAGE at an
 # equivalent image already present on the Docker daemon (it is never pulled).
 CROSSHAIR_IMAGE_ENV = "QWED_CROSSHAIR_IMAGE"
-DEFAULT_CROSSHAIR_IMAGE = "qwed-crosshair-sandbox:0.0.101"
+DEFAULT_CROSSHAIR_IMAGE = "qwed-crosshair-sandbox:0.0.114"
 
 CONSTRAINT_INPUT_TOO_LARGE = "symbolic_verifier.input_too_large"
 

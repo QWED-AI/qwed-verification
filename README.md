@@ -198,7 +198,7 @@ QWED has 13 engines and 9 policy guards. What an engine may claim depends on its
 | Schema | JSON Schema | Structure of JSON output |
 | Symbolic | CrossHair, in the Docker sandbox | Searches for counterexamples; returns `UNVERIFIABLE` or `BLOCKED`, not proofs |
 
-CrossHair imports, and so executes, the code it analyses, so the Symbolic engine runs it only inside the Docker sandbox, with no network, a read-only filesystem and an unprivileged user. Build the image with `docker build -t qwed-crosshair-sandbox:0.0.101 docker/crosshair-sandbox` (or set `QWED_CROSSHAIR_IMAGE`); without Docker or the image, the engine returns `BLOCKED` and never runs the code on the host.
+CrossHair imports, and so executes, the code it analyses, so the Symbolic engine runs it only inside the Docker sandbox, with no network, a read-only filesystem and an unprivileged user. Build the image with `docker build -t qwed-crosshair-sandbox:0.0.114 docker/crosshair-sandbox` (or set `QWED_CROSSHAIR_IMAGE`); without Docker or the image, the engine returns `BLOCKED` and never runs the code on the host. crosshair-tool publishes Linux wheels for x86-64 only and the image has no compiler, so the build fails on an ARM64 host; there, add `--platform linux/amd64`, which needs Docker to emulate x86-64.
 
 The Stats engine executes statistical code in a sandbox and returns `UNVERIFIABLE`: running code successfully is not treated as verification ([#298](https://github.com/QWED-AI/qwed-verification/issues/298)). SecureCodeExecutor runs code; it does not verify it.
 
