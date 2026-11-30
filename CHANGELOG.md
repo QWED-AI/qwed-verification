@@ -64,13 +64,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   `z3-solver` stays at 5.3.2.0: 5.4 gives a power of Int terms an Int sort
   where 5.3 gave a Real one, so with Int `x = 2`, `x ** -1 == 0` became
   satisfiable and `verify_logic` returned VERIFIED for it, and `(x ** 2) / 2`
-  became integer division. The full suite passed on 5.4, so a test now fails
-  on that change. mpmath stays at 1.3.0, since SymPy 1.14 requires
-  mpmath<1.4. Dependabot offers z3-solver and mpmath on their own, so neither
-  holds back the other updates.
+  became integer division, although the full suite passed on 5.4.
+  `z3_exact.power` now sets that sort itself (see Fixed). mpmath stays at
+  1.3.0, since SymPy 1.14 requires mpmath<1.4. Dependabot offers z3-solver and
+  mpmath on their own, so neither holds back the other updates.
 
 ### Fixed
 
+- **Logic: a power with an Int term is a Real term on every z3-solver**
+  (#690). `z3_exact.power` works out a power of two numbers itself and leaves
+  a power with a Z3 term to Z3, and z3-solver 5.4 gives a power of Int
+  operands an Int sort with integer exponentiation, where 5.3 gave a Real one.
+  On 5.4, with Int `x = 2`, `x ** -1 == 0` was satisfiable, so `verify_logic`
+  returned VERIFIED for it, and `(x ** 2) / 2` was integer division. `power`
+  now keeps the expression Z3 builds when its sort is Real, as on the pinned
+  5.3.2.0, where nothing changes, and builds an Int-sorted one again over Real
+  operands, in `LogicVerifier` and in the DSL. On both versions `x ** -1` is
+  1/2 for `x = 2` and dividing a power is real division, while `x * x / 2`
+  stays integer division. The full suite passes on 5.3.2 and on 5.4.1.
+  z3-solver stays at 5.3.2.0, since 5.4 also redefines Real exponentiation
+  for some bases.
 - **Logic: a decimal literal is the value written** (#636). The DSL parser
   read a decimal with `float()`, and `LogicVerifier`'s evaluator took it from
   Python's parser as a float, so both rounded it before turning it into an
