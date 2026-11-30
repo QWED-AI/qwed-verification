@@ -8,6 +8,22 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Changed
 
+- **Docker: the images run Python 3.15, and the CrossHair sandbox runs
+  CrossHair 0.0.114** (#691). The server and Action images move from
+  `python:3.14-slim-bookworm` to `python:3.15-slim-bookworm`, pinned by
+  digest, and `requirements-server.txt` is resolved for Python 3.15 with the
+  same versions: every package in it has a Python 3.15 wheel now that PyYAML
+  6.0.4 has one. The CrossHair sandbox moves to the same base and to
+  crosshair-tool 0.0.114, since 0.0.101 has no Python 3.15 wheel; the releases
+  in between fix bugs, several of them false or missed counterexamples. The
+  sandbox image tag is `qwed-crosshair-sandbox:0.0.114` now. Build it again
+  (`docker build -t qwed-crosshair-sandbox:0.0.114 docker/crosshair-sandbox`)
+  or point `QWED_CROSSHAIR_IMAGE` at your image; until then symbolic
+  verification returns BLOCKED, as it does without the image. crosshair-tool
+  publishes Linux wheels for x86-64 only and the image has no compiler, so on
+  an ARM64 host add `--platform linux/amd64` to the build, which needs Docker
+  to emulate x86-64.
+
 - **TypeScript SDK: the build toolchain runs on Node 26** (#685). CI
   typechecks, builds, lints and tests the SDK on Node 26, an LTS release, and
   the npm release builds it there, with `@types/node` 26 in place of 24. The
