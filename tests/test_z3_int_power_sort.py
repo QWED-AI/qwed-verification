@@ -167,18 +167,23 @@ def test_verify_logic_finds_no_model_for_a_false_power(constraints):
     assert result.developer_fields.get("deterministic_verdict") == "UNSAT"
 
 
-@pytest.mark.parametrize("int_sorted", [False, True])
-def test_an_unconstrained_symbolic_exponent_still_has_a_model(request, int_sorted):
-    # Z3's own Real power (z3-solver 5.3) and the power built again over
-    # ToReal operands (5.4, or 5.3 with Int powers sorted as on 5.4) both
-    # have a model.
-    if int_sorted:
-        request.getfixturevalue("int_sorted_int_power")
-
+def _assert_symbolic_exponent_has_a_model():
     result = LogicVerifier().verify_logic({"x": "Int", "y": "Int"}, ["x > 0", "x ** y != 0"])
 
     assert result.status.value == "VERIFIED"
     assert result.developer_fields.get("deterministic_verdict") == "SAT"
+
+
+def test_an_unconstrained_symbolic_exponent_still_has_a_model():
+    # The power as the installed z3-solver builds it: Z3's own Real term on
+    # 5.3, built again over ToReal operands on 5.4.
+    _assert_symbolic_exponent_has_a_model()
+
+
+def test_a_symbolic_exponent_built_again_over_real_operands_has_a_model(int_sorted_int_power):
+    # Int powers sorted as on 5.4, so the power is built again over ToReal
+    # operands whichever z3-solver is installed.
+    _assert_symbolic_exponent_has_a_model()
 
 
 @pytest.mark.parametrize(
