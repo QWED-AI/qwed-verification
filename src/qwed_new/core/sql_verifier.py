@@ -31,6 +31,7 @@ from .sql_filter_check import (
     setting_dependent_tokens,
 )
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
+from .sql_write_mode import write_mode_refusal
 
 from .verification_context import VerificationContextDocument
 
@@ -1463,22 +1464,13 @@ class SQLVerifier:
     # =========================================================================
     
     def _check_command_type(self, parsed_query: exp.Expression) -> List[SQLIssue]:
-        """Check for blocked command types across the WHOLE parse tree.
-
-        Classifying by the root node alone let a data-modifying or administrative
-        statement hide in a CTE or subquery — ``WITH d AS (DELETE FROM t
-        RETURNING *) SELECT * FROM d`` has a ``Select`` root yet runs the DELETE —
-        and let whole statement families (COPY/ATTACH/PRAGMA/…) that sit in
-        neither deny set pass as safe (GHSA-6p94). This walks every node and,
-        when destructive ops are not allowed, also fails closed on any top-level
-        statement that is not a recognized read-only query type.
+        """Blocked command types anywhere in the tree, not only at the root:
+        a DELETE in a CTE runs too (GHSA-6p94). The root must be a read-only
+        query, or with destructive ops a query or a data change (GHSA-4527).
         """
         issues = []
-
-        node_types = set()
-        for item in parsed_query.walk():
-            node = item[0] if isinstance(item, tuple) else item
-            node_types.add(type(node))
+        node_types = {type(item[0] if isinstance(item, tuple) else item) for item in parsed_query.walk()}
+        admin = tuple(self.ADMIN_COMMANDS)
 
         if not self.allow_destructive:
             for query_type in sorted(node_types & self.DESTRUCTIVE_COMMANDS, key=lambda c: c.__name__):
@@ -1489,7 +1481,7 @@ class SQLVerifier:
                     recommendation="Use parameterized API endpoints for data modification."
                 ))
 
-        for query_type in sorted(node_types & self.ADMIN_COMMANDS, key=lambda c: c.__name__):
+        for query_type in sorted({t for t in node_types if issubclass(t, admin)}, key=lambda c: c.__name__):
             issues.append(SQLIssue(
                 severity="CRITICAL",
                 issue_type="admin_command",
@@ -1497,12 +1489,16 @@ class SQLVerifier:
                 recommendation="Administrative operations must be performed through secure channels."
             ))
 
-        # Fail closed: when destructive ops are not allowed, the top-level
-        # statement must be a recognized read-only query type. A COPY/ATTACH/
-        # PRAGMA or any statement type we do not model is blocked here rather than
-        # waved through — unless it was already flagged above (GHSA-6p94).
         root_type = type(parsed_query)
-        already_flagged = root_type in self.DESTRUCTIVE_COMMANDS or root_type in self.ADMIN_COMMANDS
+        already_flagged = root_type in self.DESTRUCTIVE_COMMANDS or issubclass(root_type, admin)
+        refused = self.allow_destructive and not issubclass(root_type, admin) and write_mode_refusal(parsed_query)
+        if refused:
+            issues.append(SQLIssue(
+                severity="CRITICAL",
+                issue_type="admin_command",
+                description=f"'{refused}' is neither a query nor a data change; it is blocked.",
+                recommendation="Administrative operations must be performed through secure channels."
+            ))
         if (not self.allow_destructive
                 and root_type not in self.READ_ONLY_ROOT_TYPES
                 and not already_flagged):

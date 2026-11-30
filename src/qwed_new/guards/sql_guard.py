@@ -13,6 +13,7 @@ from qwed_new.core.sql_verifier import (
     sql_function_names,
     substituted_variables,
 )
+from qwed_new.core.sql_write_mode import write_mode_refusal
 
 
 class SQLGuard:
@@ -70,7 +71,14 @@ class SQLGuard:
 
         node_types = {type(node[0] if isinstance(node, tuple) else node) for node in parsed.walk()}
 
-        if node_types & SQLVerifier.ADMIN_COMMANDS:
+        # A subclass of a listed type is that statement too. With mutations
+        # allowed, the statement must still be a query or a data change: an
+        # unlisted statement (INSTALL, KILL, a bare CHECKPOINT) is refused
+        # (GHSA-4527-8wjv-h94g).
+        admin = tuple(SQLVerifier.ADMIN_COMMANDS)
+        if any(issubclass(node_type, admin) for node_type in node_types) or (
+            self.allow_mutation and write_mode_refusal(parsed)
+        ):
             return {
                 "verified": False,
                 "risk": "ADMIN_COMMAND_BLOCKED",
