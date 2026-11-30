@@ -7,9 +7,10 @@ a Z3 term to Z3. z3-solver 5.3 gives ``x ** n`` with Int operands a Real sort;
 model for a false claim, and with x = 3, ``(x ** 2) / 2`` became integer
 division, although the full suite passed (#687). power keeps the expression Z3
 builds when its sort is Real, and builds an Int-sorted one again over Real
-operands, so these tests hold on both versions. Other Real powers can still
-differ between versions (5.4 redefines Real exponentiation for some bases);
-that is why z3-solver stays pinned.
+operands, so these tests hold on both versions. 5.4 also gives a value to
+powers of zero and of negative bases that have none; the definedness rewrite
+(#692) decides no claim on those values. z3-solver stays pinned to one version
+so that each update is reviewed on its own (#688).
 
 The tests install z3-solver from pyproject.toml and the server image from
 requirements-server.txt, so both must pin the same version.
@@ -39,8 +40,6 @@ from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier
 from qwed_new.core.logic_verifier import LogicVerifier
 
 ROOT = Path(__file__).resolve().parent.parent
-# True on z3-solver 5.3, where Z3 itself gives Int ** Int a Real sort.
-NATIVE_REAL_POWER = (Int("a") ** Int("b")).sort() == RealSort()
 
 
 @pytest.fixture
@@ -168,12 +167,23 @@ def test_verify_logic_finds_no_model_for_a_false_power(constraints):
     assert result.developer_fields.get("deterministic_verdict") == "UNSAT"
 
 
-@pytest.mark.skipif(not NATIVE_REAL_POWER, reason="the expression is Z3's own only where Z3 gives it a Real sort")
-def test_an_unconstrained_symbolic_exponent_still_has_a_model():
+def _assert_symbolic_exponent_has_a_model():
     result = LogicVerifier().verify_logic({"x": "Int", "y": "Int"}, ["x > 0", "x ** y != 0"])
 
     assert result.status.value == "VERIFIED"
     assert result.developer_fields.get("deterministic_verdict") == "SAT"
+
+
+def test_an_unconstrained_symbolic_exponent_still_has_a_model():
+    # The power as the installed z3-solver builds it: Z3's own Real term on
+    # 5.3, built again over ToReal operands on 5.4.
+    _assert_symbolic_exponent_has_a_model()
+
+
+def test_a_symbolic_exponent_built_again_over_real_operands_has_a_model(int_sorted_int_power):
+    # Int powers sorted as on 5.4, so the power is built again over ToReal
+    # operands whichever z3-solver is installed.
+    _assert_symbolic_exponent_has_a_model()
 
 
 @pytest.mark.parametrize(
