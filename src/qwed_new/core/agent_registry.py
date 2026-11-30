@@ -26,6 +26,32 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
+# The tools the agent service rates (AgentService.TOOL_RISK_LEVELS). A
+# permission names one as use_tool_<tool>, the name the tool route checks;
+# no other name grants anything (GHSA-hg68-hg59-ph4v).
+AGENT_TOOLS = (
+    "database_read", "database_write", "send_email", "execute_code",
+    "file_read", "file_write", "file_delete", "api_call",
+)
+KNOWN_AGENT_PERMISSIONS = frozenset(f"use_tool_{tool}" for tool in AGENT_TOOLS)
+# The largest daily budget an agent may be given, in USD.
+MAX_AGENT_COST_PER_DAY = 10_000.0
+
+
+def registration_error(permissions: Optional[List[str]], max_cost_per_day: float) -> Optional[str]:
+    """Why an agent cannot be registered with these permissions and this
+    daily budget, or None: every permission must be a known one, and the
+    budget a number above 0 and at most MAX_AGENT_COST_PER_DAY."""
+    unknown = sorted(str(p) for p in (permissions or []) if p not in KNOWN_AGENT_PERMISSIONS)
+    if unknown:
+        return f"Unknown permission(s): {', '.join(unknown)}. Known: {', '.join(sorted(KNOWN_AGENT_PERMISSIONS))}."
+    if not isinstance(max_cost_per_day, (int, float)) or isinstance(max_cost_per_day, bool) or not (
+        0 < max_cost_per_day <= MAX_AGENT_COST_PER_DAY
+    ):
+        return f"max_cost_per_day must be above 0 and at most {MAX_AGENT_COST_PER_DAY:g}."
+    return None
+
+
 class AgentRegistry:
     """
     Central registry for managing AI agents.
@@ -52,7 +78,14 @@ class AgentRegistry:
         Returns:
             (Agent object, agent_token). The token is returned once; only its
             digest is stored (#478).
+
+        Raises:
+            ValueError: an unknown permission, or a daily budget outside the
+                bound (registration_error).
         """
+        error = registration_error(permissions, max_cost_per_day)
+        if error:
+            raise ValueError(error)
         # Generate secure token
         agent_token = self._generate_agent_token()
 

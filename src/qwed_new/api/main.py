@@ -1,7 +1,7 @@
 from fastapi import FastAPI, HTTPException, Depends, Header, UploadFile, File, Form, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 from typing import Optional, Annotated
 from sqlmodel import Session, select
 from datetime import datetime, timezone
@@ -1661,17 +1661,31 @@ async def get_tenant_logs(
 # AGENTIC AI ENDPOINTS (Phase 2)
 # ============================================================
 
-from qwed_new.core.agent_registry import agent_registry
+from qwed_new.core.agent_registry import agent_registry, registration_error
 from qwed_new.core.agent_models import Agent
 from qwed_new.core.tool_approval import tool_approval
+from qwed_new.api.admin_auth import AdminContext, require_admin_role
 import json
+
+# Registering an agent needs an owner or an admin, as the other agent routes
+# do (GHSA-hg68-hg59-ph4v).
+_AGENT_REGISTRAR = Depends(require_admin_role(["owner", "admin"], allow_session=True))
+
 
 class AgentRegistrationRequest(BaseModel):
     name: str
     agent_type: str = "autonomous"
     description: Optional[str] = None
-    permissions: Optional[list] = None
+    permissions: Optional[list[str]] = None
     max_cost_per_day: float = 100.0
+
+    @model_validator(mode="after")
+    def _known_and_bounded(self) -> "AgentRegistrationRequest":
+        # Known permission names only, and a bounded daily budget.
+        error = registration_error(self.permissions, self.max_cost_per_day)
+        if error:
+            raise ValueError(error)
+        return self
 
 class AgentVerifyRequest(BaseModel):
     query: str
@@ -1758,26 +1772,33 @@ async def _process_agent_verification(agent: Agent, request: AgentVerifyRequest)
 
 @app.post(
     "/agents/register",
-    responses={500: {"description": "Agent registration failed due to an internal error"}},
+    responses={
+        401: {"description": "No API key or session, or one that is not valid."},
+        403: {"description": "The caller is not an owner or an admin of the organisation."},
+        422: {"description": "An unknown permission, or a daily budget outside the bound."},
+        500: {"description": "Agent registration failed due to an internal error"},
+    },
 )
 async def register_agent(
     request: AgentRegistrationRequest,
-    tenant: TenantContext = Depends(get_current_tenant),
+    admin: AdminContext = _AGENT_REGISTRAR,
     session: Session = Depends(get_session)
 ):
     """
-    Register a new AI agent with QWED.
-    Returns agent details and authentication token.
+    Register a new AI agent with QWED, for an owner or an admin of the
+    organisation (API key or signed-in session); the agent records who
+    registered it. Returns agent details and authentication token.
     """
     try:
         agent, agent_token = agent_registry.register_agent(
             session=session,
-            organization_id=tenant.organization_id,
+            organization_id=admin.organization_id,
             name=request.name,
             agent_type=request.agent_type,
             description=request.description,
             permissions=request.permissions or [],
-            max_cost_per_day=request.max_cost_per_day
+            max_cost_per_day=request.max_cost_per_day,
+            created_by_user_id=admin.user.id,
         )
         
         return {
