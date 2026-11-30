@@ -10,7 +10,23 @@ false, so neither it nor its negation holds, while a guarded term such as
 ``Implies(x != 0, x * x ** -1 == 1)`` stays defined where its guard holds.
 """
 import pytest
-from z3 import And, If, Int, Real, Solver, parse_smt2_string, unsat
+from z3 import (
+    And,
+    BoolSort,
+    Distinct,
+    Function,
+    If,
+    Int,
+    IntSort,
+    Lambda,
+    Real,
+    Select,
+    Solver,
+    Xor,
+    parse_smt2_string,
+    sat,
+    unsat,
+)
 
 from qwed_new.core import z3_definedness
 from qwed_new.core.dsl import compiler as dsl_compiler
@@ -480,3 +496,186 @@ def test_a_rewrite_that_fails_is_a_compile_error_not_an_exception(monkeypatch):
     assert isinstance(result, CompileResult)
     assert not result.success
     assert result.error == "Z3 compilation error: the formula could not be rewritten (RecursionError)"
+
+
+# ---------- Boolean structure ----------
+
+def _possible(condition, *facts):
+    solver = Solver()
+    solver.add(*facts, condition)
+    return solver.check() == sat
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "If(x > 0, 1 / x > 0, 1 / x < 0)",
+        "Not(If(x > 0, 1 / x > 0, 1 / x < 0))",
+        "(1 / x > 0) == (x > 0)",
+        "Not((1 / x > 0) == (x > 0))",
+        "(1 / x > 0) != (x < 0)",
+        "Not((1 / x > 0) != (x < 0))",
+    ],
+)
+def test_a_boolean_if_or_comparison_with_a_side_that_has_no_value_has_none(verifier, formula):
+    # At x = 0 the branch If takes, and one side of each comparison, has no
+    # value, so neither the formula nor its Not holds.
+    result = verifier.verify_logic({"x": "Real"}, ["x == 0", formula])
+
+    assert result.status.value != "VERIFIED"
+    assert result.developer_fields.get("deterministic_verdict") == "UNSAT"
+
+
+@pytest.mark.parametrize(
+    ("premises", "conclusion"),
+    [
+        # At x = 0 the condition picks the branch that has a value.
+        (["x >= 0"], "If(x == 0, True, 1 / x > 0)"),
+        (["x != 0"], "(1 / x > 0) == (x > 0)"),
+        (["x != 0"], "(1 / x > 0) != (x < 0)"),
+    ],
+)
+def test_a_boolean_if_or_comparison_whose_sides_have_values_is_proved(verifier, premises, conclusion):
+    result = verifier.prove_theorem({"x": "Real"}, premises, conclusion)
+
+    assert result.status.value == "VERIFIED", result.developer_fields
+
+
+@pytest.mark.parametrize("connective", [Xor, Distinct])
+def test_xor_and_distinct_have_no_value_where_a_side_has_none(connective):
+    x = Real("x")
+    true, false = z3_definedness.truth_values(connective(1 / x > 0, x < 0))
+
+    assert not _possible(true, x == 0)
+    assert not _possible(false, x == 0)
+    assert _possible(true, x == 2)
+    assert not _possible(false, x == 2)
+
+
+def test_exists_is_true_where_a_witness_has_a_value(verifier):
+    variables = {"x": "Real", "y": "Real"}
+
+    proved = verifier.prove_theorem(variables, ["x == 2"], "Exists([y], 1 / y == x)")
+    no_witness = verifier.verify_logic(variables, ["x == 0", "Exists([y], 1 / y == x)"])
+    # No y gives 1 / y the value 0, but at y = 0 the body has no value, so
+    # Exists is not false there either and its Not is not proved.
+    not_proved = verifier.prove_theorem(variables, ["x == 0"], "Not(Exists([y], 1 / y == x))")
+
+    assert proved.status.value == "VERIFIED", proved.developer_fields
+    assert no_witness.developer_fields.get("deterministic_verdict") == "UNSAT"
+    assert not_proved.status.value != "VERIFIED"
+    assert not_proved.developer_fields.get("deterministic_verdict") == "counterexample_found"
+
+
+def test_a_boolean_argument_of_a_function_must_have_a_value():
+    x = Real("x")
+    f = Function("f", BoolSort(), IntSort())
+    true, false = z3_definedness.truth_values(f(1 / x > 0) == 1)
+
+    assert not _possible(true, x == 0)
+    assert not _possible(false, x == 0)
+    assert _possible(true, x == 1)
+
+
+def test_a_division_inside_an_array_lambda_is_refused():
+    # A lambda is a quantifier to Z3; read as one it would be an Exists.
+    x, y = Real("x"), Real("y")
+
+    with pytest.raises(ValueError, match="array lambda"):
+        definitely_true(Select(Lambda([y], 1 / y), x) == 1)
+    with pytest.raises(ValueError, match="nested quantifier term"):
+        z3_definedness.defined(Lambda([y], 1 / y))
+
+
+def test_a_boolean_objective_is_refused(verifier):
+    result = verifier.verify_optimization({"x": "Real"}, ["x >= -1", "x <= 1"], "1 / x > 5", True)
+
+    assert result.status.value == "BLOCKED"
+    assert result.developer_fields.get("deterministic_verdict") is None
+
+
+# ---------- DSL programs and proofs ----------
+
+def test_a_list_of_dsl_statements_is_read_through_the_rewrite():
+    program = [["VAR", "x", "Real"], ["EQ", "x", 0], ["EQ", ["DIV", 1, "x"], 5]]
+
+    result = Z3Compiler().compile(program)
+
+    assert result.success, result.error
+    assert str(result.variables["x"].sort()) == "Real"
+    solver = Solver()
+    solver.add(result.compiled)
+    assert solver.check() == unsat
+
+
+def test_a_list_of_dsl_statements_with_one_constraint_or_none():
+    one = Z3Compiler().compile([["VAR", "x", "Real"], ["GT", "x", 0]])
+    declarations_only = Z3Compiler().compile([["VAR", "x", "Real"], ["VAR", "y", "Int"]])
+
+    assert one.success and str(one.compiled) == "x > 0"
+    assert declarations_only.success and declarations_only.compiled is None
+    assert set(declarations_only.variables) == {"x", "y"}
+
+
+@pytest.mark.parametrize(
+    ("premises", "claim", "status"),
+    [
+        # A comparison of two numbers compiles to a Python bool.
+        ("(GT x 0)", "(EQ 1 1)", "VALID"),
+        ("", "(EQ 1 2)", "INVALID"),
+    ],
+)
+def test_a_claim_about_two_numbers_is_decided(dsl, premises, claim, status):
+    result = dsl.prove_from_dsl(premises, claim, [{"name": "x", "type": "Int"}])
+
+    assert result.status == status, result
+
+
+def test_a_premise_that_only_declares_is_blocked(dsl):
+    result = dsl.prove_from_dsl("(VAR y Real)", "(GT x 0)", [{"name": "x", "type": "Int"}])
+
+    assert result.status == "BLOCKED"
+    assert result.constraint_id == "dsl_logic_verifier.no_constraint"
+    assert result.dsl_code == "(IMPLIES (VAR y Real) (GT x 0))"
+
+
+def test_a_premise_that_does_not_parse_is_an_error(dsl):
+    result = dsl.prove_from_dsl("(EQ x", "(GT x 0)", [{"name": "x", "type": "Int"}])
+
+    assert result.status == "ERROR"
+    assert result.error.startswith("Parse error")
+
+
+def test_a_z3_failure_in_a_refutation_is_logged_and_an_error(caplog):
+    # Z3 refuses a timeout of None ("invalid parameter value"): a setting
+    # left unset fails the proof with a logged ERROR, never a verdict.
+    verifier = DSLLogicVerifier(timeout_ms=None)
+
+    with caplog.at_level("WARNING", logger="qwed_new.core.dsl_logic_verifier"):
+        result = verifier.prove_from_dsl("(GT x 0)", "(GT x -1)", [{"name": "x", "type": "Int"}])
+
+    assert result.status == "ERROR"
+    assert result.error == "Z3 solver error (Z3Exception)"
+    assert result.dsl_code == "(IMPLIES (GT x 0) (GT x -1))"
+    assert "Z3 failed on a refutation" in caplog.text
+
+
+def _cube(name):
+    return f"(MULT {name} (MULT {name} {name}))"
+
+
+def test_an_unknown_refutation_is_unknown_not_valid():
+    # x^3 + y^3 = z^3 has no solution in positive integers, which Z3 can
+    # neither show nor refute: its search runs until the timeout. With no
+    # premises, nothing after the refutation can answer for it.
+    claim = (
+        f"(OR (LTE x 0) (OR (LTE y 0) (OR (LTE z 0) "
+        f"(NEQ (PLUS {_cube('x')} {_cube('y')}) {_cube('z')}))))"
+    )
+    variables = [{"name": name, "type": "Int"} for name in "xyz"]
+
+    result = DSLLogicVerifier(timeout_ms=50).prove_from_dsl("", claim, variables)
+
+    assert result.status == "UNKNOWN"
+    assert result.error == "Solver returned unknown (possibly timeout)"
+    assert result.dsl_code == claim
