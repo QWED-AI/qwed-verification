@@ -15,6 +15,7 @@ import logging
 import time
 
 from qwed_new.core.diagnostics import DiagnosticResult
+from qwed_new.core.z3_definedness import defined, definitely_true, truth_values
 
 from .verification_context import VerificationContextDocument
 
@@ -27,6 +28,11 @@ _EXPLICIT_DECLARATIONS_REQUIRED_MSG = (
     "Logic verification blocked: explicit variable declarations are required"
 )
 _PIPELINE_ERROR_MSG = "Logic verification blocked: pipeline error"
+_INFEASIBLE_MSG = "Constraints cannot be satisfied — no feasible solution"
+_NO_DEFINED_OPTIMUM_MSG = (
+    "No feasible solution where the objective has a value: the constraints cannot be satisfied, "
+    "or the objective is undefined (a division by zero, for example) at every point that satisfies them"
+)
 
 _CONSTRAINT_ID_EXPLICIT_DECLARATIONS = "logic_verifier.explicit_declarations_required"
 _CONSTRAINT_ID_EXECUTION_ERROR = "logic_verifier.execution_error"
@@ -833,7 +839,15 @@ class LogicVerifier:
         rest could be satisfiable without it. Only True, False (as Z3 values)
         and Z3 Boolean expressions are formulas; anything else raises
         ValueError, and the check is BLOCKED.
+
+        The formula comes back as the condition under which it is true with
+        every term in it defined, so a claim about ``x / 0`` or ``0 ** -1``
+        is never satisfied or proved (see z3_definedness).
         """
+        return definitely_true(self._parse_raw_formula(constr, z3_vars))
+
+    def _parse_raw_formula(self, constr: str, z3_vars: Dict) -> Any:
+        """The Boolean formula as written, with no definedness condition."""
         value = self._parse_constraint(constr, z3_vars)
         if is_expr(value) and is_bool(value):
             return value
@@ -893,8 +907,8 @@ class LogicVerifier:
             if isinstance(z3_vars, DiagnosticResult):
                 return z3_vars
 
-            f1 = self._parse_formula(formula1, z3_vars)
-            f2 = self._parse_formula(formula2, z3_vars)
+            f1 = self._parse_raw_formula(formula1, z3_vars)
+            f2 = self._parse_raw_formula(formula2, z3_vars)
             if f1 is None:
                 return DiagnosticResult.blocked(
                     "Logic verification blocked: invalid formula",
@@ -906,7 +920,14 @@ class LogicVerifier:
                     {"constraint_id": _CONSTRAINT_ID_INVALID_CONSTRAINT, "constraint": formula2},
                 )
 
-            solver.add(Not(f1 == f2))
+            # Equivalent: the same value everywhere, undefined included, so a
+            # formula that is undefined where the other is false (1 / x > 0
+            # and x > 0 at x = 0) is not equivalent to it.
+            true1, false1 = truth_values(f1)
+            true2, false2 = truth_values(f2)
+            undefined1 = And(Not(true1), Not(false1))
+            undefined2 = And(Not(true2), Not(false2))
+            solver.add(Not(Or(And(true1, true2), And(false1, false2), And(undefined1, undefined2))))
 
             result = solver.check()
 
@@ -989,6 +1010,7 @@ class LogicVerifier:
                     "Logic verification blocked: invalid objective",
                     {"constraint_id": _CONSTRAINT_ID_INVALID_CONSTRAINT, "constraint": objective},
                 )
+            infeasible_message = self._optimise_where_defined(opt, obj_expr)
             if maximize:
                 handle = opt.maximize(obj_expr)
             else:
@@ -1004,10 +1026,7 @@ class LogicVerifier:
                 return self._handle_opt_sat(opt, handle, fields, objective, maximize)
             elif result == unsat:
                 fields["deterministic_verdict"] = "UNSAT"
-                return DiagnosticResult.unverifiable(
-                    "Constraints cannot be satisfied — no feasible solution",
-                    fields,
-                )
+                return DiagnosticResult.unverifiable(infeasible_message, fields)
             else:
                 fields["deterministic_verdict"] = "UNKNOWN"
                 return DiagnosticResult.unverifiable(
@@ -1021,6 +1040,20 @@ class LogicVerifier:
                 _PIPELINE_ERROR_MSG,
                 {"constraint_id": _CONSTRAINT_ID_EXECUTION_ERROR, "error_type": type(exc).__name__},
             )
+
+    @staticmethod
+    def _optimise_where_defined(opt: Optimize, objective: Any) -> str:
+        """Take the optimum only where ``objective`` has a value (#692), for
+        arithmetic and bit-vector objectives alike. Returns what to say when
+        no feasible point is left: an objective that can lack a value may be
+        the reason."""
+        if not (is_expr(objective) and (is_arith(objective) or is_bv(objective))):
+            return _INFEASIBLE_MSG
+        where_defined = defined(objective)
+        if is_true(where_defined):
+            return _INFEASIBLE_MSG
+        opt.add(where_defined)
+        return _NO_DEFINED_OPTIMUM_MSG
 
     def check_vacuity(
         self,

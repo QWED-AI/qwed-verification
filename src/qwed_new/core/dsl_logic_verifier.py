@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
 
-from z3 import Solver, sat, unsat
+from z3 import And, BoolVal, Not, Solver, is_bool, is_expr, sat, unsat
 
 from qwed_new.core.dsl import parse_and_validate, compile_to_z3
 from qwed_new.core.translation_record import Translation, audit_record, translation_of
@@ -133,48 +133,10 @@ class DSLLogicVerifier:
         Returns:
             DSLVerificationResult with status and model
         """
-        # 1. Parse and Validate
-        parse_result = parse_and_validate(dsl_code)
-        
-        if parse_result['status'] == 'BLOCKED':
-            return DSLVerificationResult(
-                status="BLOCKED",
-                error=parse_result.get('error'),
-                dsl_code=dsl_code
-            )
-        
-        if parse_result['status'] == 'PARSE_ERROR':
-            return DSLVerificationResult(
-                status="ERROR",
-                error=f"Parse error: {parse_result.get('error')}",
-                dsl_code=dsl_code
-            )
-        
-        if parse_result['status'] != 'SUCCESS':
-            return DSLVerificationResult(
-                status="ERROR",
-                error=parse_result.get('error', 'Unknown error'),
-                dsl_code=dsl_code
-            )
-        
-        # 2. Convert variables list to dict format for compiler
-        var_declarations = {}
-        if variables:
-            for var in variables:
-                if isinstance(var, dict) and 'name' in var:
-                    var_declarations[var['name']] = {'type': var.get('type', 'Int')}
-        
-        # 3. Compile to Z3
-        ast = parse_result['ast']
-        compile_result = compile_to_z3(ast, var_declarations)
-        
-        if not compile_result.success:
-            return DSLVerificationResult(
-                status="ERROR",
-                error=compile_result.error,
-                dsl_code=dsl_code,
-                parsed_ast=ast
-            )
+        checked = self._compile_checked(dsl_code, variables)
+        if isinstance(checked, DSLVerificationResult):
+            return checked
+        ast, compile_result = checked
 
         if compile_result.compiled is None:
             # Declarations alone state no constraint. Every assignment
@@ -241,6 +203,161 @@ class DSLLogicVerifier:
                 parsed_ast=ast
             )
     
+    def _compile_checked(self, dsl_code: str, variables: Optional[List[Dict[str, str]]]):
+        """Parse, validate and compile ``dsl_code``: ``(ast, compile_result)``,
+        or the DSLVerificationResult that stops it."""
+        # 1. Parse and Validate
+        parse_result = parse_and_validate(dsl_code)
+
+        if parse_result['status'] == 'BLOCKED':
+            return DSLVerificationResult(
+                status="BLOCKED",
+                error=parse_result.get('error'),
+                dsl_code=dsl_code
+            )
+
+        if parse_result['status'] == 'PARSE_ERROR':
+            return DSLVerificationResult(
+                status="ERROR",
+                error=f"Parse error: {parse_result.get('error')}",
+                dsl_code=dsl_code
+            )
+
+        if parse_result['status'] != 'SUCCESS':
+            return DSLVerificationResult(
+                status="ERROR",
+                error=parse_result.get('error', 'Unknown error'),
+                dsl_code=dsl_code
+            )
+
+        # 2. Convert variables list to dict format for compiler
+        var_declarations = {}
+        if variables:
+            for var in variables:
+                if isinstance(var, dict) and 'name' in var:
+                    var_declarations[var['name']] = {'type': var.get('type', 'Int')}
+
+        # 3. Compile to Z3
+        ast = parse_result['ast']
+        compile_result = compile_to_z3(ast, var_declarations)
+
+        if not compile_result.success:
+            return DSLVerificationResult(
+                status="ERROR",
+                error=compile_result.error,
+                dsl_code=dsl_code,
+                parsed_ast=ast
+            )
+
+        return ast, compile_result
+
+    def _refute(
+        self,
+        premises_dsl: str,
+        claim_dsl: str,
+        variables: Optional[List[Dict[str, str]]],
+        refutation: str,
+    ) -> DSLVerificationResult:
+        """Whether the premises can hold while the claim is not definitely true.
+
+        The compiler gives each formula as the condition under which it is
+        true with every term in it defined. Compiled as one formula,
+        ``(AND premises (NOT claim))`` would read ``(NOT claim)`` as "the claim
+        is definitely false", and a claim about an undefined term such as
+        ``(POW 0 -1)`` would have no refutation and be VALID. So the premises
+        and the claim are compiled apart, and the claim is negated after.
+        """
+        compiled = self._compile_parts(premises_dsl, claim_dsl, variables, refutation)
+        if isinstance(compiled, DSLVerificationResult):
+            return compiled
+        parts, declarations = compiled
+        *premises, claim = parts
+        try:
+            formula = And(*premises, Not(claim)) if premises else Not(claim)
+            solver = Solver()
+            solver.set("timeout", self.timeout_ms)
+            solver.add(formula)
+            result = solver.check()
+        except Exception as error:
+            logger.warning("Z3 failed on a refutation (%s)", type(error).__name__, exc_info=True)
+            return DSLVerificationResult(
+                status="ERROR", error=f"Z3 solver error ({type(error).__name__})", dsl_code=refutation
+            )
+        if result == sat:
+            model = solver.model()
+            solution = {d.name(): str(model[d]) for d in model.decls()}
+            return DSLVerificationResult(
+                status="SAT", model=solution, dsl_code=refutation, declarations=declarations
+            )
+        if result == unsat:
+            return DSLVerificationResult(status="UNSAT", dsl_code=refutation, declarations=declarations)
+        return DSLVerificationResult(
+            status="UNKNOWN",
+            error="Solver returned unknown (possibly timeout)",
+            dsl_code=refutation,
+            declarations=declarations,
+        )
+
+    def _compile_parts(
+        self,
+        premises_dsl: str,
+        claim_dsl: str,
+        variables: Optional[List[Dict[str, str]]],
+        refutation: str,
+    ):
+        """The premises and the claim compiled apart, each a Boolean formula,
+        and the sort of every variable in them: ``(parts, declarations)``, or
+        the DSLVerificationResult that stops the proof. A variable must have
+        one sort in both, or the two formulas would speak of different
+        variables under one name."""
+        parts = []
+        declarations: Dict[str, str] = {}
+        for text in ([premises_dsl] if premises_dsl else []) + [claim_dsl]:
+            compiled = self._compile_part(text, variables, refutation)
+            if isinstance(compiled, DSLVerificationResult):
+                return compiled
+            part, sorts = compiled
+            clash = sorted(name for name, sort in sorts.items() if declarations.get(name, sort) != sort)
+            if clash:
+                return DSLVerificationResult(
+                    status="ERROR",
+                    error=f"Z3 compilation error: {', '.join(clash)} has one sort in the premises and another in the claim",
+                    dsl_code=refutation,
+                )
+            parts.append(part)
+            declarations.update(sorts)
+        return parts, dict(sorted(declarations.items()))
+
+    def _compile_part(self, text: str, variables: Optional[List[Dict[str, str]]], refutation: str):
+        """One premise or claim program as a Boolean formula with the sorts of
+        its variables, or the DSLVerificationResult that stops the proof."""
+        checked = self._compile_checked(text, variables)
+        if isinstance(checked, DSLVerificationResult):
+            checked.dsl_code = refutation
+            return checked
+        ast, compile_result = checked
+        if compile_result.compiled is None:
+            return DSLVerificationResult(
+                status="BLOCKED",
+                error="Nothing to verify: the program declares variables but states no constraint",
+                dsl_code=refutation,
+                parsed_ast=ast,
+                constraint_id="dsl_logic_verifier.no_constraint",
+            )
+        part = compile_result.compiled
+        if isinstance(part, bool):
+            part = BoolVal(part)
+        if not (is_expr(part) and is_bool(part)):
+            # (PLUS x 1) as a premise or a claim: not a statement that can hold.
+            return DSLVerificationResult(
+                status="ERROR",
+                error="Z3 compilation error: the premises and the claim must each be a Boolean formula",
+                dsl_code=refutation,
+                parsed_ast=ast,
+            )
+        sorts = {name: str(var.sort()) for name, var in (compile_result.variables or {}).items()}
+        return part, sorts
+
     def _explain_unsat(self, dsl_code: str, ast: Any) -> str:
         """
         Generate a human-readable explanation for why constraints are unsatisfiable.
@@ -611,7 +728,7 @@ class DSLLogicVerifier:
         """Decide whether *claim_dsl* follows from *premises_dsl* (#631).
 
         - ``VALID``: the premises can hold, and no assignment satisfies them
-          with the claim false.
+          with the claim not true.
         - ``INVALID``: one does; ``model`` is that counterexample.
         - ``VACUOUS``: the premises cannot hold together, so every claim
           follows from them and none is proven.
@@ -620,12 +737,19 @@ class DSLLogicVerifier:
         as ``verify_from_dsl`` returned it. ``dsl_code`` is always the
         statement decided: the claim, or ``(IMPLIES premises claim)``.
 
+        With premises, ``(IMPLIES premises claim)`` names an entailment: the
+        claim is definitely true wherever the premises are definitely true
+        (#692). Where a premise has no value, as ``(EQ (POW x -1) 1)`` at
+        x = 0, nothing is asked of the claim. Sent as one claim with no
+        premises, the same text is read as one formula, and an IMPLIES whose
+        premise has no value has none either, so it can be INVALID there.
+
         The refutation runs first: a counterexample meets the premises, so
         they can hold, and only a claim with none needs the premises checked.
         """
         statement = f"(IMPLIES {premises_dsl} {claim_dsl})" if premises_dsl else claim_dsl
         refutation = f"(AND {premises_dsl} (NOT {claim_dsl}))" if premises_dsl else f"(NOT {claim_dsl})"
-        refuted = self.verify_from_dsl(refutation, variables)
+        refuted = self._refute(premises_dsl, claim_dsl, variables, refutation)
         if refuted.status == "SAT":
             return DSLVerificationResult(
                 status="INVALID", model=refuted.model, dsl_code=statement, declarations=refuted.declarations

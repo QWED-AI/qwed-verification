@@ -147,7 +147,7 @@ def test_bridge_bool_literal_on_non_bool_variable_is_error(monkeypatch, variable
     assert result.model is None
     assert result.error == (
         "Z3 compilation error: EQ compares a Boolean literal with a non-Boolean "
-        "value: flag vs True. Declare Boolean variables with (VAR name Bool)."
+        "value: flag vs True. Declare Boolean variables as Bool in the variables list."
     )
 
 

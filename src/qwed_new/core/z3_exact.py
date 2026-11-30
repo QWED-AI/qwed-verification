@@ -111,6 +111,9 @@ def _real_operand(value: Any, ctx: Any) -> Any:
 def power(base: Any, exponent: Any, int_context: bool) -> Any:
     """``base ** exponent``; a negative whole power of a number is exact.
 
+    Zero to a power that is not positive has no value (#692), so ``0 ** 0``
+    is refused like ``0 ** -1`` rather than folded to 1, as Python would.
+
     A power with a Z3 term is a Real term, whichever z3-solver is installed.
     Z3 5.3 gives a power of Int operands a Real sort, and that expression is
     kept as Z3 builds it. Z3 5.4 gives it an Int sort with integer
@@ -118,10 +121,10 @@ def power(base: Any, exponent: Any, int_context: bool) -> Any:
     so such a power is built again over Real operands."""
     reject_booleans("Power", base, exponent)
     if _is_number(base) and _is_number(exponent):
-        if exponent >= 0:
+        if exponent > 0:
             return base ** exponent
         if base == 0:
-            raise ValueError("zero to a negative power")
+            raise ValueError("zero to a power that is not positive has no value")
         return rational(Fraction(base) ** exponent, int_context, "Power")
     result = base ** exponent
     if is_arith(result) and result.is_int():
