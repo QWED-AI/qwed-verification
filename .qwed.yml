@@ -16,12 +16,12 @@
 #
 # Each suppression is an exception with an owner and an end date (#698):
 # expires is the last day it applies, after which the scanner drops it with
-# a notice and it has to be renewed; approved_by and ticket record who
-# accepted it and where.
+# a notice; approved_by is who accepted it; ticket is the open issue that
+# tracks the review due before that date (#700).
 suppressions:
-  - pattern=eval-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/698
-  - pattern=exec-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/698
-  - pattern=pickle-load reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/698
-  - pattern=os-system reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/698
-  - pattern=subprocess-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/698
-  - pattern=bind-all-interfaces reason=false-positive path=Dockerfile expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/698
+  - pattern=eval-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=exec-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=pickle-load reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=os-system reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=subprocess-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=bind-all-interfaces reason=false-positive path=Dockerfile expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
