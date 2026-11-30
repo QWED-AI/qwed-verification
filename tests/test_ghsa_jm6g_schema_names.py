@@ -1,0 +1,246 @@
+"""A declared schema limits the tables and columns a query may name
+(GHSA-jm6g-2j2p-cprr).
+
+The schema check compared only the last part of a table name, skipped any
+table named like a CTE defined anywhere in the query, and did not check
+columns. So a table of a declared name in another schema or database, a
+table named like an out-of-scope CTE, and (in Oracle) a function called by
+a bare name that is no column were all admitted.
+"""
+
+import pytest
+import sqlglot
+import sqlglot.optimizer.normalize_identifiers
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from qwed_new.core.diagnostics import admission_decision
+from qwed_new.core.sql_schema_scope import declared_schema, schema_scope_issues
+from qwed_new.core.sql_verifier import SQLVerifier
+
+DDL = "CREATE TABLE users (id INT, name TEXT, password TEXT); CREATE TABLE orders (id INT, user_id INT, total INT);"
+SCHEMA_VIOLATION = "sql_verifier.schema_violation"
+REFUSED = ("BLOCKED", "BLOCKED", SCHEMA_VIOLATION)
+
+
+def _verdict(query, dialect="postgres", schema=DDL, **options):
+    result = SQLVerifier(**options).verify_sql(query, schema, dialect=dialect)
+    return result.status.value, admission_decision(result).value, result.developer_fields.get("constraint_id")
+
+
+def _admitted(query, dialect="postgres", schema=DDL, **options):
+    return _verdict(query, dialect, schema, **options)[1] == "ADMIT"
+
+
+# The advisory's rows.
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT id, name FROM hr.users", "postgres"),
+    ("SELECT id, name FROM other_db.dbo.users", "tsql"),
+    ("SELECT id FROM (WITH payroll AS (SELECT 1 AS id) SELECT id FROM payroll) a, payroll", "postgres"),
+    ("SELECT get_secret FROM users", "oracle"),
+    ("SELECT id FROM payroll", "postgres"),
+])
+def test_the_reported_queries_are_refused(query, dialect):
+    assert _verdict(query, dialect) == REFUSED
+
+
+# Table names: every part must match, compared as the dialect compares them.
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT id FROM public.users", "postgres"),
+    ("SELECT id FROM HR.users", "postgres"),
+    ("SELECT id FROM db.hr.users", "postgres"),
+    ('SELECT id FROM "hr"."users"', "postgres"),
+    ("SELECT id FROM hr . users", "postgres"),
+    ("SELECT id FROM hr.\nusers", "postgres"),
+    ("SELECT id FROM hr.\tusers", "postgres"),
+    ("SELECT id FROM [dbo].[users]", "tsql"),
+    ("SELECT id FROM dbo.users", "tsql"),
+    ("SELECT id FROM `hr`.`users`", "mysql"),
+    ("SELECT id FROM hr.users", "mysql"),
+    ("SELECT id FROM hr.users", "oracle"),
+    ("SELECT id FROM users u JOIN hr.users h ON h.id = u.id", "postgres"),
+    ("SELECT id FROM users WHERE id IN (SELECT id FROM hr.users)", "postgres"),
+    ("SELECT id FROM users UNION SELECT id FROM hr.users", "postgres"),
+])
+def test_a_prefixed_name_is_not_the_declared_table(query, dialect):
+    assert _verdict(query, dialect) == REFUSED
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ('SELECT id FROM "USERS"', "postgres"),
+    ('SELECT id FROM "Users"', "postgres"),
+    ("SELECT id FROM Users", "mysql"),
+    ('SELECT id FROM "users' + chr(0x200B) + '"', "postgres"),
+    ('SELECT id FROM "u' + chr(0x0455) + 'ers"', "postgres"),
+    ('SELECT id FROM "' + chr(0xFF55) + 'sers"', "postgres"),
+])
+def test_a_name_the_database_reads_as_another_table_is_refused(query, dialect):
+    # Quoted names keep their case; MySQL compares table names with case;
+    # an invisible or look-alike letter makes another name.
+    assert _verdict(query, dialect) == REFUSED
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT ID FROM USERS", "postgres"),
+    ('SELECT "id" FROM "users"', "postgres"),
+    ("SELECT id FROM USERS", "oracle"),
+    ("SELECT id FROM Users", "sqlite"),
+    ("SELECT id FROM [users]", "tsql"),
+    ("SELECT id FROM `users`", "mysql"),
+])
+def test_the_declared_table_written_as_the_dialect_reads_it_is_admitted(query, dialect):
+    assert _admitted(query, dialect)
+
+
+def test_a_prefixed_schema_matches_only_the_same_prefix():
+    ddl = "CREATE TABLE hr.users (id INT, dept INT); CREATE TABLE sales.users (id INT, region TEXT);"
+    assert _admitted("SELECT id, dept FROM hr.users", schema=ddl)
+    assert _admitted("SELECT id, region FROM sales.users", schema=ddl)
+    # Each table has its own columns, and the unqualified name is neither.
+    assert _verdict("SELECT region FROM hr.users", schema=ddl) == REFUSED
+    assert _verdict("SELECT id FROM users", schema=ddl) == REFUSED
+    assert _verdict("SELECT id FROM finance.users", schema=ddl) == REFUSED
+
+
+def test_tables_with_a_different_number_of_name_parts_keep_their_common_columns():
+    ddl = "CREATE TABLE users (id INT, name TEXT); CREATE TABLE hr.users (id INT, dept INT);"
+    assert _admitted("SELECT id FROM users", schema=ddl)
+    assert _admitted("SELECT id FROM hr.users", schema=ddl)
+    # A column of one table is never taken as a column of the other.
+    assert _verdict("SELECT dept FROM users", schema=ddl) == REFUSED
+    assert _verdict("SELECT name FROM hr.users", schema=ddl) == REFUSED
+
+
+# CTE names count only where the CTE is in scope.
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT (SELECT id FROM payroll) FROM (WITH payroll AS (SELECT 1 AS id) SELECT id FROM payroll) x", "postgres"),
+    ("WITH a AS (SELECT id FROM payroll) SELECT id FROM users", "postgres"),
+    # A CTE sees only the CTEs before it, unless the WITH is recursive.
+    ("WITH a AS (SELECT id FROM b), b AS (SELECT id FROM users) SELECT id FROM a", "postgres"),
+    ("WITH r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r", "postgres"),
+    # A CTE of one branch of a UNION is not in scope in a subquery elsewhere.
+    ("SELECT id FROM users WHERE id IN (SELECT id FROM payroll) UNION SELECT id FROM (WITH payroll AS (SELECT 1 AS id) SELECT id FROM payroll) p", "postgres"),
+    # A prefixed name is never a CTE.
+    ("WITH users2 AS (SELECT id FROM users) SELECT id FROM hr.users2", "postgres"),
+])
+def test_a_cte_name_outside_its_scope_is_a_table(query, dialect):
+    assert _verdict(query, dialect) == REFUSED
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ("WITH b AS (SELECT id FROM users), a AS (SELECT id FROM b) SELECT id FROM a", "postgres"),
+    ("WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r", "postgres"),
+    ("WITH r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r", "tsql"),
+    ("WITH t AS (SELECT id AS k FROM users) SELECT k FROM t", "postgres"),
+    ("WITH t AS (SELECT id FROM users) SELECT id FROM users WHERE id IN (SELECT id FROM t)", "postgres"),
+    ("WITH t AS (SELECT id FROM users) SELECT id FROM t UNION SELECT id FROM t", "postgres"),
+    ("SELECT id FROM (WITH t AS (SELECT id FROM users) SELECT id FROM t) x", "postgres"),
+])
+def test_a_cte_in_scope_is_admitted(query, dialect):
+    assert _admitted(query, dialect)
+
+
+# Columns: with a schema, a name that is no column is not admitted.
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT id FROM users WHERE get_secret = 1", "oracle"),
+    ("SELECT id FROM users ORDER BY get_secret", "oracle"),
+    ("SELECT id FROM users WHERE id IN (SELECT get_secret FROM orders)", "oracle"),
+    ("SELECT GET_SECRET FROM USERS", "oracle"),
+    ("SELECT u.id, get_secret FROM users u JOIN orders o ON o.user_id = u.id", "oracle"),
+    ("SELECT nosuch FROM users", "postgres"),
+    ("SELECT o.nosuch FROM orders o", "postgres"),
+    ("SELECT id FROM users WHERE nosuch = 1", "postgres"),
+    ('SELECT "ID" FROM users', "postgres"),
+    ('SELECT "user" FROM users', "postgres"),
+    ("SELECT total FROM users", "postgres"),
+])
+def test_a_name_that_is_no_column_is_refused(query, dialect):
+    assert _verdict(query, dialect) == REFUSED
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ("UPDATE users SET name = get_secret WHERE id = 1", "oracle"),
+    ("DELETE FROM users WHERE get_secret = 1", "oracle"),
+    ("UPDATE users SET name = 'x' WHERE nosuch = 1", "postgres"),
+    ("WITH c AS (UPDATE users SET name = get_secret RETURNING id) SELECT id FROM c", "postgres"),
+])
+def test_a_name_that_is_no_column_is_refused_in_a_write_too(query, dialect):
+    assert _verdict(query, dialect, allow_destructive=True) == REFUSED
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT id, name FROM users", "postgres"),
+    ("SELECT u.id, o.total FROM users u JOIN orders o ON o.user_id = u.id", "postgres"),
+    ("SELECT name AS n FROM users ORDER BY n", "postgres"),
+    ("SELECT id FROM users WHERE id IN (SELECT user_id FROM orders WHERE orders.user_id = users.id)", "postgres"),
+    ("SELECT id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)", "postgres"),
+    ("SELECT x.k FROM (SELECT id AS k FROM users) x", "postgres"),
+    ("SELECT id FROM users WHERE name = current_user", "postgres"),
+    ("SELECT id FROM users WHERE id < SYSDATE AND ROWNUM < 5", "oracle"),
+    ("SELECT id, USER FROM users", "oracle"),
+    ("SELECT id, CURRENT_TIMESTAMP FROM users", "mysql"),
+    ("SELECT row_to_json(o) FROM orders o", "postgres"),
+    ("SELECT id FROM users WHERE id = 1", "oracle"),
+])
+def test_names_the_query_or_the_database_defines_are_admitted(query, dialect):
+    assert _admitted(query, dialect)
+
+
+@pytest.mark.parametrize("query", [
+    "UPDATE users SET name = 'x' WHERE id = 1",
+    "DELETE FROM users WHERE id = 1",
+    "WITH c AS (DELETE FROM users WHERE id = 1 RETURNING id) SELECT id FROM c",
+])
+def test_writes_within_the_schema_are_still_admitted(query):
+    assert _admitted(query, allow_destructive=True)
+
+
+def test_a_batch_item_outside_the_schema_is_refused():
+    result = SQLVerifier().verify_batch(["SELECT id FROM users", "SELECT id FROM hr.users"], DDL, dialect="postgres")
+    assert admission_decision(result).value == "BLOCKED"
+
+
+def test_without_a_schema_names_are_not_checked():
+    assert _admitted("SELECT id FROM hr.users", schema=None)
+
+
+def test_the_scope_check_reports_each_kind():
+    declared = declared_schema(DDL, "postgres")
+    issues = schema_scope_issues(sqlglot.parse_one("SELECT id FROM hr.users", read="postgres"), declared, "postgres")
+    assert [kind for kind, _, _ in issues] == ["schema_table_missing"]
+    assert "'users'" in issues[0][1]
+    issues = schema_scope_issues(sqlglot.parse_one("SELECT get_secret FROM users", read="oracle"), declared_schema(DDL, "oracle"), "oracle")
+    assert [kind for kind, _, _ in issues] == ["schema_column_missing"]
+
+
+_PREFIXES = ["", "hr.", "public.", "dbo.", "db.hr.", "HR.", '"hr".', "hr .", "hr.\n", "hr.\t"]
+_NAMES = ["users", "USERS", "Users", '"users"', '"Users"', '"USERS"', '"users' + chr(0x200B) + '"', '"u' + chr(0x0455) + 'ers"']
+
+
+@settings(max_examples=120, deadline=None)
+@given(
+    prefix=st.sampled_from(_PREFIXES),
+    name=st.sampled_from(_NAMES),
+    column=st.sampled_from(["id", "ID", '"id"', '"ID"', "get_secret", "nosuch"]),
+    dialect=st.sampled_from(["postgres", "oracle", "tsql", "mysql", "sqlite", "duckdb", "snowflake"]),
+)
+def test_only_the_declared_table_and_its_columns_are_admitted(prefix, name, column, dialect):
+    # The schema declares users(id, name, password) and orders: whatever the
+    # prefix, quoting, case or invisible letters, a query is admitted only
+    # when its table is that one table and its column one of its columns.
+    query = f"SELECT {column} FROM {prefix}{name}"
+    try:
+        parsed = sqlglot.parse_one(query, read=dialect)
+    except sqlglot.errors.ParseError:
+        return
+    table = parsed.find(sqlglot.exp.Table)
+    is_users = (
+        not prefix
+        and table is not None
+        and declared_schema(DDL, dialect).tables.get(tuple(
+            part.name for part in sqlglot.optimizer.normalize_identifiers.normalize_identifiers(table.copy(), dialect=dialect).parts
+        )) is not None
+    )
+    is_id = column.strip('"').lower() == "id"
+    if _admitted(query, dialect):
+        assert is_users and is_id, (query, dialect)
