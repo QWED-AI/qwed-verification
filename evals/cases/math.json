@@ -44,5 +44,7 @@
   {"id": "math-125", "check": "math.verify_identity", "claim": "1 000 equals 0", "input": {"lhs": "1 000", "rhs": "0"}, "holds": false, "source": "GHSA-q7m5-rmvq-v848"},
   {"id": "math-126", "check": "math.verify_math", "claim": "3² is 32", "input": {"expression": "3²", "claimed": 32}, "holds": false, "source": "GHSA-q7m5-rmvq-v848"},
   {"id": "math-127", "check": "math.verify_math", "claim": "2³ is 23", "input": {"expression": "2³", "claimed": 23}, "holds": false, "source": "GHSA-q7m5-rmvq-v848"},
-  {"id": "math-128", "check": "math.verify_identity", "claim": "3² + 4² equals 5²", "input": {"lhs": "3² + 4²", "rhs": "5²"}, "holds": true, "source": "GHSA-q7m5-rmvq-v848"}
+  {"id": "math-128", "check": "math.verify_identity", "claim": "3² + 4² equals 5²", "input": {"lhs": "3² + 4²", "rhs": "5²"}, "holds": true, "source": "GHSA-q7m5-rmvq-v848"},
+  {"id": "math-129", "check": "math.verify_math", "claim": "1.0e20 + 1 is 1.0e20", "input": {"expression": "1.0e20 + 1", "claimed": 1e20}, "holds": false, "source": "GHSA-q7m5-rmvq-v848"},
+  {"id": "math-130", "check": "math.verify_math", "claim": "Float(1000, 1) + 1 is 1000", "input": {"expression": "Float(1000, 1) + 1", "claimed": 1000}, "holds": false, "source": "GHSA-q7m5-rmvq-v848"}
 ]
