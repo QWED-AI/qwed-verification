@@ -122,9 +122,10 @@ def validate_fetch_url(url: str, *, allow_local: bool = False, require_https: bo
 
     Raises:
         ValueError: a scheme that is not allowed (non-http(s) always; also
-            http:// when require_https=True), or a literal-IP host in a blocked
-            range (metadata endpoints always; loopback/link-local/private
-            unless allow_local=True).
+            http:// when require_https=True), a host written with a percent
+            escape or a character outside ASCII, or a literal-IP host in a
+            blocked range (metadata endpoints always; loopback/link-local/
+            private unless allow_local=True).
 
     require_https rejects http:// as well. It must be threaded through every
     redirect hop, not just the initial URL: an https start URL that 3xx-redirects
@@ -142,6 +143,14 @@ def validate_fetch_url(url: str, *, allow_local: bool = False, require_https: bo
         raise ValueError(
             f"Unsupported URL scheme '{parsed.scheme}'. Only http/https allowed."
         )
+    # The host part as written, after any userinfo. urllib.request and
+    # requests decode %XX there before they connect, so an escaped address
+    # (%31%36%39.254.169.254) is read as a name here and as the address
+    # there; no registered hostname needs a percent sign or a character
+    # outside ASCII (punycode is ASCII) (GHSA-5rmp-p632-6prf).
+    host_part = parsed.netloc.rpartition("@")[2]
+    if "%" in host_part or not host_part.isascii():
+        raise ValueError("Refusing a fetch URL whose host is percent-encoded or not ASCII.")
     host = (parsed.hostname or "").strip("[]")
     addr = _literal_ip(host) if host else None
     if addr is None:
