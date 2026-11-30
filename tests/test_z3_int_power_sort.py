@@ -88,6 +88,40 @@ def test_the_rebuilt_power_stays_in_its_terms_context(int_sorted_int_power):
     assert result.eq(ToReal(x) ** RealVal(-1, ctx))
 
 
+@pytest.mark.parametrize(
+    ("premises", "conclusion"),
+    [
+        (["x == 0"], "x ** -1 == 0"),
+        (["x == 0", "y == -1"], "x ** y == 0"),
+        (["x == 0", "y == -2"], "x ** y == 0"),
+    ],
+)
+def test_a_rebuilt_power_with_no_value_is_not_proved(int_sorted_int_power, premises, conclusion):
+    # #692: zero to a power that is not positive has no value, also once the
+    # power is built again over ToReal operands. Z3 alone proves each of
+    # these claims (it gives 0 ** -1 the value 0).
+    result = LogicVerifier().prove_theorem({"x": "Int", "y": "Int"}, premises, conclusion)
+
+    assert result.status.value != "VERIFIED"
+    assert result.developer_fields.get("deterministic_verdict") == "counterexample_found"
+
+
+@pytest.mark.parametrize(
+    ("premises", "conclusion"),
+    [
+        (["x == 2"], "2 * x ** -1 == 1"),
+        (["x == 2", "y == 3"], "x ** y == 8"),
+        (["x == 0", "y == 2"], "x ** y == 0"),
+    ],
+)
+def test_a_rebuilt_power_with_a_value_is_still_proved(int_sorted_int_power, premises, conclusion):
+    # A ToReal(Int) exponent is still a whole exponent, so the power is not
+    # refused as a Real exponent that is not a number.
+    result = LogicVerifier().prove_theorem({"x": "Int", "y": "Int"}, premises, conclusion)
+
+    assert result.status.value == "VERIFIED", result.developer_fields
+
+
 @pytest.mark.parametrize("int_context", [True, False])
 def test_a_power_of_int_terms_is_a_real_term(int_context):
     x, y = Int("x"), Int("y")
