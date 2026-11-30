@@ -3,8 +3,10 @@
 SymPy can run for minutes, or without end, on input the static cost gates in
 ``safe_parser`` accept: a factor that cancels while parsing hides an exponent
 from them, and ``simplify`` on a high-degree power is slow however it is
-written. A thread cannot be stopped, so /verify/math and the math items of
-/verify/batch run the SymPy work here, in a small pool of worker processes:
+written. A thread cannot be stopped, so /verify/math, the math items of
+/verify/batch, and the maths of /verify/natural_language, agent verification
+and /verify/consensus (ENGINE_MATH) run the SymPy work here, in a small pool
+of worker processes:
 
 - each job has a wall-clock limit. A worker that passes it is killed and
   replaced, so the CPU it was using is freed, and the request gets an
@@ -49,9 +51,13 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from qwed_new.core.diagnostics import DiagnosticResult
+
+# A job's result: a DiagnosticResult, or ENGINE_MATH's verify_math dict. A
+# time limit, capacity or failed worker is always a DiagnosticResult.
+JobResult = Union[DiagnosticResult, Dict[str, Any]]
 
 logger = logging.getLogger(__name__)
 
@@ -285,10 +291,51 @@ def verify_batch_math(expression: str) -> DiagnosticResult:
         return dr
 
 
-_JOBS: Dict[str, Callable[..., DiagnosticResult]] = {
+_engine = None  # one VerificationEngine per worker process
+
+
+def engine_verify_math(expression: str, expected: Any) -> Dict[str, Any]:
+    """``VerificationEngine.verify_math``'s result for a model's expression
+    and claimed value. The natural-language and consensus routes evaluate
+    here, under the worker's limits, never in the API process: a thread
+    running SymPy's big-integer arithmetic holds the interpreter lock, so
+    every other request waits (GHSA-hhxx-56wq-4j82)."""
+    global _engine
+    if _engine is None:
+        from qwed_new.core.verifier import VerificationEngine
+
+        _engine = VerificationEngine()
+    return _engine.verify_math(expression, expected)
+
+
+ENGINE_MATH = "engine_math"
+
+_JOBS: Dict[str, Callable[..., Any]] = {
     "request": verify_math_request,
     "batch": verify_batch_math,
+    ENGINE_MATH: engine_verify_math,
 }
+
+
+def as_engine_result(result: Any) -> Dict[str, Any]:
+    """The ``verify_math`` dict for an ENGINE_MATH run: the engine's own, or,
+    when the worker gave none (its time limit, capacity, memory, a failed
+    worker), a result that is not correct and names the cause. A time limit
+    is inconclusive and the rest blocked. Neither carries an ``error``: the
+    engine did not fail on the claim, so a hostile expression cannot count
+    as an engine failure."""
+    if isinstance(result, dict):
+        return result
+    fields = result.developer_fields or {}
+    engine_result: Dict[str, Any] = {
+        "is_correct": False,
+        "status": "INCONCLUSIVE" if result.status.value == "UNVERIFIABLE" else "BLOCKED",
+        "message": result.agent_message,
+        "reason": fields.get("constraint_id"),
+    }
+    if "time_limit_seconds" in fields:
+        engine_result["time_limit_seconds"] = fields["time_limit_seconds"]
+    return engine_result
 
 
 def _limit_memory(memory_mb: int) -> None:
@@ -361,7 +408,7 @@ class MathWorkerPool:
         self._waiting = 0  # requests inside run()
         self._closed = False
 
-    def run(self, kind: str, args: Tuple, time_limit: Optional[float] = None, deadline: Optional[float] = None) -> DiagnosticResult:
+    def run(self, kind: str, args: Tuple, time_limit: Optional[float] = None, deadline: Optional[float] = None) -> JobResult:
         """Run job *kind* in a worker. Waits at most *time_limit* seconds for a
         free worker, then at most *time_limit* seconds for the job. With a
         *deadline* (``time.monotonic()``), the wait and the job together end
@@ -380,7 +427,7 @@ class MathWorkerPool:
         with self._lock:
             self._waiting -= 1
 
-    def run_entered(self, kind: str, args: Tuple, time_limit: Optional[float] = None, deadline: Optional[float] = None) -> DiagnosticResult:
+    def run_entered(self, kind: str, args: Tuple, time_limit: Optional[float] = None, deadline: Optional[float] = None) -> JobResult:
         """``run`` for a request try_enter already admitted; releases it."""
         if time_limit is None:
             time_limit = TIMEOUT_SECONDS
@@ -406,7 +453,7 @@ class MathWorkerPool:
             self._waiting += 1
             return True
 
-    def _run_in_worker(self, kind: str, args: Tuple, time_limit: float) -> DiagnosticResult:
+    def _run_in_worker(self, kind: str, args: Tuple, time_limit: float) -> JobResult:
         try:
             worker = self._take_worker()
         except Exception as exc:  # the worker could not start
@@ -425,7 +472,7 @@ class MathWorkerPool:
             # The worker died mid-job (for example killed by the kernel).
             worker.stop()
             return _worker_error_result()
-        if result.developer_fields.get("constraint_id") == MATH_OUT_OF_MEMORY:
+        if isinstance(result, DiagnosticResult) and result.developer_fields.get("constraint_id") == MATH_OUT_OF_MEMORY:
             # The worker ends after an out-of-memory job; never reuse it.
             worker.stop()
         else:
@@ -509,7 +556,7 @@ def get_pool() -> MathWorkerPool:
         return _pool
 
 
-def run_math(kind: str, args: Tuple, time_limit: Optional[float] = None, deadline: Optional[float] = None) -> DiagnosticResult:
+def run_math(kind: str, args: Tuple, time_limit: Optional[float] = None, deadline: Optional[float] = None) -> JobResult:
     return get_pool().run(kind, args, time_limit=time_limit, deadline=deadline)
 
 
@@ -544,7 +591,7 @@ async def run_in_math_thread(func: Callable[..., Any], *args: Any, on_not_starte
         raise
 
 
-async def run_math_async(kind: str, args: Tuple, time_limit: Optional[float] = None) -> DiagnosticResult:
+async def run_math_async(kind: str, args: Tuple, time_limit: Optional[float] = None) -> JobResult:
     """``run_math`` off the event loop: the request waits, the loop does not.
     Admission is decided here, on the loop, so a request the pool cannot take
     is refused at once and never holds a thread."""

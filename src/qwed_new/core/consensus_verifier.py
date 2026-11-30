@@ -31,6 +31,7 @@ _ENGINE_TIMEOUT_SECONDS = 30
 _CIRCUIT_OPEN_ERROR = "Engine excluded by open circuit breaker"
 import threading
 
+from qwed_new.core import math_worker
 from qwed_new.core.diagnostics import DiagnosticResult, DiagnosticStatus
 from qwed_new.core.translation_record import Translation, audit_record, translation_in, translation_of
 from qwed_new.core.z3_thread import run_z3_call_blocking
@@ -575,8 +576,8 @@ class ConsensusVerifier:
         self.max_workers = max_workers
         self.circuit_breaker = CircuitBreaker() if enable_circuit_breaker else None
         
-        # Lazy-loaded engines
-        self._math_verifier = None
+        # Lazy-loaded engines. Maths has none here: it runs in a math worker
+        # (GHSA-hhxx-56wq-4j82).
         self._logic_verifier = None
         self._code_verifier = None
         self._secure_executor = None
@@ -586,13 +587,6 @@ class ConsensusVerifier:
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
     
     # Lazy loading properties
-    @property
-    def math_verifier(self):
-        if self._math_verifier is None:
-            from qwed_new.core.verifier import VerificationEngine
-            self._math_verifier = VerificationEngine()
-        return self._math_verifier
-
     @property
     def translator(self):
         if self._translator is None:
@@ -1084,7 +1078,12 @@ class ConsensusVerifier:
         try:
             expression, expected = self._parse_math_query(query, translations)
             translated = True
-            result = self.math_verifier.verify_math(expression, expected)
+            # In a math worker, under its time and memory limits: on this
+            # engine thread SymPy held the interpreter lock, and the
+            # consensus deadline stops waiting but cannot stop a thread.
+            result = math_worker.as_engine_result(
+                math_worker.run_math(math_worker.ENGINE_MATH, (expression, expected))
+            )
             latency = (time.time() - start) * 1000
             is_correct = result.get("is_correct", False)
 

@@ -531,7 +531,8 @@ def test_the_audit_record_method_keeps_the_verdict_and_proof():
 
 
 def test_a_natural_language_error_after_translation_keeps_it(client, isolated_audit_chain, model):  # noqa: F811
-    with patch.object(api_main.control_plane.math_verifier, "verify_math", side_effect=RuntimeError("boom")):
+    # The engine runs in a math worker (GHSA-hhxx-56wq-4j82).
+    with patch("qwed_new.core.math_worker.run_math_async", side_effect=RuntimeError("boom")):
         body = client.post("/verify/natural_language", json={"query": "What is 15% of 200?"}).json()
 
     assert body["status"] != "VERIFIED"

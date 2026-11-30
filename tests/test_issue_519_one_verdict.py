@@ -556,6 +556,10 @@ def _engine_crash(*_args, **_kwargs):
     raise RuntimeError("engine crashed")
 
 
+async def _engine_crash_async(*args, **kwargs):
+    return _engine_crash(*args, **kwargs)
+
+
 def _fail_for(output_type, original):
     """``sanitize_output``, failing for one output type only."""
     def _sanitize(*args, **kwargs):
@@ -594,7 +598,8 @@ def _after_translation(monkeypatch, route, step):
 
     control_plane = api_main.control_plane
     if step == "engine":
-        monkeypatch.setattr(control_plane.math_verifier, "verify_math", _engine_crash)
+        # The engine runs in a math worker (GHSA-hhxx-56wq-4j82).
+        monkeypatch.setattr("qwed_new.core.math_worker.run_math_async", _engine_crash_async)
     elif step == "attestation":
         monkeypatch.setattr("qwed_new.core.control_plane.create_verification_attestation", _engine_crash)
     elif step == "solver":
@@ -1010,7 +1015,7 @@ def test_a_consensus_engine_error_after_the_translation_names_no_cause(monkeypat
     verifier = ConsensusVerifier(enable_circuit_breaker=False)
     if engine == "SymPy":
         monkeypatch.setattr(verifier, "_parse_math_query", lambda *_a, **_k: ("2 + 2", Decimal(4)))
-        monkeypatch.setattr(verifier, "_math_verifier", _Raises(error))
+        monkeypatch.setattr("qwed_new.core.math_worker.run_math", _Raises(error).run_math)
         result = verifier._verify_with_math(QUESTION)
     else:
         monkeypatch.setattr(verifier, "_generate_verification_code", lambda *_a, **_k: "result = 2 + 2")
