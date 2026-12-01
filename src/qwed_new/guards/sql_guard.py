@@ -13,7 +13,7 @@ from qwed_new.core.sql_verifier import (
     sql_function_names,
     substituted_variables,
 )
-from qwed_new.core.sql_write_mode import write_mode_refusal
+from qwed_new.core.sql_write_mode import statement_root, write_mode_refusal
 
 
 class SQLGuard:
@@ -87,7 +87,8 @@ class SQLGuard:
 
         if not self.allow_mutation:
             mutation_types = SQLVerifier.DESTRUCTIVE_COMMANDS | {exp.Into}
-            if node_types & mutation_types or type(parsed) not in SQLVerifier.READ_ONLY_ROOT_TYPES:
+            # Brackets around the whole change nothing: (CHECKPOINT) is no query.
+            if node_types & mutation_types or type(statement_root(parsed)) not in SQLVerifier.READ_ONLY_ROOT_TYPES:
                 return {
                     "verified": False,
                     "risk": "DATA_MUTATION_BLOCKED",

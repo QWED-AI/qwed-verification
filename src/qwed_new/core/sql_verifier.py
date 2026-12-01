@@ -31,7 +31,7 @@ from .sql_filter_check import (
     setting_dependent_tokens,
 )
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
-from .sql_write_mode import write_mode_refusal
+from .sql_write_mode import statement_root, write_mode_refusal
 
 from .verification_context import VerificationContextDocument
 
@@ -1489,7 +1489,7 @@ class SQLVerifier:
                 recommendation="Administrative operations must be performed through secure channels."
             ))
 
-        root_type = type(parsed_query)
+        root_type = type(statement_root(parsed_query))
         already_flagged = root_type in self.DESTRUCTIVE_COMMANDS or issubclass(root_type, admin)
         refused = self.allow_destructive and not issubclass(root_type, admin) and write_mode_refusal(parsed_query)
         if refused:
