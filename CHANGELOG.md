@@ -84,6 +84,30 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **SQL with sqlglot 30.36.0.** That release parses BigQuery's
+  `ST_GEOGFROMGEOJSON` and Databricks' and Trino's `CURRENT_PATH` into
+  function kinds of their own, which the catalogue had not sorted, and reads
+  `<=>` as null-safe equality only in MySQL, Spark, Hive, ClickHouse and
+  their kin. The catalogue test and two tautology tests failed wherever
+  30.36.0 is installed, CI among them.
+  - `ST_GEOGFROMGEOJSON(text[, make_valid])` builds a geography from GeoJSON
+    text, so it is admitted when the dialect is BigQuery, on 30.36.0 and on
+    older sqlglot, which reads it as a call by name.
+  - `CURRENT_PATH` is the session's SQL path, like `CURRENT_SCHEMA`. On
+    30.36.0 it is admitted in Databricks and Trino (and Athena, which sqlglot
+    builds on Trino). It reports on the session, so it is not a name known to
+    compute from its arguments: older sqlglot, which reads it as a call by
+    name, refuses it, as before.
+  - In any other dialect both stay refused: a bare call there runs whatever
+    routine the database holds under that name. `built_in_only_elsewhere`
+    now takes more than one home dialect.
+  - 30.36.0 reads `<=>` in PostgreSQL, Redshift and their kin as an operator
+    an extension defines (pgvector's cosine distance). An operator runs a
+    function, so one without a schema is now refused as `OPERATOR(public.+)`
+    already was; only `OPERATOR(pg_catalog.op)` is built in. Older sqlglot
+    reads `<=>` there as null-safe equality and admits it as before. A filter
+    widened with `1 <=> 1` is refused in every dialect, whichever way it is
+    read.
 - **Logic: a power with an Int term is a Real term on every z3-solver**
   (#690). `z3_exact.power` works out a power of two numbers itself and leaves
   a power with a Z3 term to Z3, and z3-solver 5.4 gives a power of Int

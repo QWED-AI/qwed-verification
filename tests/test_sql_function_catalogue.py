@@ -11,6 +11,13 @@ arguments, so each is admitted whichever way sqlglot reads it, and a near
 miss of the name is still refused. ST_GEOGPOINT is built in only in
 BigQuery; in any other dialect a bare call runs whatever routine the
 database holds under that name, so it is refused there.
+
+sqlglot 30.36.0 adds BigQuery's ST_GEOGFROMGEOJSON (``stgeogfromgeojson``),
+which builds a geography from GeoJSON text, and CURRENT_PATH
+(``currentpath``), the session's SQL path, built in in Databricks and Trino.
+Each is admitted only where it is built in. CURRENT_PATH reports on the
+session, so it is not a name known to compute from its arguments: an older
+sqlglot, which reads it as a call by name, refuses it everywhere.
 """
 
 import inspect
@@ -39,6 +46,9 @@ DIALECTS = [
     "mysql", "postgres", "duckdb", "bigquery", "snowflake", "spark", "databricks", "hive", "clickhouse",
     "starrocks", "doris", "singlestore", "trino", "tsql", "oracle", "sqlite", "redshift",
 ]
+
+# sqlglot 30.36.0 and later parse CURRENT_PATH into a kind of its own.
+PARSES_CURRENT_PATH = hasattr(exp, "CurrentPath")
 
 
 def _function_kinds():
@@ -97,14 +107,45 @@ def test_a_kind_built_in_in_one_dialect_is_sorted():
     ("bigqu" + chr(0x435) + "ry", True),
     ("bigquery" + chr(0x200B), True),
 ])
-def test_st_geogpoint_is_built_in_only_in_bigquery(dialect, elsewhere):
-    for name in ("stgeogpoint", "st_geogpoint"):
+def test_the_bigquery_geography_names_are_built_in_only_in_bigquery(dialect, elsewhere):
+    for name in ("stgeogpoint", "st_geogpoint", "stgeogfromgeojson", "st_geogfromgeojson"):
         assert built_in_only_elsewhere(name, dialect) is elsewhere
     # A name not tied to one dialect is built in wherever it is listed.
     assert built_in_only_elsewhere("abs", dialect) is False
 
 
-@pytest.mark.parametrize("name", ["find_in_set", "st_x", "st_y", "st_geogpoint"])
+@pytest.mark.parametrize("dialect, elsewhere", [
+    ("databricks", False),
+    ("trino", False),
+    ("databricks, normalization_strategy=lowercase", False),
+    # Spark is Databricks' base and Presto is Trino's: neither has it.
+    ("spark", True),
+    ("presto", True),
+    ("postgres", True),
+    ("bigquery", True),
+    ("", True),
+    (None, True),
+    ("Databricks", True),
+    ("trino" + chr(0x200B), True),
+    ("tr" + chr(0x456) + "no", True),
+])
+def test_current_path_is_built_in_only_in_databricks_and_trino(dialect, elsewhere):
+    assert built_in_only_elsewhere("currentpath", dialect) is elsewhere
+
+
+def test_athena_has_current_path_where_sqlglot_builds_athena_on_trino():
+    # Athena's engine is Trino's; sqlglot 30 builds its Athena on Trino, 28 does not.
+    on_trino = isinstance(Dialect.get_or_raise("athena"), type(Dialect.get_or_raise("trino")))
+    assert built_in_only_elsewhere("currentpath", "athena") is not on_trino
+
+
+def test_current_path_is_not_a_name_known_to_compute_from_its_arguments():
+    # It reports on the session, as current_setting and version do.
+    assert "current_path" not in KNOWN_VALUE_FUNCTIONS
+    assert "currentpath" in TYPED_FUNCTIONS
+
+
+@pytest.mark.parametrize("name", ["find_in_set", "st_x", "st_y", "st_geogpoint", "st_geogfromgeojson"])
 def test_the_name_is_known_however_sqlglot_reads_it(name):
     # The name is listed whichever sqlglot is installed: the server image
     # pins one that reads these calls by name, while CI takes the newest.
@@ -146,6 +187,45 @@ def test_st_geogpoint_read_by_name_gets_the_same_verdict(dialect):
     assert (external_reads(query, dialect) == ([], [])) is (dialect == "bigquery")
 
 
+@pytest.mark.parametrize("query", [
+    "SELECT ST_GEOGFROMGEOJSON(name) FROM users",
+    "SELECT ST_GEOGFROMGEOJSON('{\"type\": \"Point\", \"coordinates\": [1, 2]}')",
+    "SELECT ST_GEOGFROMGEOJSON(name, make_valid => TRUE) FROM users",
+    "SELECT ST_X(ST_GEOGFROMGEOJSON(name)), ST_Y(ST_GEOGFROMGEOJSON(name)) FROM users",
+])
+@pytest.mark.parametrize("dialect", DIALECTS + ["bigquery, normalization_strategy=lowercase"])
+def test_st_geogfromgeojson_is_admitted_only_in_bigquery(dialect, query):
+    expected = ("ADMIT", "ADMIT", True) if dialect.startswith("bigquery") else ("BLOCKED", "BLOCKED", False)
+    assert _verdicts(query, dialect) == expected
+
+
+@pytest.mark.parametrize("dialect", DIALECTS + [None])
+def test_st_geogfromgeojson_read_by_name_gets_the_same_verdict(dialect):
+    query = parse_one("SELECT ST_GEOGFROMGEOJSON(name) FROM users", read=dialect)
+    query.find(exp.Func).replace(exp.Anonymous(this="ST_GEOGFROMGEOJSON", expressions=[exp.column("name")]))
+    assert isinstance(query.find(exp.Func), exp.Anonymous)
+    assert (external_reads(query, dialect) == ([], [])) is (dialect == "bigquery")
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT CURRENT_PATH()",
+    "SELECT id FROM users WHERE name = CURRENT_PATH()",
+])
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_current_path_is_admitted_only_where_it_is_built_in(dialect, query):
+    # Trino writes it without brackets; with them it does not parse there.
+    admitted = PARSES_CURRENT_PATH and dialect == "databricks"
+    assert _verdicts(query, dialect) == (("ADMIT", "ADMIT", True) if admitted else ("BLOCKED", "BLOCKED", False))
+
+
+@pytest.mark.skipif(not PARSES_CURRENT_PATH, reason="an older sqlglot reads CURRENT_PATH as a column")
+@pytest.mark.parametrize("dialect", ["databricks", "trino"])
+def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect):
+    query = "SELECT id FROM users WHERE name = CURRENT_PATH"
+    assert parse_one(query, read=dialect).find(exp.CurrentPath) is not None
+    assert _verdicts(query, dialect) == ("ADMIT", "ADMIT", True)
+
+
 @pytest.mark.parametrize("dialect, query", [
     # MySQL's ST_X(point, new_x) returns the point with X replaced.
     ("mysql", "SELECT ST_X(geom, 1.5) FROM users"),
@@ -157,6 +237,9 @@ def test_st_geogpoint_read_by_name_gets_the_same_verdict(dialect):
     ("bigquery", "SELECT ST_GEOGPOINT (id, 1), ST_GEOGPOINT\t(1, id), ST_GEOGPOINT\n(1, 2) FROM users"),
     ("bigquery", "SELECT ST_GEOGPOINT/**/(id, 1) FROM users"),
     ("bigquery", "SELECT ST_GEOGPOINT((SELECT MAX(id) FROM users), 1) FROM users"),
+    ("bigquery", "SELECT st_geogfromgeojson(name), St_GeogFromGeoJson(name) FROM users"),
+    ("bigquery", "SELECT ST_GEOGFROMGEOJSON (name), ST_GEOGFROMGEOJSON\t(name), ST_GEOGFROMGEOJSON\n(name) FROM users"),
+    ("bigquery", "SELECT ST_GEOGFROMGEOJSON((SELECT MAX(name) FROM users)) FROM users"),
 ])
 def test_other_forms_of_the_same_call_are_admitted(dialect, query):
     assert _verdicts(query, dialect) == ("ADMIT", "ADMIT", True)
@@ -218,6 +301,37 @@ def test_other_forms_of_the_same_call_are_admitted(dialect, query):
     ("bigquery", "SELECT ST_GEOG\u200bPOINT(1, 2)"),
     ("bigquery", "SELECT ST_GEOGPOINT\ufeff(1, 2)"),
     ("bigquery", "SELECT \uff33T_GEOGPOINT(1, 2)"),
+    # The same for ST_GEOGFROMGEOJSON.
+    ("bigquery", "SELECT stgeogfromgeojson(name) FROM users"),
+    ("bigquery", "SELECT st_geog_from_geojson(name) FROM users"),
+    ("bigquery", "SELECT st__geogfromgeojson(name) FROM users"),
+    ("bigquery", "SELECT st_geogfromgeojsons(name) FROM users"),
+    ("bigquery", "SELECT st_geogfromgeojson_(name) FROM users"),
+    ("bigquery", "SELECT `ST_GEOGFROMGEOJSON`(name) FROM users"),
+    ("bigquery", "SELECT ds.ST_GEOGFROMGEOJSON(name) FROM users"),
+    ("postgres", "SELECT public.st_geogfromgeojson(name) FROM users"),
+    ("bigquery", "SELECT * FROM ST_GEOGFROMGEOJSON('{}')"),
+    ("bigquery", "SELECT ST_GEOGFROMGEOJSON(AI.GENERATE('x'))"),
+    ("duckdb", "SELECT ST_GEOGFROMGEOJSON(getenv('HOME'))"),
+    ("clickhouse", "SELECT * APPLY(st_geogfromgeojson) FROM users"),
+    ("bigquery", "SELECT ST_GEOGFROMGE\u041eJSON(name) FROM users"),
+    ("bigquery", "SELECT ST_GEOGFROM\u200bGEOJSON(name) FROM users"),
+    ("bigquery", "SELECT \uff33T_GEOGFROMGEOJSON(name) FROM users"),
+    # The same for CURRENT_PATH.
+    ("databricks", "SELECT currentpath()"),
+    ("databricks", "SELECT current__path()"),
+    ("databricks", "SELECT current_paths()"),
+    ("databricks", "SELECT current_pathing()"),
+    ("databricks", "SELECT `current_path`()"),
+    ("databricks", "SELECT db.current_path()"),
+    ("databricks", "SELECT * FROM current_path()"),
+    ("databricks", "SELECT current_path(sleep(5))"),
+    ("trino", "SELECT current_path()"),
+    ("presto", "SELECT current_path()"),
+    ("spark", "SELECT current_path()"),
+    ("databricks", "SELECT curr\u0435nt_path()"),
+    ("databricks", "SELECT current\u200b_path()"),
+    ("databricks", "SELECT \uff43urrent_path()"),
 ])
 def test_a_near_miss_or_misuse_is_refused(dialect, query):
     with_schema, without, guard = _verdicts(query, dialect)
@@ -241,8 +355,8 @@ _LOOK_ALIKES = {"s": "ѕ", "x": "х", "y": "у", "i": "і", "e": "е", "t": "τ"
 
 @st.composite
 def _near_misses(draw):
-    """A name one change away from st_x, st_y, find_in_set or st_geogpoint."""
-    name = draw(st.sampled_from(["st_x", "st_y", "find_in_set", "st_geogpoint"]))
+    """A name one change away from one the catalogue admits."""
+    name = draw(st.sampled_from(["st_x", "st_y", "find_in_set", "st_geogpoint", "st_geogfromgeojson", "current_path"]))
     change = draw(st.sampled_from(
         ["glue", "double", "suffix", "prefix", "look-alike", "zero-width", "fullwidth"]
     ))
@@ -271,7 +385,7 @@ def _near_misses(draw):
 @settings(max_examples=150, deadline=None)
 @given(
     name=_near_misses(),
-    dialect=st.sampled_from(["mysql", "postgres", "duckdb", "spark", "clickhouse", "snowflake"]),
+    dialect=st.sampled_from(["mysql", "postgres", "duckdb", "spark", "clickhouse", "snowflake", "bigquery", "databricks"]),
 )
 def test_a_name_one_change_from_an_admitted_one_is_refused(name, dialect):
     query = "SELECT " + name + "(geom) FROM users"

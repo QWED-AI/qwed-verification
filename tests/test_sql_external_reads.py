@@ -424,6 +424,39 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     assert guard["verified"] is False
 
 
+# An operator without a schema that sqlglot keeps as an operator runs the
+# function the search path finds for it. sqlglot 30.36.0 reads <=> so in
+# PostgreSQL and its kin (pgvector defines it); older versions read it as
+# null-safe equality, a comparison they model.
+@pytest.mark.parametrize("dialect", ["postgres", "redshift", "materialize", "risingwave"])
+@pytest.mark.parametrize("query", [
+    "SELECT name FROM users WHERE id <=> 5",
+    "SELECT name FROM users ORDER BY name <=> 'x' LIMIT 5",
+    "SELECT name FROM users WHERE (id <=> 5) < 0.5",
+    "SELECT name <=> name FROM users",
+    "SELECT name FROM users WHERE id IN (SELECT id FROM users ORDER BY name <=> 'x')",
+])
+def test_an_operator_without_a_schema_that_an_extension_defines_is_refused(dialect, query):
+    if parse_one(query, read=dialect).find(exp.Operator) is None:
+        pytest.skip("this sqlglot reads <=> as null-safe equality")
+    with_schema, without, constraint, guard = _verdicts(query, dialect)
+    assert (with_schema, without) == ("BLOCKED", "BLOCKED")
+    assert constraint == "sql_verifier.unknown_function"
+    assert guard["verified"] is False
+
+
+def test_only_a_pg_catalog_operator_is_built_in():
+    # "PG_CATALOG" quoted is another schema; unquoted it folds to pg_catalog,
+    # but the rule asks for it written exactly so.
+    for schema in ("", "public.", "PG_CATALOG.", '"PG_CATALOG".', "pg_catalogx.", "x.pg_catalog."):
+        query = f"SELECT name FROM users WHERE name OPERATOR({schema}~~) 'x'"
+        with_schema, without, _, guard = _verdicts(query, "postgres")
+        assert (with_schema, without, guard["verified"]) == ("BLOCKED", "BLOCKED", False), schema
+    for schema in ("pg_catalog.", '"pg_catalog".'):
+        query = f"SELECT name FROM users WHERE name OPERATOR({schema}~~) 'x'"
+        assert _verdicts(query, "postgres")[:2] == ("ADMIT", "ADMIT"), schema
+
+
 def test_a_table_statement_of_a_path_is_refused():
     # sqlglot 28 reads (TABLE "/path") as a table TABLE with the path as its
     # alias. The verifier refuses an unquoted TABLE name as a parse error,

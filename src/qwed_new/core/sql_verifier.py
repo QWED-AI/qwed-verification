@@ -308,7 +308,7 @@ KNOWN_VALUE_FUNCTIONS = frozenset({
     "hash", "ratio_to_report", "to_timestamp_ntz", "to_timestamp_ltz", "to_timestamp_tz", "try_to_number",
     "try_to_date", "try_to_timestamp", "uniform", "seq1", "seq2", "seq4", "seq8",
     # BigQuery
-    "st_geogpoint",
+    "st_geogpoint", "st_geogfromgeojson",
     # Hive and Spark
     "date_format", "from_unixtime", "size", "collect_list", "collect_set", "get_json_object", "from_json",
     "named_struct", "sort_array", "element_at", "array_contains", "posexplode", "explode", "pmod",
@@ -553,14 +553,15 @@ def external_reads(parsed: exp.Expression, dialect: Optional[str] = None) -> Tup
         f"'@@{node.name[:60]}' (a server value)" for node in parsed.find_all(exp.Parameter)
         if isinstance(node.this, exp.Parameter)
     ]
-    # A schema-qualified PostgreSQL operator, OPERATOR(public.+), runs that
-    # schema's function (pg_catalog, written exactly so, is the built-in
-    # one); a cast to a type that is not built in may run the function its
-    # CREATE CAST names (or, in SQL Server, the type's own code). A cast of
-    # NULL (json_populate_record(NULL::users, ...)) runs none.
+    # A PostgreSQL operator runs a function: OPERATOR(public.+) that schema's
+    # (pg_catalog, written exactly so, is the built-in one), and one without a
+    # schema that sqlglot keeps as an operator (<=>, which pgvector defines)
+    # whichever the search path finds. A cast to a type that is not built in
+    # may run the function its CREATE CAST names (or, in SQL Server, the
+    # type's own code). A cast of NULL (json_populate_record(NULL::users, ...)) runs none.
     unknown += [
-        f"'{_label(node)}' (an operator named by schema)" for node in parsed.find_all(exp.Operator)
-        if str(node.args.get("operator") or "").rpartition(".")[0] not in ("", "pg_catalog")
+        f"'{_label(node)}' (an operator a schema or an extension defines)" for node in parsed.find_all(exp.Operator)
+        if str(node.args.get("operator") or "").rpartition(".")[0] != "pg_catalog"
     ]
     unknown += [
         f"'{_label(node)}' (a cast to a type that is not built in)" for node in parsed.find_all(exp.DataType)
