@@ -13,6 +13,7 @@ as computing only from its arguments.
 """
 
 import pytest
+import sqlglot
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from sqlglot import exp, parse_one
@@ -448,12 +449,23 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     "SELECT name FROM users WHERE id !== 5",
     "SELECT name FROM users WHERE id ||- 5",
     "SELECT name == 'x' FROM users",
+    # A ? or % inside a name is part of it, not a bind marker.
+    "SELECT name FROM users WHERE id <?> 5",
+    "SELECT name FROM users WHERE name <% 'a'",
 ])
 def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
+    # The operator check itself finds the name, whatever else refuses the query.
+    assert extension_operators(query, dialect), query
     with_schema, without, constraint, guard = _verdicts(query, dialect)
     assert (with_schema, without) == ("BLOCKED", "BLOCKED")
-    assert constraint in ("sql_verifier.unknown_function", "sql_verifier.parse_error")
     assert guard["verified"] is False
+    try:
+        parse_one(query, read=dialect)
+    except Exception:  # noqa: BLE001
+        # A query sqlglot cannot read is refused before the operator check runs.
+        assert constraint == "sql_verifier.parse_error"
+    else:
+        assert constraint == "sql_verifier.unknown_function"
 
 
 @pytest.mark.parametrize("dialect, query", [
@@ -478,6 +490,11 @@ def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     ("postgres", "SELECT '{\"a\": 1}'::jsonb ->> 'a'"),
     ("postgres", "SELECT ARRAY[1, 2] && ARRAY[2, 3]"),
     ("redshift", "SELECT name FROM users WHERE id != 5"),
+    # A driver's bind marker right after an operator is a value (JDBC ?, psycopg %s).
+    ("postgres", "SELECT name FROM users WHERE id=?"),
+    ("postgres", "SELECT name FROM users WHERE id<>? AND name=?"),
+    ("postgres", "SELECT name FROM users WHERE id=%s"),
+    ("postgres", "SELECT name FROM users WHERE id=%(id)s"),
 ])
 def test_other_readings_of_the_same_characters_are_admitted(dialect, query):
     with_schema, without, _, guard = _verdicts(query, dialect)
@@ -508,6 +525,30 @@ def test_a_pg_catalog_operator_is_built_in(query):
     assert _verdicts(query, "postgres")[:2] == ("ADMIT", "ADMIT")
 
 
+# PostgreSQL's lexer, as its documentation states it (4.1.3 Operators): a run
+# of operator characters is one name, and a final + or - is a token of its
+# own unless the name holds one of ~ ! @ # % ^ & | ` ? (so X*@Y is the
+# operator *@). Checked against PostgreSQL 16's own scanner.
+@pytest.mark.parametrize("sql, names", [
+    ("SELECT 1 <- 2", []),
+    ("SELECT 1 *- 2", []),
+    ("SELECT 1 >=- 2", []),
+    ("SELECT 1 +- 2", []),
+    ("SELECT 1 -+ 2", []),
+    ("SELECT 1 <-> 2", []),
+    ("SELECT !! 'a'::tsquery", []),
+    ("SELECT 1 *@ 2", ["*@"]),
+    ("SELECT 1 ~- 2", ["~-"]),
+    ("SELECT 1 @- 2", ["@-"]),
+    ("SELECT 1 ||- 2", ["||-"]),
+    ("SELECT 1 <=> 2", ["<=>"]),
+    ("SELECT 1 == 2", ["=="]),
+    ("SELECT 1 <%> 2", ["<%>"]),
+])
+def test_operator_names_are_read_as_postgresql_s_lexer_reads_them(sql, names):
+    assert [found.split("'")[1] for found in extension_operators(sql, "postgres")] == names
+
+
 def test_the_operator_check_finds_nothing_in_what_does_not_parse():
     # A dialect sqlglot does not resolve, and a query that does not
     # tokenize: the parse check refuses both, so this check stays quiet.
@@ -520,6 +561,14 @@ def test_the_operator_check_finds_nothing_in_what_does_not_parse():
     assert extension_operators("SELECT 1 <=> 2", "postgres") == [
         "'<=>' (not a built-in operator: an extension or a schema defines it)"
     ]
+
+
+def _tokenizes(query, dialect):
+    try:
+        sqlglot.Dialect.get_or_raise(dialect).tokenize(query)
+    except Exception:  # noqa: BLE001
+        return False  # nothing for the operator check to read; the parse check refuses it
+    return True
 
 
 def _postgres_reads(run):
@@ -544,6 +593,12 @@ def test_a_run_of_operator_characters_that_is_no_built_in_name_is_never_admitted
     query = " ".join(["SELECT name FROM users WHERE id", run, "5"])
     if all(name in _BUILT_IN for name in _postgres_reads(run)):
         return  # PostgreSQL's own operators: not this check's to refuse
+    # The operator check finds it, not only the parser: a query sqlglot can
+    # tokenize is read by the check, whether or not it parses. A final ? is
+    # read as a driver's bind marker, a value; a value followed by 5 does not
+    # parse, so the parse check refuses that one.
+    if _tokenizes(query, dialect) and not run.endswith("?"):
+        assert extension_operators(query, dialect), query
     assert admission_decision(SQLVerifier().verify_sql(query, None, dialect=dialect)).value == "BLOCKED", query
     assert SQLGuard().verify_query(query, dialect=dialect)["verified"] is False, query
 

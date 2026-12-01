@@ -30,8 +30,8 @@ def _written_back(parsed: exp.Expression, checked: str, dialect: str) -> str:
             return written
     except Exception:  # noqa: BLE001
         # A query the writer cannot write, or written so it does not read back.
-        return checked.strip()
-    return checked.strip()
+        return checked
+    return checked
 
 
 class SQLGuard:

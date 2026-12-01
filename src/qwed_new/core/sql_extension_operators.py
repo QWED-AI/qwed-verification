@@ -11,7 +11,9 @@ or reads several of these names as something else (``==`` as ``=``,
 equality before 30.36.0), so the tree alone does not show that a defined
 operator runs. This check rebuilds each operator name from the query's
 tokens as PostgreSQL does and refuses one that is not built in, whichever
-sqlglot is installed. Strings, quoted names and comments are not operators.
+sqlglot is installed. Strings, quoted names and comments are not operators,
+and a driver's bind marker right after an operator (``id=?``, ``id=%s``)
+is a value, as it is elsewhere in the verifier.
 Other dialects are not touched: in MySQL, Spark, Hive and ClickHouse
 ``<=>`` is built-in null-safe equality, and in DuckDB a cosine distance.
 """
@@ -28,7 +30,7 @@ _KEEPS_A_FINAL_SIGN = frozenset("~!@#%^&|`?")
 # PostgreSQL's built-in operator names (pg_operator), with != (read as <>)
 # and => (a named argument).
 _BUILT_IN = frozenset({
-    "!~", "!~*", "!~~", "!~~*", "#", "##", "#-", "#>", "#>>", "%", "&", "&&", "&<", "&<|", "&>",
+    "!!", "!~", "!~*", "!~~", "!~~*", "#", "##", "#-", "#>", "#>>", "%", "&", "&&", "&<", "&<|", "&>",
     "*", "*<", "*<=", "*<>", "*=", "*>", "*>=", "+", "-", "->", "->>", "-|-", "/", "<", "<->",
     "<<", "<<=", "<<|", "<=", "<>", "<@", "<^", "=", ">", ">=", ">>", ">>=", ">^", "?", "?#",
     "?&", "?-", "?-|", "?|", "?||", "@", "@-@", "@>", "@?", "@@", "@@@", "^", "^@", "|", "|&>",
@@ -54,21 +56,55 @@ def _is_operator_text(token) -> bool:
     return bool(token.text) and all(char in _OPERATOR_CHARACTERS for char in token.text)
 
 
+def _next_to(tokens, index: int, offset: int, kind: str, text: Optional[str] = None) -> bool:
+    """Whether the token *offset* places after *index* follows its
+    neighbour with nothing between them, is of *kind* and (if given) reads
+    *text*."""
+    at = index + offset
+    if at >= len(tokens) or tokens[at].start != tokens[at - 1].end + 1:
+        return False
+    return tokens[at].token_type.name == kind and (text is None or tokens[at].text == text)
+
+
+def _bind_marker(tokens, index: int) -> bool:
+    """A driver's bind marker that sqlglot reads as a value, as the verifier
+    does elsewhere: ``?`` (JDBC, ODBC), ``%s`` or ``%(name)s`` (psycopg).
+    The driver puts a value there before PostgreSQL reads the query."""
+    token = tokens[index]
+    if token.token_type.name == "PLACEHOLDER":
+        return True
+    if token.text != "%":
+        return False
+    if _next_to(tokens, index, 1, "VAR", "s"):
+        return True
+    return (
+        _next_to(tokens, index, 1, "L_PAREN")
+        and _next_to(tokens, index, 3, "R_PAREN")
+        and _next_to(tokens, index, 4, "VAR", "s")
+    )
+
+
 def _runs(tokens) -> Iterator[str]:
     """Each run of operator characters with nothing between them, as
-    PostgreSQL's lexer reads it into one name (sqlglot may split it)."""
-    run: List[str] = []
-    end = None
-    for token in tokens:
-        if _is_operator_text(token) and run and token.start == end + 1:
-            run.append(token.text)
-        else:
-            if run:
-                yield "".join(run)
-            run = [token.text] if _is_operator_text(token) else []
-        end = token.end
+    PostgreSQL's lexer reads it into one name (sqlglot may split it). A bind
+    marker that ends a run is a value, not part of the name (``id=?``); one
+    inside a run is not a bind marker (``<?>``)."""
+    run: List[int] = []
+    for index, token in enumerate(tokens):
+        if _is_operator_text(token) and run and token.start == tokens[run[-1]].end + 1:
+            run.append(index)
+            continue
+        if run:
+            yield _name_of(tokens, run)
+        run = [index] if _is_operator_text(token) else []
     if run:
-        yield "".join(run)
+        yield _name_of(tokens, run)
+
+
+def _name_of(tokens, run: List[int]) -> str:
+    if _bind_marker(tokens, run[-1]):
+        run = run[:-1]
+    return "".join(tokens[index].text for index in run)
 
 
 def _postgres_name(run: str) -> str:
@@ -88,5 +124,5 @@ def extension_operators(sql: str, dialect: Optional[str]) -> List[str]:
     except Exception:  # noqa: BLE001
         # A query that does not tokenize: the parse check refuses it.
         return []
-    found = {name for name in map(_postgres_name, _runs(tokens)) if name not in _BUILT_IN}
+    found = {name for name in map(_postgres_name, _runs(tokens)) if name and name not in _BUILT_IN}
     return [f"'{name[:20]}' (not a built-in operator: an extension or a schema defines it)" for name in sorted(found)]

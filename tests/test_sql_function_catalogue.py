@@ -303,7 +303,8 @@ def test_a_query_the_writer_cannot_write_is_handed_back_as_checked():
         def sql(self, **_options):
             raise ValueError("a construct the dialect's writer does not support")
 
-    assert _written_back(Unwritable(), "  SELECT id FROM users\n", "postgres") == "SELECT id FROM users"
+    # As checked, to the last character: MySQL needs the space after a final "-- ".
+    assert _written_back(Unwritable(), "  SELECT id FROM users -- \n", "mysql") == "  SELECT id FROM users -- \n"
 
 
 @pytest.mark.parametrize("query", [
