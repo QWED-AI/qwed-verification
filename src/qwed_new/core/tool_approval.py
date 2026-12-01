@@ -14,6 +14,26 @@ from sqlmodel import Session
 
 from qwed_new.core.agent_models import ToolCall
 
+# Tools held for manual approval, and tools approved automatically. An agent
+# permission names one of the second as use_tool_<tool> (GHSA-hg68-hg59-ph4v).
+DANGEROUS_OPERATIONS = frozenset({
+    "delete_database",
+    "drop_table",
+    "execute_sql_delete",
+    "send_money",
+    "delete_files",
+    "shutdown_server",
+    "revoke_access",
+})
+SAFE_OPERATIONS = frozenset({
+    "read_database",
+    "query_data",
+    "send_email",
+    "log_message",
+    "get_weather",
+    "search_web",
+})
+
 class ToolApprovalSystem:
     """
     Manages approval and execution of tool calls by AI agents.
@@ -21,26 +41,10 @@ class ToolApprovalSystem:
     """
     
     def __init__(self):
-        # Define dangerous operations that require explicit approval
-        self.dangerous_operations = {
-            "delete_database",
-            "drop_table",
-            "execute_sql_delete",
-            "send_money",
-            "delete_files",
-            "shutdown_server",
-            "revoke_access"
-        }
-        
-        # Auto-approve safe operations
-        self.safe_operations = {
-            "read_database",
-            "query_data",
-            "send_email",
-            "log_message",
-            "get_weather",
-            "search_web"
-        }
+        # Dangerous operations require explicit approval; safe ones are
+        # approved automatically.
+        self.dangerous_operations = set(DANGEROUS_OPERATIONS)
+        self.safe_operations = set(SAFE_OPERATIONS)
     
     def approve_tool_call(
         self,

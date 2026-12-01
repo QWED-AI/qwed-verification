@@ -21,8 +21,8 @@ from qwed_new.core.agent_registry import (
     AgentRegistry,
     registration_error,
 )
-from qwed_new.core.agent_service import AgentService
 from qwed_new.core.models import ApiKey, Organization, User
+from qwed_new.core.tool_approval import SAFE_OPERATIONS, ToolApprovalSystem
 
 
 @pytest.fixture
@@ -51,7 +51,14 @@ def api(tmp_path):
         headers = {"x-api-key": keys[who]} if who else {}
         return client.post("/agents/register", headers=headers, json={"name": "bot", **body})
 
-    yield SimpleNamespace(register=register, session=session, users=users)
+    def use_tool(agent, tool):
+        return client.post(
+            f"/agents/{agent['agent_id']}/tools/{tool}",
+            headers={"x-agent-token": agent["agent_token"]},
+            json={"tool_params": {"q": "x"}},
+        )
+
+    yield SimpleNamespace(register=register, use_tool=use_tool, session=session, users=users)
     main.app.dependency_overrides.clear()
     session.close()
 
@@ -70,27 +77,45 @@ def test_without_a_key_or_session_registration_is_refused(api):
 
 @pytest.mark.parametrize("who", ["admin", "owner"])
 def test_an_owner_or_admin_registers_and_the_agent_names_them(api, who):
-    response = api.register(who, permissions=["use_tool_database_read"], max_cost_per_day=50.0)
+    response = api.register(who, permissions=["use_tool_query_data"], max_cost_per_day=50.0)
     assert response.status_code == 200
     assert response.json()["agent_token"]
     (agent,) = api.session.exec(select(Agent)).all()
     assert agent.created_by_user_id == api.users[who].id
     assert agent.max_cost_per_day == 50.0
     (permission,) = api.session.exec(select(AgentPermission)).all()
-    assert permission.permission_type == "use_tool_database_read"
+    assert permission.permission_type == "use_tool_query_data"
+
+
+@pytest.mark.parametrize("tool", sorted(SAFE_OPERATIONS))
+def test_every_permission_that_can_be_granted_lets_the_agent_use_its_tool(api, tool):
+    agent = api.register("owner", permissions=[f"use_tool_{tool}"]).json()
+    used = api.use_tool(agent, tool)
+    assert used.status_code == 200
+    assert used.json()["approved"] is True
+    # The permission grants that tool only.
+    other = next(t for t in sorted(SAFE_OPERATIONS) if t != tool)
+    assert api.use_tool(agent, other).status_code == 403
 
 
 @pytest.mark.parametrize("permissions", [
     ["execute_code"],
     ["database_write"],
     ["use_tool_execute_code", "admin"],
-    ["USE_TOOL_EXECUTE_CODE"],
-    ["use_tool_execute_code "],
+    ["USE_TOOL_QUERY_DATA"],
+    ["use_tool_query_data "],
     ["use_tool_"],
     ["use_tool_anything"],
     [""],
+    # Names of the agent service's own tool list, which the tool route never
+    # approves, and a tool it holds for manual approval.
+    ["use_tool_database_read"],
+    ["use_tool_execute_code"],
+    ["use_tool_send_money"],
+    # A known name twice.
+    ["use_tool_query_data", "use_tool_query_data"],
 ])
-def test_an_unknown_permission_name_is_refused(api, permissions):
+def test_an_unknown_or_repeated_permission_is_refused(api, permissions):
     assert api.register("owner", permissions=permissions).status_code == 422
     assert api.session.exec(select(Agent)).all() == []
 
@@ -113,11 +138,22 @@ def test_the_registry_refuses_the_same_directly(tmp_path):
             AgentRegistry().register_agent(session, 1, "bot", permissions=["execute_code"])
         with pytest.raises(ValueError, match="max_cost_per_day"):
             AgentRegistry().register_agent(session, 1, "bot", max_cost_per_day=float("inf"))
+        with pytest.raises(ValueError, match="list of permission names"):
+            AgentRegistry().register_agent(session, 1, "bot", permissions=[None])
+        with pytest.raises(ValueError, match="list of permission names"):
+            AgentRegistry().register_agent(session, 1, "bot", permissions="use_tool_query_data")
         assert session.exec(select(Agent)).all() == []
 
 
-def test_the_known_permissions_are_the_tools_the_service_rates():
-    assert set(AGENT_TOOLS) == set(AgentService.TOOL_RISK_LEVELS)
-    assert KNOWN_AGENT_PERMISSIONS == {f"use_tool_{tool}" for tool in AgentService.TOOL_RISK_LEVELS}
+def test_the_known_permissions_are_the_tools_the_tool_route_approves():
+    assert set(AGENT_TOOLS) == SAFE_OPERATIONS == ToolApprovalSystem().safe_operations
+    assert KNOWN_AGENT_PERMISSIONS == {f"use_tool_{tool}" for tool in SAFE_OPERATIONS}
     assert registration_error(sorted(KNOWN_AGENT_PERMISSIONS), 100.0) is None
+    # The names tests/test_agents.ps1 registers with.
+    assert registration_error(["use_tool_send_email", "use_tool_query_data"], 100.0) is None
     assert registration_error([], True) is not None
+
+
+def test_an_unknown_name_in_the_refusal_is_cut_short():
+    error = registration_error(["x" * 10_000], 100.0)
+    assert len(error) < 1_000

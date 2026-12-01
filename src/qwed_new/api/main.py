@@ -1681,7 +1681,7 @@ class AgentRegistrationRequest(BaseModel):
 
     @model_validator(mode="after")
     def _known_and_bounded(self) -> "AgentRegistrationRequest":
-        # Known permission names only, and a bounded daily budget.
+        # Known permission names, each once, and a bounded daily budget.
         error = registration_error(self.permissions, self.max_cost_per_day)
         if error:
             raise ValueError(error)
@@ -1775,7 +1775,7 @@ async def _process_agent_verification(agent: Agent, request: AgentVerifyRequest)
     responses={
         401: {"description": "No API key or session, or one that is not valid."},
         403: {"description": "The caller is not an owner or an admin of the organisation."},
-        422: {"description": "An unknown permission, or a daily budget outside the bound."},
+        422: {"description": "An unknown or repeated permission, or a daily budget outside the bound."},
         500: {"description": "Agent registration failed due to an internal error"},
     },
 )
