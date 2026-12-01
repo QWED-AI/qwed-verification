@@ -425,10 +425,11 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     assert guard["verified"] is False
 
 
-# <=> is no built-in operator in PostgreSQL and its kin: an extension
-# (pgvector) or any schema defines it, and the function it names runs.
-# sqlglot 30.36.0 reads it there as an operator, older versions as null-safe
-# equality, so the query's tokens decide, on every version.
+# In PostgreSQL and its kin an operator that is not built in is one an
+# extension (pgvector's <=>, <%>) or any schema defines, and its function
+# runs. PostgreSQL reads a run of operator characters as one name, where
+# sqlglot reads == as =, <%> as < and >, =~ as = and ~, and <=> as
+# null-safe equality before 30.36.0, so the query's tokens decide.
 @pytest.mark.parametrize("dialect", ["postgres", "redshift", "materialize", "risingwave"])
 @pytest.mark.parametrize("query", [
     "SELECT name FROM users WHERE id <=> 5",
@@ -439,11 +440,19 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     "SELECT name <=> name FROM users",
     "SELECT name FROM users WHERE id IN (SELECT id FROM users ORDER BY name <=> 'x')",
     "SELECT name FROM users WHERE id OPERATOR(<=>) 5",
+    "SELECT name FROM users WHERE id == 5",
+    "SELECT name FROM users WHERE id==5",
+    "SELECT name FROM users WHERE id <%> 5",
+    "SELECT name FROM users WHERE id =~ 5",
+    "SELECT name FROM users WHERE name ~~~ 'a'",
+    "SELECT name FROM users WHERE id !== 5",
+    "SELECT name FROM users WHERE id ||- 5",
+    "SELECT name == 'x' FROM users",
 ])
-def test_an_operator_an_extension_defines_is_refused(dialect, query):
+def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     with_schema, without, constraint, guard = _verdicts(query, dialect)
     assert (with_schema, without) == ("BLOCKED", "BLOCKED")
-    assert constraint == "sql_verifier.unknown_function"
+    assert constraint in ("sql_verifier.unknown_function", "sql_verifier.parse_error")
     assert guard["verified"] is False
 
 
@@ -457,6 +466,18 @@ def test_an_operator_an_extension_defines_is_refused(dialect, query):
     ("mysql", "SELECT name FROM users WHERE id <=> 5"),
     ("hive", "SELECT name FROM users WHERE id <=> 5"),
     ("duckdb", "SELECT name FROM users ORDER BY [1.0, 2.0] <=> [2.0, 1.0]"),
+    # == is built in in SQLite.
+    ("sqlite", "SELECT name FROM users WHERE id == 5"),
+    # Built-in PostgreSQL operators, with a sign the lexer reads as a token of its own.
+    ("postgres", "SELECT name FROM users WHERE id<>5 AND id>=-5 AND id=-4"),
+    ("postgres", "SELECT id*-1, id+-1, -id FROM users"),
+    ("postgres", "SELECT name FROM users WHERE name ~~ 'a%' AND name !~~* 'b%'"),
+    ("postgres", "SELECT name || 'x' FROM users"),
+    ("postgres", "SELECT name FROM users WHERE name = '==' AND id = $$<%>$$"),
+    ("postgres", "SELECT make_interval(days => 10)"),
+    ("postgres", "SELECT '{\"a\": 1}'::jsonb ->> 'a'"),
+    ("postgres", "SELECT ARRAY[1, 2] && ARRAY[2, 3]"),
+    ("redshift", "SELECT name FROM users WHERE id != 5"),
 ])
 def test_other_readings_of_the_same_characters_are_admitted(dialect, query):
     with_schema, without, _, guard = _verdicts(query, dialect)
@@ -496,7 +517,35 @@ def test_the_operator_check_finds_nothing_in_what_does_not_parse():
         query = "SELECT 1 <=> 2" if dialect == "no_such_dialect" else "SELECT '<=> 1"
         assert admission_decision(SQLVerifier().verify_sql(query, None, dialect=dialect)).value == "BLOCKED"
         assert SQLGuard().verify_query(query, dialect=dialect)["verified"] is False
-    assert extension_operators("SELECT 1 <=> 2", "postgres") == ["'<=>' (an operator an extension defines)"]
+    assert extension_operators("SELECT 1 <=> 2", "postgres") == [
+        "'<=>' (not a built-in operator: an extension or a schema defines it)"
+    ]
+
+
+def _postgres_reads(run):
+    # PostgreSQL's lexer: a name of more than one character cannot end in +
+    # or - unless it holds one of ~ ! @ # % ^ & | ` ?; the sign is read as
+    # the next token.
+    names = []
+    while len(run) > 1 and run[-1] in "+-" and not set(run) & set("~!@#%^&|`?"):
+        names.insert(0, run[-1])
+        run = run[:-1]
+    return [run] + names
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    run=st.text(alphabet="+-*/<>=~!@#%^&|?", min_size=1, max_size=4).filter(lambda s: "--" not in s and "/*" not in s),
+    dialect=st.sampled_from(["postgres", "redshift", "materialize", "risingwave"]),
+)
+def test_a_run_of_operator_characters_that_is_no_built_in_name_is_never_admitted(run, dialect):
+    from qwed_new.core.sql_extension_operators import _BUILT_IN
+
+    query = " ".join(["SELECT name FROM users WHERE id", run, "5"])
+    if all(name in _BUILT_IN for name in _postgres_reads(run)):
+        return  # PostgreSQL's own operators: not this check's to refuse
+    assert admission_decision(SQLVerifier().verify_sql(query, None, dialect=dialect)).value == "BLOCKED", query
+    assert SQLGuard().verify_query(query, dialect=dialect)["verified"] is False, query
 
 
 def test_a_table_statement_of_a_path_is_refused():

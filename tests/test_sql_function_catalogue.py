@@ -231,10 +231,10 @@ def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect)
 # Written in lower case, so the writer's text is not the input: the guard
 # hands back what the writer wrote, in the dialect's own form.
 @pytest.mark.parametrize("dialect, query, kept", [
-    ("bigquery", "select st_geogfromgeojson(name, make_valid => true) from users", "make_valid => TRUE"),
+    ("bigquery", "select st_geogfromgeojson(name, make_valid => true) from users", "st_geogfromgeojson(name, make_valid => TRUE)"),
     ("trino", "select id from users where name = current_path", "= current_path"),
     ("databricks", "select current_path()", "SELECT CURRENT_PATH"),
-    ("bigquery", "select st_geogpoint(id, 2.5) from users", "(id, 2.5) FROM users"),
+    ("bigquery", "select st_geogpoint(id, 2.5) from users", "st_geogpoint(id, 2.5) FROM users"),
     # The default dialect cannot write FINAL, so the generic writer raised (#556).
     ("clickhouse", "select * from users final", "SELECT * FROM users FINAL"),
 ])
@@ -244,7 +244,8 @@ def test_the_guard_writes_an_admitted_query_back_in_its_dialect(dialect, query, 
     guard = SQLGuard().verify_query(query, dialect=dialect)
     assert guard["verified"] is True, guard
     written = guard["normalized_query"]
-    assert written != query and written.startswith("SELECT "), written
+    assert written != query, written
+    assert written.startswith("SELECT "), written
     assert kept.lower() in written.lower(), written
     assert "current_path()" not in written.lower() or dialect == "databricks", written
     # Read back in the same dialect, it is admitted again.

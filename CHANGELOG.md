@@ -102,12 +102,15 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - In any other dialect both stay refused: a bare call there runs whatever
     routine the database holds under that name. `built_in_only_elsewhere`
     now takes more than one home dialect.
-  - `<=>` is no built-in operator in PostgreSQL, Redshift, Materialize or
-    RisingWave: an extension (pgvector's cosine distance) or any schema
-    defines it, and its function runs. 30.36.0 reads it there as an
-    operator, older sqlglot as null-safe equality, so `SQLVerifier`,
-    `SQLGuard` and CodeVerifier's SQL check now refuse it there from the
-    query's tokens, on every version. An operator without a schema,
+  - In PostgreSQL, Redshift, Materialize and RisingWave an operator that
+    is not built in is one an extension (pgvector's `<=>`, `<%>`) or any
+    schema defines, and its function runs. PostgreSQL reads a run of
+    operator characters as one name; sqlglot reads `==` as `=`, `<%>` as
+    `<` and `>`, `=~` as `=` and `~` and, before 30.36.0, `<=>` as
+    null-safe equality, so these were admitted. `SQLVerifier`, `SQLGuard`
+    and CodeVerifier's SQL check now rebuild each operator name from the
+    query's tokens as PostgreSQL does and refuse one that is not built in,
+    on every sqlglot version. An operator without a schema,
     `OPERATOR(op)`, is refused as `OPERATOR(public.op)` already was; only
     `OPERATOR(pg_catalog.op)` is built in. In MySQL, Spark, Hive and
     ClickHouse `<=>` is null-safe equality and in DuckDB a cosine distance,
