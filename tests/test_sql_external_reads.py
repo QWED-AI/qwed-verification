@@ -452,6 +452,16 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     # A ? or % inside a name is part of it, not a bind marker.
     "SELECT name FROM users WHERE id <?> 5",
     "SELECT name FROM users WHERE name <% 'a'",
+    # Without a driver, PostgreSQL reads <% (pg_trgm) applied to a column s,
+    # and <? applied to b, where sqlglot reads a bind marker and an alias.
+    "SELECT name FROM users WHERE name <%s",
+    "SELECT name FROM users WHERE name <<%s",
+    "SELECT name FROM users WHERE name <%(x)s",
+    "SELECT name FROM users WHERE id=%s",
+    "SELECT name FROM users WHERE id=%(id)s",
+    "SELECT name <?b FROM users",
+    "SELECT name FROM users WHERE id =? -5",
+    "SELECT name FROM users WHERE id =? NULL",
 ])
 def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     # The operator check itself finds the name, whatever else refuses the query.
@@ -490,11 +500,15 @@ def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     ("postgres", "SELECT '{\"a\": 1}'::jsonb ->> 'a'"),
     ("postgres", "SELECT ARRAY[1, 2] && ARRAY[2, 3]"),
     ("redshift", "SELECT name FROM users WHERE id != 5"),
-    # A driver's bind marker right after an operator is a value (JDBC ?, psycopg %s).
+    # A JDBC bind marker that ends a name with no operand after it is a value:
+    # without a driver, PostgreSQL would find no operand and refuse the query.
     ("postgres", "SELECT name FROM users WHERE id=?"),
     ("postgres", "SELECT name FROM users WHERE id<>? AND name=?"),
-    ("postgres", "SELECT name FROM users WHERE id=%s"),
-    ("postgres", "SELECT name FROM users WHERE id=%(id)s"),
+    ("postgres", "SELECT name FROM users WHERE (id=?) OR id=?"),
+    ("postgres", "SELECT name FROM users WHERE id IN (1, 2) AND name=?;"),
+    # psycopg's markers, written with a space.
+    ("postgres", "SELECT name FROM users WHERE id = %s"),
+    ("postgres", "SELECT name FROM users WHERE id = %(id)s"),
 ])
 def test_other_readings_of_the_same_characters_are_admitted(dialect, query):
     with_schema, without, _, guard = _verdicts(query, dialect)
@@ -594,10 +608,9 @@ def test_a_run_of_operator_characters_that_is_no_built_in_name_is_never_admitted
     if all(name in _BUILT_IN for name in _postgres_reads(run)):
         return  # PostgreSQL's own operators: not this check's to refuse
     # The operator check finds it, not only the parser: a query sqlglot can
-    # tokenize is read by the check, whether or not it parses. A final ? is
-    # read as a driver's bind marker, a value; a value followed by 5 does not
-    # parse, so the parse check refuses that one.
-    if _tokenizes(query, dialect) and not run.endswith("?"):
+    # tokenize is read by the check, whether or not it parses (a final ?
+    # before the operand 5 is part of the name, not a bind marker).
+    if _tokenizes(query, dialect):
         assert extension_operators(query, dialect), query
     assert admission_decision(SQLVerifier().verify_sql(query, None, dialect=dialect)).value == "BLOCKED", query
     assert SQLGuard().verify_query(query, dialect=dialect)["verified"] is False, query

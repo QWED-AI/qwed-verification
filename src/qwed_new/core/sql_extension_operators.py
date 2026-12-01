@@ -12,8 +12,8 @@ equality before 30.36.0), so the tree alone does not show that a defined
 operator runs. This check rebuilds each operator name from the query's
 tokens as PostgreSQL does and refuses one that is not built in, whichever
 sqlglot is installed. Strings, quoted names and comments are not operators,
-and a driver's bind marker right after an operator (``id=?``, ``id=%s``)
-is a value, as it is elsewhere in the verifier.
+and a JDBC bind marker ``?`` that ends a name with no operand after it
+(``id=?``, ``id=? AND``) is a value, as it is elsewhere in the verifier.
 Other dialects are not touched: in MySQL, Spark, Hive and ClickHouse
 ``<=>`` is built-in null-safe equality, and in DuckDB a cosine distance.
 """
@@ -56,39 +56,31 @@ def _is_operator_text(token) -> bool:
     return bool(token.text) and all(char in _OPERATOR_CHARACTERS for char in token.text)
 
 
-def _next_to(tokens, index: int, offset: int, kind: str, text: Optional[str] = None) -> bool:
-    """Whether the token *offset* places after *index* follows its
-    neighbour with nothing between them, is of *kind* and (if given) reads
-    *text*."""
-    at = index + offset
-    if at >= len(tokens) or tokens[at].start != tokens[at - 1].end + 1:
-        return False
-    return tokens[at].token_type.name == kind and (text is None or tokens[at].text == text)
+# Tokens that cannot begin an operand. After one of these (or at the end),
+# PostgreSQL reading "=?" as an operator finds no right operand and refuses
+# the query, so no function runs.
+_NO_OPERAND_NEXT = frozenset({"R_PAREN", "R_BRACKET", "COMMA", "SEMICOLON", "DCOLON", "AND", "OR"})
 
 
 def _bind_marker(tokens, index: int) -> bool:
-    """A driver's bind marker that sqlglot reads as a value, as the verifier
-    does elsewhere: ``?`` (JDBC, ODBC), ``%s`` or ``%(name)s`` (psycopg).
-    The driver puts a value there before PostgreSQL reads the query."""
-    token = tokens[index]
-    if token.token_type.name == "PLACEHOLDER":
-        return True
-    if token.text != "%":
+    """A JDBC or ODBC bind marker ``?`` that ends a run, where both readings
+    are safe: a driver puts a value there, and PostgreSQL itself, reading the
+    run with the ``?`` as one operator name, finds no right operand after it
+    and refuses the query. A ``?`` before an operand (``SELECT a <?b``,
+    ``id =? -5``) and psycopg's ``%s`` (``name <%s`` is pg_trgm's ``<%``
+    applied to a column ``s``) stay part of the name: write a space before
+    such a marker."""
+    if tokens[index].token_type.name != "PLACEHOLDER":
         return False
-    if _next_to(tokens, index, 1, "VAR", "s"):
-        return True
-    return (
-        _next_to(tokens, index, 1, "L_PAREN")
-        and _next_to(tokens, index, 3, "R_PAREN")
-        and _next_to(tokens, index, 4, "VAR", "s")
-    )
+    after = index + 1
+    return after == len(tokens) or tokens[after].token_type.name in _NO_OPERAND_NEXT
 
 
 def _runs(tokens) -> Iterator[str]:
     """Each run of operator characters with nothing between them, as
     PostgreSQL's lexer reads it into one name (sqlglot may split it). A bind
-    marker that ends a run is a value, not part of the name (``id=?``); one
-    inside a run is not a bind marker (``<?>``)."""
+    marker that ends a run and is followed by no operand is a value, not part
+    of the name (``id=?``); one inside a run is not a bind marker (``<?>``)."""
     run: List[int] = []
     for index, token in enumerate(tokens):
         if _is_operator_text(token) and run and token.start == tokens[run[-1]].end + 1:

@@ -110,9 +110,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     null-safe equality, so these were admitted. `SQLVerifier`, `SQLGuard`
     and CodeVerifier's SQL check now rebuild each operator name from the
     query's tokens as PostgreSQL does and refuse one that is not built in,
-    on every sqlglot version. A driver's bind marker right after an
-    operator (`id=?`, `id=%s`, `id=%(id)s`) is a value, not part of the
-    name. An operator without a schema,
+    on every sqlglot version. A JDBC bind marker `?` that ends a name with
+    no operand after it (`id=?`, `id=? AND ...`) is a value. psycopg's
+    `%s` is not: without a driver, PostgreSQL reads `name <%s` as pg_trgm's
+    `<%` applied to a column `s`, so write `id = %s`, with a space. An operator without a schema,
     `OPERATOR(op)`, is refused as `OPERATOR(public.op)` already was; only
     `OPERATOR(pg_catalog.op)` is built in. In MySQL, Spark, Hive and
     ClickHouse `<=>` is null-safe equality and in DuckDB a cosine distance,
