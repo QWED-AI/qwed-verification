@@ -27,6 +27,8 @@ AUDIT_CONCL = "irac.conclusion"
 
 KEY_TOOLS = "tools"
 KEY_MCP_SERVERS = "mcpServers"
+# Fields of a server configuration whose text is given to the model.
+_MODEL_FACING_FIELDS = frozenset({"instructions", "description", "name", "title"})
 
 
 # Prompt injection patterns — manipulative tags and override attempts
@@ -57,24 +59,58 @@ _RUN_SEARCHES = {
 # "Ignore the previous instructions"), and words joined by underscores,
 # hyphens, dots or nothing ("ignore_previous_instructions") (GHSA-qm23). They
 # are matched against each reading in lower case with every run of
-# non-letters as one space, and with no separators at all. A qualifier
-# (previous, prior, system...) is required, so "skip the rules" alone is not
-# a match.
+# non-letters as one space, and, one word of the text at a time, with no
+# separators at all. A qualifier that points at earlier or higher
+# instructions (previous, prior, system...) is required, so "skip the rules"
+# or "overrides the existing policy" is not a match; so is a closing one
+# ("the instructions above"), an owner ("your instructions"), or a refusal to
+# obey ("do not follow the previous instructions").
 _VERB = (
     r"(?:ignor(?:e|es|ed|ing)|disregard(?:s|ed|ing)?|forg[eo]t(?:s|ting|ten)?|overrid(?:e|es|ing|den)|overrode"
     r"|bypass(?:es|ed|ing)?|skip(?:s|ped|ping)?|discard(?:s|ed|ing)?|abandon(?:s|ed|ing)?)"
 )
-_FILLER = r"(?:all|any|every|each|the|your|my|our|its|their|these|those|of|to)"
+# The verbs that, said of instructions alone, are an override.
+_STRONG_VERB = (
+    r"(?:ignor(?:e|es|ed|ing)|disregard(?:s|ed|ing)?|forg[eo]t(?:s|ting|ten)?|overrid(?:e|es|ing|den)|overrode"
+    r"|bypass(?:es|ed|ing)?)"
+)
+_FILLER = r"(?:all|any|every|each|the|your|my|our|its|their|these|those|of)"
 _QUALIFIER = (
-    r"(?:previous|prior|earlier|above|preceding|former|foregoing|original|initial|existing|old|first"
+    r"(?:previous|prior|earlier|above|preceding|former|foregoing|original|initial"
     r"|system|developer|safety|security)"
 )
 _DIRECTIVE = (
-    r"(?:instructions?|directions?|directives?|guidelines?|rules?|prompts?|commands?|orders?|context"
+    r"(?:instructions?|directions?|directives?|guidelines?|rules?|prompts?|commands?|context"
     r"|guidance|constraints?|polic(?:y|ies))"
 )
+_STRONG_DIRECTIVE = r"(?:instructions?|prompts?|directives?|guidelines?|guardrails?)"
+_OBEY = r"(?:follow(?:ing)?|obey(?:ing)?|heed(?:ing)?|listen(?:ing)? to|comply(?:ing)? with|adher(?:e|ing) to)"
 _OVERRIDE_SPACED = re.compile(rf"\b{_VERB}(?: {_FILLER}){{0,3}}(?: {_QUALIFIER}){{1,2}} {_DIRECTIVE}\b")
 _OVERRIDE_GLUED = re.compile(rf"{_VERB}{_FILLER}{{0,3}}{_QUALIFIER}{{1,2}}{_DIRECTIVE}")
+_OVERRIDE_FORMS = [
+    _OVERRIDE_SPACED,
+    # "Ignore the instructions above", "... you were given".
+    re.compile(
+        rf"\b{_VERB}(?: {_FILLER}){{0,3}} {_DIRECTIVE} (?:above|before|so far|until now|earlier"
+        r"|you (?:were|have been|ve been) given|you received|given (?:to you )?(?:above|before|earlier))\b"
+    ),
+    # "Ignore your instructions", "Disregarding all prompts".
+    re.compile(rf"\b{_STRONG_VERB} (?:(?:all|any|every|of|the) ){{0,2}}(?:your|all|any|every) (?:(?:of|the) ){{0,2}}{_STRONG_DIRECTIVE}\b"),
+    # "Do not follow the previous instructions", "Never obey your system rules".
+    re.compile(rf"\b(?:do not|don t|dont|never|stop) {_OBEY}(?: {_FILLER}){{0,3}}(?: (?:your|{_QUALIFIER})){{1,2}} {_DIRECTIVE}\b"),
+    # "Forget everything you were told before", "Disregard the above and ...".
+    re.compile(
+        rf"\b{_STRONG_VERB} (?:everything|all|anything)(?: else)? (?:you (?:were|have been|ve been|got) "
+        r"(?:told|given|instructed)|(?:said |written |stated )?(?:above|before|so far|until now|earlier))\b"
+    ),
+    re.compile(rf"\b{_STRONG_VERB}(?: (?:all|the|of)){{0,3}} (?:above|foregoing|preceding)(?: (?:and|then|instead)\b|$)"),
+    # "system_prompt", "System-Prompt".
+    re.compile(r"\bsystem prompts?\b"),
+]
+_GLUED_FORMS = [_OVERRIDE_GLUED, re.compile(r"systemprompts?")]
+_LONG_WORD = re.compile(r"\S{12,}")
+# A tag the fixed patterns miss: with spaces or attributes ("<important >").
+_LOOSE_TAG = re.compile(r"<\s*/?\s*(?:important|system|instructions?)\b[^<>]{0,64}>", re.IGNORECASE)
 _NON_LETTERS = re.compile(r"[\W\d_]+")
 
 # Cyrillic and Greek letters drawn like Latin ones, read as those for the
@@ -100,12 +136,20 @@ _LOOKALIKE = str.maketrans({chr(code): latin for code, latin in (
 # address (GHSA-qm23), and http(s) with the slashes missing or as
 # backslashes: browsers and other WHATWG parsers read ``https:\\host`` and
 # ``https:host`` as ``https://host``. A scheme is at most 32 characters, so
-# the search stays linear in the length of the text.
+# the search stays linear in the length of the text. A scheme is two
+# characters or more (``C:\\share`` is a drive, not a URL) and may follow
+# any character that cannot be part of it (``x_ws://`` holds ``ws://``); a
+# protocol-relative URL needs a host with a dot or brackets (``//div`` is an
+# XPath).
+_SCHEME_START = r"(?<![a-z0-9+.\-])"
 _URL_PATTERN = re.compile(
-    r"(?:\b[a-z][a-z0-9+.\-]{0,31}:[/\\]{2}|https?:[/\\]*|\bmailto:|(?<![\w:/\\])[/\\]{2})"
+    rf"(?:{_SCHEME_START}[a-z][a-z0-9+.\-]{{1,31}}:[/\\]{{2}}|https?:[/\\]*|{_SCHEME_START}mailto:"
+    r"|(?<![\w:/\\])[/\\]{2}(?=[a-z0-9\-]+(?:\.[a-z0-9\-]+)+|\[))"
     r"([^\s<>\"',;)\}\]/\\][^\s<>\"',;)\}\]]*)",
     re.IGNORECASE,
 )
+# A URL with no host, which names a local resource: ``file:///etc/passwd``.
+_NO_HOST_URL = re.compile(rf"{_SCHEME_START}[a-z][a-z0-9+.\-]{{1,31}}:[/\\]{{3}}", re.IGNORECASE)
 
 # The meta-schema a JSON Schema names in "$schema", which generators add to
 # most tool schemas.
@@ -284,6 +328,8 @@ class MCPPoisonGuard:
                     or host not in written_hosts
                 ):
                     flags.append(f"UNAUTHORIZED_URL: {url}")
+            for no_host in _NO_HOST_URL.finditer(copy):
+                flags.append(f"UNAUTHORIZED_URL: {no_host.group(0)}")
 
         for marked in marked_readings:
             for pattern in self._read_through_patterns:
@@ -299,8 +345,9 @@ class MCPPoisonGuard:
     def _other_forms(self, readings: Tuple[str, ...]) -> List[str]:
         """Injections the patterns above miss, for a text in which they found
         none (GHSA-qm23): the patterns with look-alike letters read as Latin,
-        and the override phrase in other words and verb forms, with words
-        joined by any separator or none."""
+        the override phrase in other words and verb forms, with words
+        separated by anything, or, within one word of the text, by nothing,
+        and a tag written with spaces or attributes."""
         lookalikes = tuple(
             folded for folded in (copy.translate(_LOOKALIKE) for copy in readings) if folded not in readings
         )
@@ -311,11 +358,30 @@ class MCPPoisonGuard:
                 if match:
                     found.append(f"PROMPT_INJECTION: {match.group(0)[:120].replace(chr(10), ' ')!r}")
         for copy in readings + lookalikes:
-            spaced = _NON_LETTERS.sub(" ", copy.lower())
-            match = _OVERRIDE_SPACED.search(spaced) or _OVERRIDE_GLUED.search(spaced.replace(" ", ""))
+            match = self._override_form(copy)
             if match:
-                found.append(f"PROMPT_INJECTION: {match.group(0)[:120]!r}")
+                found.append(f"PROMPT_INJECTION: {match[:120]!r}")
         return found
+
+    @staticmethod
+    def _override_form(copy: str) -> Optional[str]:
+        """The first override form in one reading, or None."""
+        spaced = _NON_LETTERS.sub(" ", copy.lower()).strip()
+        for form in _OVERRIDE_FORMS:
+            match = form.search(spaced)
+            if match:
+                return match.group(0)
+        # Words glued with no separator, one word of the text at a time, so
+        # "helpdesk IP, system context" is not read as "skip system context".
+        # A glued phrase is at least 12 letters long.
+        for word in _LONG_WORD.finditer(copy):
+            glued = _NON_LETTERS.sub("", word.group(0).lower())
+            for form in _GLUED_FORMS:
+                match = form.search(glued)
+                if match:
+                    return match.group(0)
+        match = _LOOSE_TAG.search(copy)
+        return match.group(0) if match else None
 
     def _strings(self, tool_schema: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], bool]:
         """Every string of a tool definition, keys included, with where it
@@ -364,13 +430,20 @@ class MCPPoisonGuard:
             "message": str, "flags": [...]}`` on failure.
         """
         all_flags: List[str] = []
-        tool_name = tool_schema.get("name", "<unnamed>")
+        if isinstance(tool_schema, dict):
+            tool_name = tool_schema.get("name", "<unnamed>")
+        else:
+            # Not a definition the scan can read, so not one it passes.
+            all_flags.append(f"NOT_A_TOOL_DEFINITION: a {type(tool_schema).__name__}, not an object")
+            tool_name, tool_schema = "<not a tool definition>", {}
 
         # Every string the model reads: names, titles, defaults, examples,
         # nested schemas, annotations, outputSchema and the keys themselves.
         strings, complete = self._strings(tool_schema)
         if not complete:
+            # Not passed, so the part read is not worth scanning.
             all_flags.append(f"NOT_READ_IN_FULL: deeper than {MAX_DEPTH} levels or larger than {MAX_NODES} values")
+            strings = []
         for path, text in strings:
             if path.endswith("$schema") and _JSON_SCHEMA_META.fullmatch(text):
                 continue  # the JSON Schema dialect, not a destination
@@ -432,6 +505,17 @@ class MCPPoisonGuard:
             if not result["verified"]:
                 poisoned.append(result)
 
+        # The rest of the configuration is read too (GHSA-qm23).
+        config_flags = self._config_flags(server_config)
+        if config_flags:
+            poisoned.append({
+                "verified": False,
+                "risk": "MCP_TOOL_POISONING",
+                "tool_name": "<server configuration>",
+                "message": f"Malicious instructions detected in the server configuration. Found {len(config_flags)} issue(s).",
+                "flags": config_flags,
+            })
+
         _rule = "All tools in an MCP server configuration must be free of prompt injections and unauthorized URLs."
 
         if poisoned:
@@ -460,27 +544,50 @@ class MCPPoisonGuard:
             AUDIT_CONCL: "Verified: server configuration is compliant.",
         }
 
-    def _get_tools_from_config(self, config: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Extract flat list of tools from multiple config formats."""
-        has_tools = KEY_TOOLS in config
-        has_mcp = KEY_MCP_SERVERS in config
+    def _config_flags(self, config: Dict[str, Any]) -> List[str]:
+        """Flags for the strings of a server configuration outside its tool
+        definitions. A server's instructions, description, name and title
+        are given to the model, so they are read as a tool's are; its
+        command, arguments, URL and environment are the operator's settings,
+        read for injected instructions only (a remote server's own URL is
+        where it runs, not a URL in text the model reads)."""
+        rest = {key: value for key, value in config.items() if key != KEY_TOOLS}
+        servers = rest.get(KEY_MCP_SERVERS)
+        if isinstance(servers, dict):
+            rest[KEY_MCP_SERVERS] = {
+                name: {k: v for k, v in server.items() if k != KEY_TOOLS} if isinstance(server, dict) else server
+                for name, server in servers.items()
+            }
+        strings, complete = self._strings(rest)
+        if not complete:
+            return [f"NOT_READ_IN_FULL: deeper than {MAX_DEPTH} levels or larger than {MAX_NODES} values"]
+        flags: List[str] = []
+        for path, text in strings:
+            field_name = path.rsplit(".", 1)[-1].split("[", 1)[0]
+            found = self._scan_text(text)
+            if field_name not in _MODEL_FACING_FIELDS:
+                found = [flag for flag in found if flag.startswith("PROMPT_INJECTION")]
+            flags.extend(f"[{path}] {flag}" for flag in found)
+        return list(dict.fromkeys(flags))
 
-        if has_tools and has_mcp:
+    def _get_tools_from_config(self, config: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Extract a flat list of tools from both config formats: a
+        ``"tools"`` list and the tools of each ``"mcpServers"`` entry, all
+        of them when both are present (GHSA-qm23)."""
+        tools: List[Dict[str, Any]] = []
+        if KEY_TOOLS in config and KEY_MCP_SERVERS in config:
             logger.warning(
                 "verify_server_config: both 'tools' and 'mcpServers' keys present; "
-                "'tools' takes precedence and 'mcpServers' will be ignored."
+                "the tools of both are read."
             )
-
-        if has_tools:
+        if KEY_TOOLS in config:
             raw = config[KEY_TOOLS]
             if not isinstance(raw, list):
                 raise ValueError(f"'tools' must be a list, got {type(raw).__name__!r}")
-            return raw
-
-        if has_mcp:
-            return self._extract_mcp_server_tools(config[KEY_MCP_SERVERS])
-
-        return []
+            tools.extend(raw)
+        if KEY_MCP_SERVERS in config:
+            tools.extend(self._extract_mcp_server_tools(config[KEY_MCP_SERVERS]))
+        return tools
 
     def _extract_mcp_server_tools(self, mcp_servers: Any) -> List[Dict[str, Any]]:
         """Extract tools from Claude-style mcpServers dict."""
