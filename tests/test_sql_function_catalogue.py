@@ -22,6 +22,7 @@ and reads a bare CURRENT_PATH as a column name.
 """
 
 import inspect
+import sqlite3
 import sys
 
 import pytest
@@ -236,14 +237,53 @@ def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect)
     ("clickhouse", "SELECT * FROM users FINAL", "FINAL"),
 ])
 def test_the_guard_writes_an_admitted_query_back_in_its_dialect(dialect, query, kept):
+    if dialect == "databricks" and not PARSES_CURRENT_PATH:
+        pytest.skip("an older sqlglot reads CURRENT_PATH() as a call by name, and refuses it")
     guard = SQLGuard().verify_query(query, dialect=dialect)
-    if not guard["verified"]:
-        pytest.skip("this sqlglot does not admit the query")
+    assert guard["verified"] is True, guard
     written = guard["normalized_query"]
     assert kept in written, written
     assert "CURRENT_PATH()" not in written or dialect == "databricks", written
     # Read back in the same dialect, it is admitted again.
     assert SQLGuard().verify_query(written, dialect=dialect)["verified"] is True, written
+
+
+# SQLite's writer turns CAST(x AS DATE) into DATE(x): the cast gives 2020 (a
+# number), the function '2020-01-01' (text). The guard hands out a rewritten
+# query only when it reads back as the same tree, so what it returns runs as
+# the query it checked.
+@pytest.mark.parametrize("query", [
+    "SELECT CAST('2020-01-01 16:03:05' AS DATE)",
+    "SELECT CAST('2020-01-01 16:03:05' AS DATETIME)",
+    "SELECT CAST(name AS DATE), CAST(name AS DATETIME) FROM users",
+    "SELECT CAST('12abc' AS INTEGER), CAST('1.5' AS REAL), CAST(1 AS TEXT)",
+    "SELECT 'a' || 'b', 7 / 2, 7 % 3, LENGTH(name), UPPER(name) FROM users",
+    "SELECT id FROM users WHERE name IS NOT NULL ORDER BY id LIMIT 1",
+])
+def test_the_guard_s_query_returns_what_the_checked_query_returns_in_sqlite(query):
+    guard = SQLGuard().verify_query(query, dialect="sqlite")
+    assert guard["verified"] is True, guard
+    database = sqlite3.connect(":memory:")
+    try:
+        database.execute("CREATE TABLE users (id INTEGER, name TEXT, geom TEXT)")
+        database.execute("INSERT INTO users VALUES (1, '2020-01-01 16:03:05', 'x')")
+
+        def rows(sql):
+            return [tuple((type(value).__name__, value) for value in row) for row in database.execute(sql).fetchall()]
+
+        assert rows(guard["normalized_query"]) == rows(query), guard["normalized_query"]
+    finally:
+        database.close()
+
+
+def test_a_query_the_writer_cannot_write_is_handed_back_as_checked():
+    from qwed_new.guards.sql_guard import _written_back
+
+    class Unwritable:
+        def sql(self, **_options):
+            raise ValueError("a construct the dialect's writer does not support")
+
+    assert _written_back(Unwritable(), "  SELECT id FROM users\n", "postgres") == "SELECT id FROM users"
 
 
 @pytest.mark.parametrize("query", [

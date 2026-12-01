@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 from sqlglot import exp, parse_one
 
 from qwed_new.core.diagnostics import admission_decision
+from qwed_new.core.sql_extension_operators import extension_operators
 from qwed_new.core.sql_verifier import SQLVerifier
 from qwed_new.guards.sql_guard import SQLGuard
 
@@ -484,6 +485,18 @@ def test_an_operator_not_written_as_pg_catalog_s_is_refused(query):
 ])
 def test_a_pg_catalog_operator_is_built_in(query):
     assert _verdicts(query, "postgres")[:2] == ("ADMIT", "ADMIT")
+
+
+def test_the_operator_check_finds_nothing_in_what_does_not_parse():
+    # A dialect sqlglot does not resolve, and a query that does not
+    # tokenize: the parse check refuses both, so this check stays quiet.
+    assert extension_operators("SELECT 1 <=> 2", "no_such_dialect") == []
+    assert extension_operators("SELECT '<=> 1", "postgres") == []
+    for dialect in ("no_such_dialect", "postgres"):
+        query = "SELECT 1 <=> 2" if dialect == "no_such_dialect" else "SELECT '<=> 1"
+        assert admission_decision(SQLVerifier().verify_sql(query, None, dialect=dialect)).value == "BLOCKED"
+        assert SQLGuard().verify_query(query, dialect=dialect)["verified"] is False
+    assert extension_operators("SELECT 1 <=> 2", "postgres") == ["'<=>' (an operator an extension defines)"]
 
 
 def test_a_table_statement_of_a_path_is_refused():

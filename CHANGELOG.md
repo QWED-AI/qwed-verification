@@ -113,9 +113,12 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     ClickHouse `<=>` is null-safe equality and in DuckDB a cosine distance,
     both built in and admitted. A filter widened with `1 <=> 1` is refused
     in every dialect.
-  - `SQLGuard` writes `normalized_query` in the query's own dialect. The
-    generic writer dropped BigQuery's `make_valid =>` and added brackets
-    Trino refuses to `CURRENT_PATH`.
+  - `SQLGuard`'s `normalized_query` is the query written in its own
+    dialect when that text reads back as the same tree, and otherwise the
+    text it checked. The generic writer dropped BigQuery's `make_valid =>`,
+    added brackets Trino refuses to `CURRENT_PATH` and raised on
+    ClickHouse's `FINAL` (#556); SQLite's writer turns `CAST(x AS DATE)`
+    into `DATE(x)`, which returns text, not a number.
 - **Logic: a power with an Int term is a Real term on every z3-solver**
   (#690). `z3_exact.power` works out a power of two numbers itself and leaves
   a power with a Z3 term to Z3, and z3-solver 5.4 gives a power of Int

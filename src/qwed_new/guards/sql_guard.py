@@ -1,5 +1,6 @@
 import sqlglot
 from sqlglot import exp
+from sqlglot.errors import ErrorLevel
 from typing import Dict, Any
 
 from qwed_new.core.sql_verifier import (
@@ -14,6 +15,23 @@ from qwed_new.core.sql_verifier import (
     substituted_variables,
 )
 from qwed_new.core.sql_extension_operators import extension_operators
+
+
+def _written_back(parsed: exp.Expression, checked: str, dialect: str) -> str:
+    """The checked query written in its own dialect, when that text reads
+    back as the same tree; otherwise the text that was checked. A writer may
+    change what runs (SQLite writes CAST(x AS DATE) as DATE(x), which
+    returns text, not a number), drop a named argument (the generic writer
+    and BigQuery's make_valid =>) or fail (the generic writer and
+    ClickHouse's FINAL), so a rewritten query is never handed out unchecked."""
+    try:
+        written = parsed.sql(dialect=dialect, unsupported_level=ErrorLevel.RAISE)
+        if sqlglot.parse_one(written, read=dialect) == parsed:
+            return written
+    except Exception:  # noqa: BLE001
+        # A query the writer cannot write, or written so it does not read back.
+        return checked.strip()
+    return checked.strip()
 
 
 class SQLGuard:
@@ -117,16 +135,9 @@ class SQLGuard:
                 "message": f"Not known to stay inside the database: {'; '.join(unknown)}.",
             }
 
-        # Written back in the query's own dialect: the generic writer can
-        # drop a named argument (BigQuery's make_valid =>) or add brackets
-        # the dialect refuses (Trino's CURRENT_PATH).
-        try:
-            normalized = parsed.sql(dialect=dialect)
-        except Exception as e:  # noqa: BLE001 - a query that cannot be written back is not passed on
-            return {"verified": False, "error": f"The query cannot be written back in {dialect}: {str(e)[:200]}"}
         return {
             "verified": True,
             "dialect": dialect,
-            "normalized_query": normalized,
+            "normalized_query": _written_back(parsed, expanded, dialect),
             "message": "One read-only statement with no blocked function. A pre-filter; the server's SQLVerifier decides admission.",
         }

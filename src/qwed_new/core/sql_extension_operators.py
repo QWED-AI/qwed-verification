@@ -26,7 +26,8 @@ def _postgres_family(dialect: Optional[str]) -> bool:
 
     try:
         return isinstance(sqlglot.Dialect.get_or_raise(dialect), Postgres)
-    except Exception:  # noqa: BLE001 - such a query does not parse either, and is refused there
+    except Exception:  # noqa: BLE001
+        # A dialect that does not resolve: the query does not parse either, and is refused there.
         return False
 
 
@@ -39,7 +40,8 @@ def extension_operators(sql: str, dialect: Optional[str]) -> List[str]:
         return []
     try:
         tokens = sqlglot.Dialect.get_or_raise(dialect).tokenize(sql)
-    except Exception:  # noqa: BLE001 - the parse check reports it
+    except Exception:  # noqa: BLE001
+        # A query that does not tokenize: the parse check refuses it.
         return []
     found = {
         token.text for token in tokens
