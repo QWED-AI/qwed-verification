@@ -228,13 +228,15 @@ def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect)
     assert _verdicts(query, dialect) == ("ADMIT", "ADMIT", True)
 
 
+# Written in lower case, so the writer's text is not the input: the guard
+# hands back what the writer wrote, in the dialect's own form.
 @pytest.mark.parametrize("dialect, query, kept", [
-    ("bigquery", "SELECT ST_GEOGFROMGEOJSON(name, make_valid => TRUE) FROM users", "make_valid => TRUE"),
-    ("trino", "SELECT id FROM users WHERE name = CURRENT_PATH", "= CURRENT_PATH"),
-    ("databricks", "SELECT CURRENT_PATH()", "CURRENT_PATH"),
-    ("bigquery", "SELECT ST_GEOGPOINT(id, 2.5) FROM users", "ST_GEOGPOINT(id, 2.5)"),
+    ("bigquery", "select st_geogfromgeojson(name, make_valid => true) from users", "make_valid => TRUE"),
+    ("trino", "select id from users where name = current_path", "= current_path"),
+    ("databricks", "select current_path()", "SELECT CURRENT_PATH"),
+    ("bigquery", "select st_geogpoint(id, 2.5) from users", "(id, 2.5) FROM users"),
     # The default dialect cannot write FINAL, so the generic writer raised (#556).
-    ("clickhouse", "SELECT * FROM users FINAL", "FINAL"),
+    ("clickhouse", "select * from users final", "SELECT * FROM users FINAL"),
 ])
 def test_the_guard_writes_an_admitted_query_back_in_its_dialect(dialect, query, kept):
     if dialect == "databricks" and not PARSES_CURRENT_PATH:
@@ -242,10 +244,27 @@ def test_the_guard_writes_an_admitted_query_back_in_its_dialect(dialect, query, 
     guard = SQLGuard().verify_query(query, dialect=dialect)
     assert guard["verified"] is True, guard
     written = guard["normalized_query"]
-    assert kept in written, written
-    assert "CURRENT_PATH()" not in written or dialect == "databricks", written
+    assert written != query and written.startswith("SELECT "), written
+    assert kept.lower() in written.lower(), written
+    assert "current_path()" not in written.lower() or dialect == "databricks", written
     # Read back in the same dialect, it is admitted again.
     assert SQLGuard().verify_query(written, dialect=dialect)["verified"] is True, written
+
+
+@pytest.mark.parametrize("query", [
+    "select cast(name as date) from users",
+    "select cast('2020-01-01 16:03:05' as datetime)",
+])
+def test_a_rewrite_that_reads_back_as_another_query_is_handed_back_as_checked(query):
+    # SQLite's writer gives DATE(name) (sqlglot 28.0.0 and later) and
+    # DATETIME(...) (30.35.0 and later), another tree, so the guard returns
+    # the query as it was checked. A writer that keeps the cast is used.
+    writer = parse_one(query, read="sqlite").sql(dialect="sqlite")
+    written = SQLGuard().verify_query(query, dialect="sqlite")["normalized_query"]
+    if "CAST(" in writer.upper():
+        assert written == writer
+    else:
+        assert written == query, writer
 
 
 # SQLite's writer turns CAST(x AS DATE) into DATE(x): the cast gives 2020 (a
