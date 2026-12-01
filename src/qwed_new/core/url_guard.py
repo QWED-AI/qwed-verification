@@ -18,9 +18,22 @@ Design notes (read before weakening anything here):
 
 import contextlib
 import ipaddress
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# The authority of a fetch URL as every client reads it alike: userinfo of
+# RFC 3986 characters, a host of ASCII letters, digits, dots, hyphens and
+# underscores or a bracketed IPv6 address, and a numeric port. Anything else
+# there is read one way by urlparse and another by the client that connects
+# (GHSA-5rmp-p632-6prf): urllib.request and requests decode a percent escape
+# in the host, and requests ends the host at a backslash, so
+# ``https://169.254.169.254\\@evil.example/`` names evil.example here and
+# reaches 169.254.169.254 there.
+_PLAIN_AUTHORITY = re.compile(
+    r"(?:[A-Za-z0-9._~%!$&'()*+,;=:-]*@)?(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]*)?"
+)
 
 #: Maximum redirects followed per fetch. urllib sets no bound itself, so an
 #: adversarial redirect loop would otherwise recurse until RecursionError
@@ -122,10 +135,12 @@ def validate_fetch_url(url: str, *, allow_local: bool = False, require_https: bo
 
     Raises:
         ValueError: a scheme that is not allowed (non-http(s) always; also
-            http:// when require_https=True), a host written with a percent
-            escape or a character outside ASCII, or a literal-IP host in a
-            blocked range (metadata endpoints always; loopback/link-local/
-            private unless allow_local=True).
+            http:// when require_https=True), a host part that is not
+            plainly written (a percent escape, a backslash, a character
+            outside ASCII; whitespace or a control character anywhere in the
+            URL), or a literal-IP host in a blocked range (metadata
+            endpoints always; loopback/link-local/private unless
+            allow_local=True).
 
     require_https rejects http:// as well. It must be threaded through every
     redirect hop, not just the initial URL: an https start URL that 3xx-redirects
@@ -143,14 +158,16 @@ def validate_fetch_url(url: str, *, allow_local: bool = False, require_https: bo
         raise ValueError(
             f"Unsupported URL scheme '{parsed.scheme}'. Only http/https allowed."
         )
-    # The host part as written, after any userinfo. urllib.request and
-    # requests decode %XX there before they connect, so an escaped address
-    # (%31%36%39.254.169.254) is read as a name here and as the address
-    # there; no registered hostname needs a percent sign or a character
-    # outside ASCII (punycode is ASCII) (GHSA-5rmp-p632-6prf).
-    host_part = parsed.netloc.rpartition("@")[2]
-    if "%" in host_part or not host_part.isascii():
-        raise ValueError("Refusing a fetch URL whose host is percent-encoded or not ASCII.")
+    # The host part must be written so that every client reads the same host
+    # (_PLAIN_AUTHORITY). No registered hostname needs a percent sign, a
+    # backslash or a character outside ASCII (punycode is ASCII). urlparse
+    # drops tabs and newlines before it parses, so whitespace and control
+    # characters are refused in the whole URL.
+    if any(ch <= " " or ch == "\x7f" for ch in url) or not _PLAIN_AUTHORITY.fullmatch(parsed.netloc):
+        raise ValueError(
+            "Refusing a fetch URL whose host part is not plainly written: a percent escape, "
+            "a backslash, a space or a character outside ASCII lets a client reach another host."
+        )
     host = (parsed.hostname or "").strip("[]")
     addr = _literal_ip(host) if host else None
     if addr is None:
