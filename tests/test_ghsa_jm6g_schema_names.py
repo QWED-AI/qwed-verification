@@ -244,3 +244,112 @@ def test_only_the_declared_table_and_its_columns_are_admitted(prefix, name, colu
     is_id = column.strip('"').lower() == "id"
     if _admitted(query, dialect):
         assert is_users and is_id, (query, dialect)
+
+
+def _scope_refused(query, dialect="postgres", schema=DDL, **options):
+    """The scope check finds an issue and the statement is not admitted."""
+    issues = schema_scope_issues(sqlglot.parse_one(query, read=dialect), declared_schema(schema, dialect), dialect)
+    return bool(issues) and not _admitted(query, dialect, schema, **options)
+
+
+# Clauses sqlglot's qualify does not resolve, and a row count.
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT id FROM users GROUP BY id HAVING get_secret > 0", "oracle"),
+    ("SELECT id AS get_secret FROM users GROUP BY id HAVING get_secret > 0", "oracle"),
+    ("SELECT id FROM users FETCH FIRST get_secret ROWS ONLY", "oracle"),
+    ("SELECT get_secret FROM users PIVOT (COUNT(id) FOR name IN ('a'))", "oracle"),
+    ("SELECT get_secret FROM users UNPIVOT (v FOR k IN (id))", "oracle"),
+    ("SELECT id FROM users PIVOT (COUNT(id) FOR name IN ('a')) WHERE get_secret = 1", "oracle"),
+    ("SELECT id FROM users QUALIFY nosuch = 1", "snowflake"),
+    ("SELECT nosuch FROM users PIVOT (COUNT(id) FOR name IN ('a'))", "snowflake"),
+    ("SELECT id FROM users QUALIFY nosuch = 1", "duckdb"),
+    ("SELECT id FROM users QUALIFY nosuch = 1", "bigquery"),
+    ("SELECT id FROM users HAVING nosuch > 0", "postgres"),
+    ("SELECT id FROM users ORDER BY (SELECT nosuch)", "postgres"),
+])
+def test_a_name_in_any_clause_must_be_a_column_in_scope(query, dialect):
+    assert _scope_refused(query, dialect)
+
+
+# Writes are checked as the query that reads what they read.
+@pytest.mark.parametrize("query, dialect", [
+    ("DELETE FROM users WHERE id = get_secret AND 1 IN (SELECT 1 AS get_secret FROM users)", "oracle"),
+    ("WITH get_secret AS (SELECT 1 AS id FROM users) DELETE FROM users WHERE id = get_secret", "oracle"),
+    ("UPDATE users SET name = total WHERE id IN (SELECT user_id FROM orders)", "postgres"),
+    ("INSERT INTO users (nosuch) VALUES (1)", "postgres"),
+    ("INSERT INTO users (id) VALUES (nosuch)", "postgres"),
+    ("INSERT INTO users (id) SELECT nosuch FROM orders", "postgres"),
+    ("INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = excluded.nosuch", "postgres"),
+    ("MERGE INTO users u USING orders o ON u.id = o.nosuch WHEN MATCHED THEN UPDATE SET name = 'x'", "postgres"),
+    ("MERGE INTO users u USING orders o ON u.id = o.user_id WHEN MATCHED THEN UPDATE SET nosuch = 'x'", "postgres"),
+    ("UPDATE users u SET name = 'x' FROM orders o WHERE u.id = o.nosuch", "postgres"),
+    ("DELETE FROM users WHERE id = 1 RETURNING nosuch", "postgres"),
+])
+def test_a_write_names_only_columns_in_scope(query, dialect):
+    assert _scope_refused(query, dialect, allow_destructive=True)
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ("INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET name = excluded.name", "postgres"),
+    ("MERGE INTO users u USING orders o ON u.id = o.user_id WHEN MATCHED THEN UPDATE SET name = 'x' "
+     "WHEN NOT MATCHED THEN INSERT (id) VALUES (o.user_id)", "postgres"),
+    ("DELETE FROM users u USING orders o WHERE u.id = o.user_id", "postgres"),
+    ("UPDATE users u SET name = 'x' FROM orders o WHERE u.id = o.user_id AND o.total > 1", "postgres"),
+    ("DELETE FROM users WHERE id = 1 RETURNING id, name", "postgres"),
+    ("WITH x AS (SELECT user_id FROM orders) DELETE FROM users WHERE id IN (SELECT user_id FROM x)", "postgres"),
+    ("UPDATE users SET name = (SELECT CAST(total AS TEXT) FROM orders WHERE orders.user_id = users.id)", "postgres"),
+    ("INSERT INTO users (id, name) SELECT id, 'x' FROM orders", "postgres"),
+])
+def test_writes_in_scope_are_admitted(query, dialect):
+    issues = schema_scope_issues(sqlglot.parse_one(query, read=dialect), declared_schema(DDL, dialect), dialect)
+    assert issues == []
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ("SELECT id AS x FROM users ORDER BY x + 1", "postgres"),
+    ("SELECT id FROM users UNION SELECT id FROM orders ORDER BY id", "postgres"),
+    ("SELECT name AS n FROM users HAVING n = 'a'", "mysql"),
+    ("SELECT id AS r FROM users QUALIFY r = 1", "snowflake"),
+    ("SELECT id FROM users ORDER BY id DESC FETCH FIRST 5 ROWS ONLY", "postgres"),
+    ("SELECT id FROM users LIMIT ALL", "postgres"),
+    ("SELECT id FROM users ORDER BY id OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY", "tsql"),
+    ("SELECT id FROM users GROUP BY id HAVING MAX(id) > 1", "postgres"),
+])
+def test_names_a_clause_may_use_are_admitted(query, dialect):
+    issues = schema_scope_issues(sqlglot.parse_one(query, read=dialect), declared_schema(DDL, dialect), dialect)
+    assert issues == []
+
+
+# An empty part of a name is the default one, not the next part.
+def test_an_empty_part_is_the_default_schema_not_the_next_part():
+    schema = "CREATE TABLE db.users (id INT, name TEXT);"
+    assert _scope_refused("SELECT id FROM db..users", "tsql", schema)
+    assert _admitted("SELECT id FROM db.users", "tsql", schema)
+
+
+_CLAUSES = [
+    ("postgres", "SELECT id FROM users GROUP BY id HAVING {} > 0"),
+    ("postgres", "SELECT id FROM users WHERE {} = 1"),
+    ("postgres", "SELECT id FROM users ORDER BY {}"),
+    ("postgres", "SELECT id FROM users GROUP BY {}"),
+    ("postgres", "SELECT id FROM users LIMIT {}"),
+    ("oracle", "SELECT id FROM users GROUP BY id HAVING {} > 0"),
+    ("oracle", "SELECT id FROM users FETCH FIRST {} ROWS ONLY"),
+    ("oracle", "SELECT id FROM users ORDER BY {}"),
+    ("snowflake", "SELECT id FROM users QUALIFY {} = 1"),
+    ("duckdb", "SELECT id FROM users QUALIFY {} = 1"),
+    ("bigquery", "SELECT id FROM users QUALIFY {} = 1"),
+    ("tsql", "SELECT TOP ({}) id FROM users"),
+    ("mysql", "SELECT id FROM users HAVING {} > 0"),
+]
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    clause=st.sampled_from(_CLAUSES),
+    name=st.sampled_from(["get_secret", "nosuch", "NOSUCH", "Get_Secret", "total", "user_id", "salary"]),
+    writes=st.booleans(),
+)
+def test_a_name_that_is_no_column_of_the_source_is_refused_in_every_clause(clause, name, writes):
+    dialect, template = clause
+    assert _scope_refused(template.format(name), dialect, allow_destructive=writes), (dialect, template, name)
