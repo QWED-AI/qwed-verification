@@ -31,6 +31,7 @@ from .sql_filter_check import (
     setting_dependent_tokens,
 )
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
+from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
 from .sql_write_mode import statement_root, write_mode_refusal
 
 from .verification_context import VerificationContextDocument
@@ -1210,7 +1211,7 @@ class SQLVerifier:
             return CONSTRAINT_SCHEMA_PARSE_ERROR
         if malicious:
             return CONSTRAINT_MALICIOUS
-        if "schema_table_missing" in issue_types:
+        if issue_types & {TABLE_MISSING, COLUMN_MISSING}:
             return CONSTRAINT_SCHEMA_VIOLATION
         if UNKNOWN_FUNCTION in issue_types:
             return CONSTRAINT_UNKNOWN_FUNCTION
@@ -1885,44 +1886,23 @@ class SQLVerifier:
         schema_ddl: str, 
         dialect: str
     ) -> List[SQLIssue]:
-        """Validate query against provided schema."""
-        issues = []
-        tables_in_schema: Dict[str, Set[str]] = {}
-        
+        """Validate query against provided schema. A declared schema is the
+        set of tables and columns the query may touch (GHSA-q5g6-6cw2-cjm3),
+        matched by every part of a name, with CTE names only in scope
+        (sql_schema_scope)."""
         try:
-            parsed_schema = sqlglot.parse(schema_ddl, read=dialect)
-            for expression in parsed_schema:
-                if isinstance(expression, exp.Create) and isinstance(expression.this, exp.Schema):
-                    table_name = expression.this.this.name.lower()
-                    columns = {
-                        col.this.name.lower() 
-                        for col in expression.this.expressions 
-                        if isinstance(col, exp.ColumnDef)
-                    }
-                    tables_in_schema[table_name] = columns
+            declared = declared_schema(schema_ddl, dialect)
         except Exception:
-            issues.append(SQLIssue(
+            return [SQLIssue(
                 severity="CRITICAL",
                 issue_type="schema_parse_error",
                 description="Could not parse DDL schema; schema verification is incomplete."
-            ))
-            return issues
-        
-        # Check table existence. A declared schema is the set of tables the query
-        # may touch, so a table outside it is an admission failure, not a warning
-        # (GHSA-q5g6-6cw2-cjm3). Names defined by the query itself (CTEs) are not
-        # tables of the database.
-        cte_names = {cte.alias_or_name.lower() for cte in parsed_query.find_all(exp.CTE)}
-        for table in parsed_query.find_all(exp.Table):
-            t_name = table.name.lower()
-            if t_name not in tables_in_schema and t_name not in cte_names:
-                issues.append(SQLIssue(
-                    severity="CRITICAL",
-                    issue_type="schema_table_missing",
-                    description=f"Table '{t_name}' not found in schema.",
-                    recommendation="Query only the tables in the declared schema, or add the table to it."
-                ))
-
+            )]
+        issues = [
+            SQLIssue(severity="CRITICAL", issue_type=kind, description=text, recommendation=advice)
+            for kind, text, advice in schema_scope_issues(parsed_query, declared, dialect)
+        ]
+        tables_in_schema = declared.by_name
         issues.extend(self._check_star_sensitive_columns(parsed_query, tables_in_schema))
         issues.extend(self._check_whole_row_references(parsed_query, tables_in_schema, dialect))
 
