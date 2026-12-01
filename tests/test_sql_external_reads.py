@@ -462,6 +462,9 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     "SELECT name <?b FROM users",
     "SELECT name FROM users WHERE id =? -5",
     "SELECT name FROM users WHERE id =? NULL",
+    # NOT and left() can begin an operand, so the ? is part of the name there.
+    "SELECT name FROM users WHERE id =? NOT TRUE",
+    "SELECT name FROM users WHERE name =? left(name, 1)",
 ])
 def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     # The operator check itself finds the name, whatever else refuses the query.
@@ -506,6 +509,13 @@ def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     ("postgres", "SELECT name FROM users WHERE id<>? AND name=?"),
     ("postgres", "SELECT name FROM users WHERE (id=?) OR id=?"),
     ("postgres", "SELECT name FROM users WHERE id IN (1, 2) AND name=?;"),
+    # ... or before a clause or a word that cannot begin an operand.
+    ("postgres", "SELECT name FROM users WHERE id=? ORDER BY id"),
+    ("postgres", "SELECT name FROM users WHERE id=? LIMIT 1"),
+    ("postgres", "SELECT name FROM users WHERE id<? GROUP BY name HAVING COUNT(*) > 1"),
+    ("postgres", "SELECT CASE WHEN id=? THEN 1 ELSE 0 END FROM users"),
+    ("postgres", "SELECT name FROM users WHERE id=? UNION SELECT name FROM users WHERE id=?"),
+    ("postgres", "SELECT id=? AS same FROM users"),
     # psycopg's markers, written with a space.
     ("postgres", "SELECT name FROM users WHERE id = %s"),
     ("postgres", "SELECT name FROM users WHERE id = %(id)s"),
