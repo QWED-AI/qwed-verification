@@ -193,7 +193,7 @@ def test_a_long_like_is_not_worked_out_and_so_not_admitted():
     assert admission_decision(result).value == "BLOCKED"
 
 
-@pytest.mark.parametrize("predicate", TAUTOLOGIES + UNEVALUATED)
+@pytest.mark.parametrize("predicate", TAUTOLOGIES + UNEVALUATED + NULL_SAFE_TAUTOLOGIES)
 def test_code_verifier_sql_refuses_the_same_filters(predicate):
     # The advisory's rows came back VERIFIED · ADMIT through
     # CodeVerifier.verify_code(..., language="sql") as well, which had only a

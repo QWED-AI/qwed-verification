@@ -13,6 +13,7 @@ from qwed_new.core.sql_verifier import (
     sql_function_names,
     substituted_variables,
 )
+from qwed_new.core.sql_extension_operators import extension_operators
 
 
 class SQLGuard:
@@ -66,7 +67,6 @@ class SQLGuard:
                 "message": "Exactly one SQL statement is allowed.",
             }
         parsed = statements[0]
-        normalized = parsed.sql()
 
         node_types = {type(node[0] if isinstance(node, tuple) else node) for node in parsed.walk()}
 
@@ -101,7 +101,9 @@ class SQLGuard:
         # the verifier reads it.
         reads, unknown = external_reads(parsed, dialect)
         reads = list(dict.fromkeys(reads + substituted_variables(expanded, dialect)))[:MAX_REASONS]
-        unknown = list(dict.fromkeys(unknown + quoted_calls(expanded, dialect, parsed)))[:MAX_REASONS]
+        unknown = list(dict.fromkeys(
+            unknown + quoted_calls(expanded, dialect, parsed) + extension_operators(expanded, dialect)
+        ))[:MAX_REASONS]
         if reads:
             return {
                 "verified": False,
@@ -115,6 +117,13 @@ class SQLGuard:
                 "message": f"Not known to stay inside the database: {'; '.join(unknown)}.",
             }
 
+        # Written back in the query's own dialect: the generic writer can
+        # drop a named argument (BigQuery's make_valid =>) or add brackets
+        # the dialect refuses (Trino's CURRENT_PATH).
+        try:
+            normalized = parsed.sql(dialect=dialect)
+        except Exception as e:  # noqa: BLE001 - a query that cannot be written back is not passed on
+            return {"verified": False, "error": f"The query cannot be written back in {dialect}: {str(e)[:200]}"}
         return {
             "verified": True,
             "dialect": dialect,

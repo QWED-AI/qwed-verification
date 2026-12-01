@@ -30,6 +30,7 @@ from .sql_filter_check import (
     _unrestricted_or_operand,
     setting_dependent_tokens,
 )
+from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
 from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
 
@@ -1541,7 +1542,9 @@ class SQLVerifier:
         reads, unknown = external_reads(parsed_query, dialect)
         if query is not None:
             reads += substituted_variables(query, dialect)
-            unknown = list(dict.fromkeys(unknown + quoted_calls(query, dialect, parsed_query)))
+            unknown = list(dict.fromkeys(
+                unknown + quoted_calls(query, dialect, parsed_query) + extension_operators(query, dialect)
+            ))
         issues += [
             SQLIssue(
                 severity="CRITICAL",

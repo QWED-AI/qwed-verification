@@ -84,7 +84,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
-- **SQL with sqlglot 30.36.0.** That release parses BigQuery's
+- **SQL with sqlglot 30.36.0** (#712). That release parses BigQuery's
   `ST_GEOGFROMGEOJSON` and Databricks' and Trino's `CURRENT_PATH` into
   function kinds of their own, which the catalogue had not sorted, and reads
   `<=>` as null-safe equality only in MySQL, Spark, Hive, ClickHouse and
@@ -96,18 +96,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - `CURRENT_PATH` is the session's SQL path, like `CURRENT_SCHEMA`. On
     30.36.0 it is admitted in Databricks and Trino (and Athena, which sqlglot
     builds on Trino). It reports on the session, so it is not a name known to
-    compute from its arguments: older sqlglot, which reads it as a call by
-    name, refuses it, as before.
+    compute from its arguments: older sqlglot reads `CURRENT_PATH()` as a
+    call by name and refuses it, as before, and a bare `CURRENT_PATH` as a
+    column name.
   - In any other dialect both stay refused: a bare call there runs whatever
     routine the database holds under that name. `built_in_only_elsewhere`
     now takes more than one home dialect.
-  - 30.36.0 reads `<=>` in PostgreSQL, Redshift and their kin as an operator
-    an extension defines (pgvector's cosine distance). An operator runs a
-    function, so one without a schema is now refused as `OPERATOR(public.+)`
-    already was; only `OPERATOR(pg_catalog.op)` is built in. Older sqlglot
-    reads `<=>` there as null-safe equality and admits it as before. A filter
-    widened with `1 <=> 1` is refused in every dialect, whichever way it is
-    read.
+  - `<=>` is no built-in operator in PostgreSQL, Redshift, Materialize or
+    RisingWave: an extension (pgvector's cosine distance) or any schema
+    defines it, and its function runs. 30.36.0 reads it there as an
+    operator, older sqlglot as null-safe equality, so `SQLVerifier`,
+    `SQLGuard` and CodeVerifier's SQL check now refuse it there from the
+    query's tokens, on every version. An operator without a schema,
+    `OPERATOR(op)`, is refused as `OPERATOR(public.op)` already was; only
+    `OPERATOR(pg_catalog.op)` is built in. In MySQL, Spark, Hive and
+    ClickHouse `<=>` is null-safe equality and in DuckDB a cosine distance,
+    both built in and admitted. A filter widened with `1 <=> 1` is refused
+    in every dialect.
+  - `SQLGuard` writes `normalized_query` in the query's own dialect. The
+    generic writer dropped BigQuery's `make_valid =>` and added brackets
+    Trino refuses to `CURRENT_PATH`.
 - **Logic: a power with an Int term is a Real term on every z3-solver**
   (#690). `z3_exact.power` works out a power of two numbers itself and leaves
   a power with a Z3 term to Z3, and z3-solver 5.4 gives a power of Int

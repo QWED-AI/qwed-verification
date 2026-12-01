@@ -17,7 +17,8 @@ which builds a geography from GeoJSON text, and CURRENT_PATH
 (``currentpath``), the session's SQL path, built in in Databricks and Trino.
 Each is admitted only where it is built in. CURRENT_PATH reports on the
 session, so it is not a name known to compute from its arguments: an older
-sqlglot, which reads it as a call by name, refuses it everywhere.
+sqlglot reads CURRENT_PATH() as a call by name and refuses it everywhere,
+and reads a bare CURRENT_PATH as a column name.
 """
 
 import inspect
@@ -224,6 +225,36 @@ def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect)
     query = "SELECT id FROM users WHERE name = CURRENT_PATH"
     assert parse_one(query, read=dialect).find(exp.CurrentPath) is not None
     assert _verdicts(query, dialect) == ("ADMIT", "ADMIT", True)
+
+
+@pytest.mark.parametrize("dialect, query, kept", [
+    ("bigquery", "SELECT ST_GEOGFROMGEOJSON(name, make_valid => TRUE) FROM users", "make_valid => TRUE"),
+    ("trino", "SELECT id FROM users WHERE name = CURRENT_PATH", "= CURRENT_PATH"),
+    ("databricks", "SELECT CURRENT_PATH()", "CURRENT_PATH"),
+    ("bigquery", "SELECT ST_GEOGPOINT(id, 2.5) FROM users", "ST_GEOGPOINT(id, 2.5)"),
+    # The default dialect cannot write FINAL, so the generic writer raised (#556).
+    ("clickhouse", "SELECT * FROM users FINAL", "FINAL"),
+])
+def test_the_guard_writes_an_admitted_query_back_in_its_dialect(dialect, query, kept):
+    guard = SQLGuard().verify_query(query, dialect=dialect)
+    if not guard["verified"]:
+        pytest.skip("this sqlglot does not admit the query")
+    written = guard["normalized_query"]
+    assert kept in written, written
+    assert "CURRENT_PATH()" not in written or dialect == "databricks", written
+    # Read back in the same dialect, it is admitted again.
+    assert SQLGuard().verify_query(written, dialect=dialect)["verified"] is True, written
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT ST_X(geom), ST_Y(geom) FROM users",
+    "SELECT find_in_set('a', name) FROM users",
+    "SELECT id FROM users WHERE FIND_IN_SET(name, 'a,b') > 0 ORDER BY st_x(geom)",
+])
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_a_query_the_guard_writes_back_is_admitted_again(dialect, query):
+    written = SQLGuard().verify_query(query, dialect=dialect)["normalized_query"]
+    assert SQLGuard().verify_query(written, dialect=dialect)["verified"] is True, written
 
 
 @pytest.mark.parametrize("dialect, query", [
