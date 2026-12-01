@@ -56,16 +56,18 @@ def _is_operator_text(token) -> bool:
     return bool(token.text) and all(char in _OPERATOR_CHARACTERS for char in token.text)
 
 
-# Tokens that cannot begin an operand: closing marks and reserved words
-# that start the next clause or part of the expression. After one of these
-# (or at the end), PostgreSQL reading "=?" as an operator finds no right
-# operand and refuses the query, so no function runs. NOT, NULL, LEFT and
-# RIGHT are left out: each can begin an operand (left() is a function).
+# Tokens that cannot begin an operand: closing marks, and words PostgreSQL
+# reserves outright (Appendix C) that start the next clause or part of the
+# expression. After one of these (or at the end), PostgreSQL reading "=?"
+# as an operator finds no right operand and refuses the query, so no
+# function runs. Words that can begin an operand are left out: NOT, NULL,
+# and the keywords that may name a function or a column, such as LEFT,
+# RIGHT, LIKE, ILIKE, IS, JOIN and BETWEEN (like() is a built-in function).
 _NO_OPERAND_NEXT = frozenset({
     "R_PAREN", "R_BRACKET", "COMMA", "SEMICOLON", "DCOLON", "AND", "OR",
     "ORDER_BY", "GROUP_BY", "HAVING", "LIMIT", "OFFSET", "FETCH", "UNION", "EXCEPT", "INTERSECT",
     "WINDOW", "FROM", "WHERE", "THEN", "ELSE", "END", "WHEN", "ASC", "DESC", "ALIAS",
-    "IS", "IN", "LIKE", "ILIKE", "BETWEEN", "ON", "USING", "JOIN", "FOR", "RETURNING",
+    "IN", "ON", "USING", "FOR", "RETURNING",
 })
 
 

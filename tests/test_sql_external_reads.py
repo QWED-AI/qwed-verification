@@ -462,9 +462,15 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     "SELECT name <?b FROM users",
     "SELECT name FROM users WHERE id =? -5",
     "SELECT name FROM users WHERE id =? NULL",
-    # NOT and left() can begin an operand, so the ? is part of the name there.
+    # NOT and the keywords that may name a function (left(), like()) can
+    # begin an operand, so the ? is part of the name there.
     "SELECT name FROM users WHERE id =? NOT TRUE",
     "SELECT name FROM users WHERE name =? left(name, 1)",
+    "SELECT name FROM users WHERE name =? like(name, 'a%')",
+    "SELECT name FROM users WHERE name =? ilike(name, 'a%')",
+    "SELECT name FROM users WHERE name =? is(name)",
+    "SELECT name FROM users WHERE name =? join(name)",
+    "SELECT name FROM users WHERE id =? between",
 ])
 def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     # The operator check itself finds the name, whatever else refuses the query.
@@ -512,7 +518,7 @@ def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     # ... or before a clause or a word that cannot begin an operand.
     ("postgres", "SELECT name FROM users WHERE id=? ORDER BY id"),
     ("postgres", "SELECT name FROM users WHERE id=? LIMIT 1"),
-    ("postgres", "SELECT name FROM users WHERE id<? GROUP BY name HAVING COUNT(*) > 1"),
+    ("postgres", "SELECT name FROM users WHERE id<? GROUP BY name"),
     ("postgres", "SELECT CASE WHEN id=? THEN 1 ELSE 0 END FROM users"),
     ("postgres", "SELECT name FROM users WHERE id=? UNION SELECT name FROM users WHERE id=?"),
     ("postgres", "SELECT id=? AS same FROM users"),
@@ -521,9 +527,36 @@ def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
     ("postgres", "SELECT name FROM users WHERE id = %(id)s"),
 ])
 def test_other_readings_of_the_same_characters_are_admitted(dialect, query):
+    # The operator check finds nothing; the verifier and the guard admit it.
+    assert extension_operators(query, dialect) == []
     with_schema, without, _, guard = _verdicts(query, dialect)
     assert without == "ADMIT"
     assert guard["verified"] is True
+
+
+# Each closing mark and reserved word after which a glued ? is a bind
+# marker: none can begin an operand, so PostgreSQL, reading =? without a
+# driver, finds no right operand and refuses the query.
+@pytest.mark.parametrize("follower", [
+    ")", "]", ",", ";", "::int", "AND x", "OR x", "ORDER BY x", "GROUP BY x", "HAVING x",
+    "LIMIT 1", "OFFSET 1", "FETCH FIRST 1 ROWS ONLY", "UNION SELECT 1", "EXCEPT SELECT 1",
+    "INTERSECT SELECT 1", "WINDOW w AS ()", "FROM t", "WHERE x", "THEN 1", "ELSE 1", "END",
+    "WHEN x", "ASC", "DESC", "AS x", "IN (1)", "ON x", "USING (x)", "FOR UPDATE", "RETURNING x",
+])
+def test_a_glued_bind_marker_before_a_word_that_begins_no_operand_is_a_value(follower):
+    assert extension_operators("SELECT name FROM users WHERE id=? " + follower, "postgres") == []
+
+
+# A word or a mark that can begin an operand: there PostgreSQL reads =? as one
+# operator name applied to it, so the ? is part of the name.
+@pytest.mark.parametrize("follower", [
+    "5", "-5", "'a'", "x", "(1)", "NOT x", "NULL", "TRUE", "ARRAY[1]", "CAST(x AS int)",
+    "CASE WHEN x THEN 1 END", "left(x, 1)", "right(x, 1)", "like(x, 'a')", "ilike(x, 'a')",
+    "is(x)", "join(x)", "between", "$1",
+])
+def test_a_glued_bind_marker_before_an_operand_is_part_of_the_name(follower):
+    found = extension_operators("SELECT name FROM users WHERE id=? " + follower, "postgres")
+    assert [name.split("'")[1] for name in found] == ["=?"], follower
 
 
 # "PG_CATALOG" quoted is another schema; unquoted it folds to pg_catalog,
