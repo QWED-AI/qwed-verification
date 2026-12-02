@@ -7,8 +7,9 @@ sqlglot reads as a type of its own that is not on it (``INSTALL ... FROM``
 a URL, ``KILL``), as a bare name (``CHECKPOINT``) or, on newer sqlglot, as
 an unmodelled command (``EXEC sp_executesql``) was admitted.
 
-In the mode a statement is now admitted only when it is a read-only query,
-or one of the data changes the mode is for, matched with ``isinstance``:
+In the mode a statement is now admitted only when it is a query
+(``SELECT ... INTO`` included, which creates a table in the database), or
+one of the data changes the mode is for, matched with ``isinstance``:
 INSERT, UPDATE, DELETE, MERGE, TRUNCATE, and CREATE, DROP or ALTER of a
 table, view, index, sequence or schema. CREATE FUNCTION, CREATE EXTENSION,
 DROP ROLE and every other statement are refused.

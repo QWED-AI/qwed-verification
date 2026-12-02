@@ -268,6 +268,9 @@ entry above or below.
   offers z3-solver and mpmath on their own, so neither holds back the other
   updates.
 
+- **Dependencies (#696).** The server image moves on to openai 3.60.0 and
+  httpx 0.29.0.
+
 - **Logic: z3-solver 5.4.1.0** (#688; was 5.3.2.0). Z3 5.4 changes powers in
   two ways, and both are handled first. A power of Int terms has an Int sort
   with integer exponentiation, which `z3_exact.power` builds again over Real
