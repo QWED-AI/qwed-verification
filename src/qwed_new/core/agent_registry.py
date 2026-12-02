@@ -20,10 +20,40 @@ from qwed_new.core.agent_models import (
     Agent, AgentPermission, AgentActivity,
     AgentType, AgentStatus
 )
+from qwed_new.core.tool_approval import SAFE_OPERATIONS
 
 def _as_utc(value: datetime) -> datetime:
     """Treat a naive stored datetime as UTC so it compares with aware ones."""
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+# The tools the tool route (/agents/{id}/tools/{tool}) can approve: it checks
+# the permission use_tool_<tool>, then approves only these
+# (ToolApprovalSystem). No other name grants anything (GHSA-hg68-hg59-ph4v).
+AGENT_TOOLS = tuple(sorted(SAFE_OPERATIONS))
+KNOWN_AGENT_PERMISSIONS = frozenset(f"use_tool_{tool}" for tool in AGENT_TOOLS)
+# The largest daily budget an agent may be given, in USD.
+MAX_AGENT_COST_PER_DAY = 10_000.0
+
+
+def registration_error(permissions: Optional[List[str]], max_cost_per_day: float) -> Optional[str]:
+    """Why an agent cannot be registered with these permissions and this
+    daily budget, or None: the permissions must be a list of known names,
+    each once (so at most one per known tool), and the budget a number above
+    0 and at most MAX_AGENT_COST_PER_DAY."""
+    permissions = [] if permissions is None else permissions
+    if not isinstance(permissions, (list, tuple)) or not all(isinstance(p, str) for p in permissions):
+        return "permissions must be a list of permission names."
+    if len(set(permissions)) != len(permissions):
+        return "Each permission may be given once."
+    unknown = sorted(repr(p[:64]) for p in permissions if p not in KNOWN_AGENT_PERMISSIONS)
+    if unknown:
+        return f"Unknown permission(s): {', '.join(unknown[:10])}. Known: {', '.join(sorted(KNOWN_AGENT_PERMISSIONS))}."
+    if not isinstance(max_cost_per_day, (int, float)) or isinstance(max_cost_per_day, bool) or not (
+        0 < max_cost_per_day <= MAX_AGENT_COST_PER_DAY
+    ):
+        return f"max_cost_per_day must be above 0 and at most {MAX_AGENT_COST_PER_DAY:g}."
+    return None
 
 
 class AgentRegistry:
@@ -52,7 +82,14 @@ class AgentRegistry:
         Returns:
             (Agent object, agent_token). The token is returned once; only its
             digest is stored (#478).
+
+        Raises:
+            ValueError: an unknown permission, or a daily budget outside the
+                bound (registration_error).
         """
+        error = registration_error(permissions, max_cost_per_day)
+        if error:
+            raise ValueError(error)
         # Generate secure token
         agent_token = self._generate_agent_token()
 
