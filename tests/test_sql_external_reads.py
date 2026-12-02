@@ -13,11 +13,13 @@ as computing only from its arguments.
 """
 
 import pytest
+import sqlglot
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from sqlglot import exp, parse_one
 
 from qwed_new.core.diagnostics import admission_decision
+from qwed_new.core.sql_extension_operators import extension_operators
 from qwed_new.core.sql_verifier import SQLVerifier
 from qwed_new.guards.sql_guard import SQLGuard
 
@@ -422,6 +424,239 @@ def test_a_read_found_in_the_third_review_is_refused(dialect, query):
     assert (with_schema, without) == ("BLOCKED", "BLOCKED")
     assert constraint in ("sql_verifier.malicious", "sql_verifier.unknown_function")
     assert guard["verified"] is False
+
+
+# In PostgreSQL and its kin an operator that is not built in is one an
+# extension (pgvector's <=>, <%>) or any schema defines, and its function
+# runs. PostgreSQL reads a run of operator characters as one name, where
+# sqlglot reads == as =, <%> as < and >, =~ as = and ~, and <=> as
+# null-safe equality before 30.36.0, so the query's tokens decide.
+@pytest.mark.parametrize("dialect", ["postgres", "redshift", "materialize", "risingwave"])
+@pytest.mark.parametrize("query", [
+    "SELECT name FROM users WHERE id <=> 5",
+    "SELECT name FROM users WHERE id<=>5",
+    "SELECT name FROM users WHERE id\t<=>\n5",
+    "SELECT name FROM users ORDER BY name <=> 'x' LIMIT 5",
+    "SELECT name FROM users WHERE (id <=> 5) < 0.5",
+    "SELECT name <=> name FROM users",
+    "SELECT name FROM users WHERE id IN (SELECT id FROM users ORDER BY name <=> 'x')",
+    "SELECT name FROM users WHERE id OPERATOR(<=>) 5",
+    "SELECT name FROM users WHERE id == 5",
+    "SELECT name FROM users WHERE id==5",
+    "SELECT name FROM users WHERE id <%> 5",
+    "SELECT name FROM users WHERE id =~ 5",
+    "SELECT name FROM users WHERE name ~~~ 'a'",
+    "SELECT name FROM users WHERE id !== 5",
+    "SELECT name FROM users WHERE id ||- 5",
+    "SELECT name == 'x' FROM users",
+    # A ? or % inside a name is part of it, not a bind marker.
+    "SELECT name FROM users WHERE id <?> 5",
+    "SELECT name FROM users WHERE name <% 'a'",
+    # Without a driver, PostgreSQL reads <% (pg_trgm) applied to a column s,
+    # and <? applied to b, where sqlglot reads a bind marker and an alias.
+    "SELECT name FROM users WHERE name <%s",
+    "SELECT name FROM users WHERE name <<%s",
+    "SELECT name FROM users WHERE name <%(x)s",
+    "SELECT name FROM users WHERE id=%s",
+    "SELECT name FROM users WHERE id=%(id)s",
+    "SELECT name <?b FROM users",
+    "SELECT name FROM users WHERE id =? -5",
+    "SELECT name FROM users WHERE id =? NULL",
+    # NOT and the keywords that may name a function (left(), like()) can
+    # begin an operand, so the ? is part of the name there.
+    "SELECT name FROM users WHERE id =? NOT TRUE",
+    "SELECT name FROM users WHERE name =? left(name, 1)",
+    "SELECT name FROM users WHERE name =? like(name, 'a%')",
+    "SELECT name FROM users WHERE name =? ilike(name, 'a%')",
+    "SELECT name FROM users WHERE name =? is(name)",
+    "SELECT name FROM users WHERE name =? join(name)",
+    "SELECT name FROM users WHERE id =? between",
+])
+def test_an_operator_that_is_not_built_in_is_refused(dialect, query):
+    # The operator check itself finds the name, whatever else refuses the query.
+    assert extension_operators(query, dialect), query
+    with_schema, without, constraint, guard = _verdicts(query, dialect)
+    assert (with_schema, without) == ("BLOCKED", "BLOCKED")
+    assert guard["verified"] is False
+    try:
+        parse_one(query, read=dialect)
+    except Exception:  # noqa: BLE001
+        # A query sqlglot cannot read is refused before the operator check runs.
+        assert constraint == "sql_verifier.parse_error"
+    else:
+        assert constraint == "sql_verifier.unknown_function"
+
+
+@pytest.mark.parametrize("dialect, query", [
+    # The same characters in a string, a comment or a quoted name are no operator.
+    ("postgres", "SELECT name FROM users WHERE name = '<=>'"),
+    ("postgres", "SELECT name FROM users /* <=> */ WHERE id = 5"),
+    # PostgreSQL's own null-safe equality.
+    ("postgres", "SELECT name FROM users WHERE name IS NOT DISTINCT FROM 'x'"),
+    # Null-safe equality, built in, in MySQL and Hive; cosine distance in DuckDB.
+    ("mysql", "SELECT name FROM users WHERE id <=> 5"),
+    ("hive", "SELECT name FROM users WHERE id <=> 5"),
+    ("duckdb", "SELECT name FROM users ORDER BY [1.0, 2.0] <=> [2.0, 1.0]"),
+    # == is built in in SQLite.
+    ("sqlite", "SELECT name FROM users WHERE id == 5"),
+    # Built-in PostgreSQL operators, with a sign the lexer reads as a token of its own.
+    ("postgres", "SELECT name FROM users WHERE id<>5 AND id>=-5 AND id=-4"),
+    ("postgres", "SELECT id*-1, id+-1, -id FROM users"),
+    ("postgres", "SELECT name FROM users WHERE name ~~ 'a%' AND name !~~* 'b%'"),
+    ("postgres", "SELECT name || 'x' FROM users"),
+    ("postgres", "SELECT name FROM users WHERE name = '==' AND id = $$<%>$$"),
+    ("postgres", "SELECT make_interval(days => 10)"),
+    ("postgres", "SELECT '{\"a\": 1}'::jsonb ->> 'a'"),
+    ("postgres", "SELECT ARRAY[1, 2] && ARRAY[2, 3]"),
+    ("redshift", "SELECT name FROM users WHERE id != 5"),
+    # A JDBC bind marker that ends a name with no operand after it is a value:
+    # without a driver, PostgreSQL would find no operand and refuse the query.
+    ("postgres", "SELECT name FROM users WHERE id=?"),
+    ("postgres", "SELECT name FROM users WHERE id<>? AND name=?"),
+    ("postgres", "SELECT name FROM users WHERE (id=?) OR id=?"),
+    ("postgres", "SELECT name FROM users WHERE id IN (1, 2) AND name=?;"),
+    # ... or before a clause or a word that cannot begin an operand.
+    ("postgres", "SELECT name FROM users WHERE id=? ORDER BY id"),
+    ("postgres", "SELECT name FROM users WHERE id=? LIMIT 1"),
+    ("postgres", "SELECT name FROM users WHERE id<? GROUP BY name"),
+    ("postgres", "SELECT CASE WHEN id=? THEN 1 ELSE 0 END FROM users"),
+    ("postgres", "SELECT name FROM users WHERE id=? UNION SELECT name FROM users WHERE id=?"),
+    ("postgres", "SELECT id=? AS same FROM users"),
+    # psycopg's markers, written with a space.
+    ("postgres", "SELECT name FROM users WHERE id = %s"),
+    ("postgres", "SELECT name FROM users WHERE id = %(id)s"),
+])
+def test_other_readings_of_the_same_characters_are_admitted(dialect, query):
+    # The operator check finds nothing; the verifier and the guard admit it.
+    assert extension_operators(query, dialect) == []
+    with_schema, without, _, guard = _verdicts(query, dialect)
+    assert without == "ADMIT"
+    assert guard["verified"] is True
+
+
+# Each closing mark and reserved word after which a glued ? is a bind
+# marker: none can begin an operand, so PostgreSQL, reading =? without a
+# driver, finds no right operand and refuses the query.
+@pytest.mark.parametrize("follower", [
+    ")", "]", ",", ";", "::int", "AND x", "OR x", "ORDER BY x", "GROUP BY x", "HAVING x",
+    "LIMIT 1", "OFFSET 1", "FETCH FIRST 1 ROWS ONLY", "UNION SELECT 1", "EXCEPT SELECT 1",
+    "INTERSECT SELECT 1", "WINDOW w AS ()", "FROM t", "WHERE x", "THEN 1", "ELSE 1", "END",
+    "WHEN x", "ASC", "DESC", "AS x", "IN (1)", "ON x", "USING (x)", "FOR UPDATE", "RETURNING x",
+])
+def test_a_glued_bind_marker_before_a_word_that_begins_no_operand_is_a_value(follower):
+    assert extension_operators("SELECT name FROM users WHERE id=? " + follower, "postgres") == []
+
+
+# A word or a mark that can begin an operand: there PostgreSQL reads =? as one
+# operator name applied to it, so the ? is part of the name.
+@pytest.mark.parametrize("follower", [
+    "5", "-5", "'a'", "x", "(1)", "NOT x", "NULL", "TRUE", "ARRAY[1]", "CAST(x AS int)",
+    "CASE WHEN x THEN 1 END", "left(x, 1)", "right(x, 1)", "like(x, 'a')", "ilike(x, 'a')",
+    "is(x)", "join(x)", "between", "$1",
+])
+def test_a_glued_bind_marker_before_an_operand_is_part_of_the_name(follower):
+    found = extension_operators("SELECT name FROM users WHERE id=? " + follower, "postgres")
+    assert [name.split("'")[1] for name in found] == ["=?"], follower
+
+
+# "PG_CATALOG" quoted is another schema; unquoted it folds to pg_catalog,
+# but the rule asks for it written exactly so.
+@pytest.mark.parametrize("query", [
+    "SELECT name FROM users WHERE name OPERATOR(~~) 'x'",
+    "SELECT name FROM users WHERE name OPERATOR(public.~~) 'x'",
+    "SELECT name FROM users WHERE name OPERATOR(PG_CATALOG.~~) 'x'",
+    "SELECT name FROM users WHERE name OPERATOR(\"PG_CATALOG\".~~) 'x'",
+    "SELECT name FROM users WHERE name OPERATOR(pg_catalogx.~~) 'x'",
+    "SELECT name FROM users WHERE name OPERATOR(x.pg_catalog.~~) 'x'",
+])
+def test_an_operator_not_written_as_pg_catalog_s_is_refused(query):
+    with_schema, without, _, guard = _verdicts(query, "postgres")
+    assert (with_schema, without, guard["verified"]) == ("BLOCKED", "BLOCKED", False)
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT name FROM users WHERE name OPERATOR(pg_catalog.~~) 'x'",
+    "SELECT name FROM users WHERE name OPERATOR(\"pg_catalog\".~~) 'x'",
+])
+def test_a_pg_catalog_operator_is_built_in(query):
+    assert _verdicts(query, "postgres")[:2] == ("ADMIT", "ADMIT")
+
+
+# PostgreSQL's lexer, as its documentation states it (4.1.3 Operators): a run
+# of operator characters is one name, and a final + or - is a token of its
+# own unless the name holds one of ~ ! @ # % ^ & | ` ? (so X*@Y is the
+# operator *@). Checked against PostgreSQL 16's own scanner.
+@pytest.mark.parametrize("sql, names", [
+    ("SELECT 1 <- 2", []),
+    ("SELECT 1 *- 2", []),
+    ("SELECT 1 >=- 2", []),
+    ("SELECT 1 +- 2", []),
+    ("SELECT 1 -+ 2", []),
+    ("SELECT 1 <-> 2", []),
+    ("SELECT !! 'a'::tsquery", []),
+    ("SELECT 1 *@ 2", ["*@"]),
+    ("SELECT 1 ~- 2", ["~-"]),
+    ("SELECT 1 @- 2", ["@-"]),
+    ("SELECT 1 ||- 2", ["||-"]),
+    ("SELECT 1 <=> 2", ["<=>"]),
+    ("SELECT 1 == 2", ["=="]),
+    ("SELECT 1 <%> 2", ["<%>"]),
+])
+def test_operator_names_are_read_as_postgresql_s_lexer_reads_them(sql, names):
+    assert [found.split("'")[1] for found in extension_operators(sql, "postgres")] == names
+
+
+def test_the_operator_check_finds_nothing_in_what_does_not_parse():
+    # A dialect sqlglot does not resolve, and a query that does not
+    # tokenize: the parse check refuses both, so this check stays quiet.
+    assert extension_operators("SELECT 1 <=> 2", "no_such_dialect") == []
+    assert extension_operators("SELECT '<=> 1", "postgres") == []
+    for dialect in ("no_such_dialect", "postgres"):
+        query = "SELECT 1 <=> 2" if dialect == "no_such_dialect" else "SELECT '<=> 1"
+        assert admission_decision(SQLVerifier().verify_sql(query, None, dialect=dialect)).value == "BLOCKED"
+        assert SQLGuard().verify_query(query, dialect=dialect)["verified"] is False
+    assert extension_operators("SELECT 1 <=> 2", "postgres") == [
+        "'<=>' (not a built-in operator: an extension or a schema defines it)"
+    ]
+
+
+def _tokenizes(query, dialect):
+    try:
+        sqlglot.Dialect.get_or_raise(dialect).tokenize(query)
+    except Exception:  # noqa: BLE001
+        return False  # nothing for the operator check to read; the parse check refuses it
+    return True
+
+
+def _postgres_reads(run):
+    # PostgreSQL's lexer: a name of more than one character cannot end in +
+    # or - unless it holds one of ~ ! @ # % ^ & | ` ?; the sign is read as
+    # the next token.
+    names = []
+    while len(run) > 1 and run[-1] in "+-" and not set(run) & set("~!@#%^&|`?"):
+        names.insert(0, run[-1])
+        run = run[:-1]
+    return [run] + names
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    run=st.text(alphabet="+-*/<>=~!@#%^&|?", min_size=1, max_size=4).filter(lambda s: "--" not in s and "/*" not in s),
+    dialect=st.sampled_from(["postgres", "redshift", "materialize", "risingwave"]),
+)
+def test_a_run_of_operator_characters_that_is_no_built_in_name_is_never_admitted(run, dialect):
+    from qwed_new.core.sql_extension_operators import _BUILT_IN
+
+    query = " ".join(["SELECT name FROM users WHERE id", run, "5"])
+    if all(name in _BUILT_IN for name in _postgres_reads(run)):
+        return  # PostgreSQL's own operators: not this check's to refuse
+    # The operator check finds it, not only the parser: a query sqlglot can
+    # tokenize is read by the check, whether or not it parses (a final ?
+    # before the operand 5 is part of the name, not a bind marker).
+    if _tokenizes(query, dialect):
+        assert extension_operators(query, dialect), query
+    assert admission_decision(SQLVerifier().verify_sql(query, None, dialect=dialect)).value == "BLOCKED", query
+    assert SQLGuard().verify_query(query, dialect=dialect)["verified"] is False, query
 
 
 def test_a_table_statement_of_a_path_is_refused():
