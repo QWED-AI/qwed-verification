@@ -39,7 +39,6 @@ TAUTOLOGIES = [
     "id = 5 OR id = id",
     "id = 5 OR id >= id",
     "id = 5 OR NOT (id <> id)",
-    "id = 5 OR 1 <=> 1",
     "id = 5 OR id IS NOT DISTINCT FROM id",
     "id = 5 OR 'a' NOT LIKE 'b'",
     "id = 5 OR 'a' NOT ILIKE 'B'",
@@ -68,6 +67,33 @@ def test_always_true_filters_are_refused(predicate, dialect):
     fields = result.developer_fields
     assert fields["is_valid"] is False, fields
     assert fields["malicious_classification"] is True
+    assert admission_decision(result).value == "BLOCKED"
+
+
+# <=> is null-safe equality in MySQL, Spark, Hive, ClickHouse and their kin,
+# so these filters are always true there. sqlglot 30.36.0 reads <=> in
+# PostgreSQL and Redshift as an operator an extension defines (pgvector's
+# cosine distance), in DuckDB as a cosine distance, and not at all in SQLite,
+# BigQuery, T-SQL or Trino; older versions read it as null-safe equality
+# everywhere. Whichever way it is read, the filter is not admitted.
+NULL_SAFE_TAUTOLOGIES = ["id = 5 OR 1 <=> 1", "id = 5 OR id <=> id", "id = 5 OR NOT (1 <=> 2)"]
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "spark", "databricks", "hive", "clickhouse", "starrocks", "doris", "singlestore"])
+@pytest.mark.parametrize("predicate", NULL_SAFE_TAUTOLOGIES)
+def test_an_always_true_null_safe_equality_is_refused(predicate, dialect):
+    result = _verify(WHERE + predicate, dialect)
+    fields = result.developer_fields
+    assert fields["is_valid"] is False, fields
+    assert fields["malicious_classification"] is True
+    assert admission_decision(result).value == "BLOCKED"
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "redshift", "duckdb", "sqlite", "bigquery", "tsql", "trino"])
+@pytest.mark.parametrize("predicate", NULL_SAFE_TAUTOLOGIES)
+def test_a_filter_widened_with_another_reading_of_null_safe_equality_is_not_admitted(predicate, dialect):
+    result = _verify(WHERE + predicate, dialect)
+    assert result.developer_fields["is_valid"] is False, result.developer_fields
     assert admission_decision(result).value == "BLOCKED"
 
 
@@ -167,7 +193,7 @@ def test_a_long_like_is_not_worked_out_and_so_not_admitted():
     assert admission_decision(result).value == "BLOCKED"
 
 
-@pytest.mark.parametrize("predicate", TAUTOLOGIES + UNEVALUATED)
+@pytest.mark.parametrize("predicate", TAUTOLOGIES + UNEVALUATED + NULL_SAFE_TAUTOLOGIES)
 def test_code_verifier_sql_refuses_the_same_filters(predicate):
     # The advisory's rows came back VERIFIED · ADMIT through
     # CodeVerifier.verify_code(..., language="sql") as well, which had only a
