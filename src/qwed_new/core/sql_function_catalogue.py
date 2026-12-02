@@ -1,6 +1,6 @@
 """
 The functions sqlglot parses into a known expression, as of sqlglot 28.0.0,
-30.31.0, 30.34.0 and 30.35.0, sorted into those that stay inside the database and
+30.31.0, 30.34.0, 30.35.0 and 30.36.0, sorted into those that stay inside the database and
 those that reach outside it (GHSA-wgcp-398q-m296).
 
 SQLVerifier and SQLGuard admit a function sqlglot knows only when its kind
@@ -49,7 +49,7 @@ TYPED_FUNCTIONS = frozenset({
     "cot", "coth", "count", "countif", "covarpop", "covarsamp", "csc", "csch", "cumedist",
     "currentaccount", "currentaccountname", "currentavailableroles", "currentcatalog",
     "currentclient", "currentdatabase", "currentdate", "currentdatetime", "currentipaddress",
-    "currentorganizationname", "currentorganizationuser", "currentregion", "currentrole",
+    "currentorganizationname", "currentorganizationuser", "currentpath", "currentregion", "currentrole",
     "currentroletype", "currentschema", "currentschemas", "currentsecondaryroles",
     "currentsession", "currentstatement", "currenttime", "currenttimestamp",
     "currenttimestampltz", "currenttimezone", "currenttransaction", "currentuser",
@@ -99,7 +99,7 @@ TYPED_FUNCTIONS = frozenset({
     "sha1digest", "sha2", "sha2digest", "shuffle", "sign", "sin", "sinh", "skewness",
     "sortarray", "soundex", "soundexp123", "space", "split", "splitpart", "splittotable",
     "sqrt", "stack", "standardhash", "starmap", "startswith", "stddev", "stddevpop",
-    "stddevsamp", "stdistance", "stgeogpoint", "stpoint", "string", "stringtoarray",
+    "stddevsamp", "stdistance", "stgeogfromgeojson", "stgeogpoint", "stpoint", "string", "stringtoarray",
     "stripnullvalue",
     "strposition", "strtodate", "strtok", "strtoksplittotable", "strtoktoarray", "strtomap",
     "strtotime", "strtounix", "struct", "structextract", "stuff", "stx", "sty",
@@ -122,23 +122,26 @@ TYPED_FUNCTIONS = frozenset({
 })
 
 # Kinds above, and names an older sqlglot reads as calls by name, that are
-# built in only in one dialect. In any other, a bare call runs whatever
+# built in only in some dialects. In any other, a bare call runs whatever
 # routine the database holds under that name, so it is refused there.
 BUILT_IN_ONLY_IN = {
-    "stgeogpoint": "bigquery",
-    "st_geogpoint": "bigquery",
+    "stgeogpoint": ("bigquery",),
+    "st_geogpoint": ("bigquery",),
+    "stgeogfromgeojson": ("bigquery",),
+    "st_geogfromgeojson": ("bigquery",),
+    "currentpath": ("databricks", "trino"),
 }
 
 
 def built_in_only_elsewhere(name: str, dialect: str | None) -> bool:
     """Whether *name*, a kind or a call's name in lower case, is built in
-    only in a dialect that *dialect* neither is nor extends. A dialect that
+    only in dialects that *dialect* neither is nor extends. A dialect that
     does not resolve is none of them."""
-    home = BUILT_IN_ONLY_IN.get(name)
-    if home is None:
+    homes = BUILT_IN_ONLY_IN.get(name)
+    if homes is None:
         return False
     try:
         resolved = sqlglot.Dialect.get_or_raise(dialect)
-        return not isinstance(resolved, type(sqlglot.Dialect.get_or_raise(home)))
+        return not any(isinstance(resolved, type(sqlglot.Dialect.get_or_raise(home))) for home in homes)
     except Exception:  # noqa: BLE001 - an unknown dialect is not the one
         return True
