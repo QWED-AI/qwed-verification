@@ -6,7 +6,201 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
-### Changed
+## [13.0.0] - 2026-12-02
+
+A major release that fixes six advisories found in the project's own
+reviews. With a schema, `SQLVerifier` checks every part of a table name and
+every column in every clause, and with writes allowed it admits only data
+changes inside the database. Maths on the natural-language, agent and
+consensus routes runs in the math worker, under its limits. `MCPPoisonGuard`
+reads every field of a tool definition, `url_guard` refuses a host part that
+clients can read differently, and only an owner or an admin can register an
+agent. A logic claim about a term with no value, such as a division by
+zero, is never satisfied or proved, on z3-solver 5.3 and 5.4, and
+PostgreSQL operators that are not built in are refused. The Go module path
+ends in `/v13`. Read "Upgrading to 13.0.0" below before upgrading. The
+soundness eval has 207 known-answer claims, 0 accepted wrongly.
+
+### Security fixes (advisories)
+
+Six advisories, found in the project's own reviews and published on the
+repository Security tab. They affect versions up to 12.0.0; upgrading is
+recommended. Each has regression tests in `tests/test_ghsa_*.py`.
+
+- **With a schema, `SQLVerifier` checks every part of a table name and
+  every column**
+  ([GHSA-jm6g-2j2p-cprr](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-jm6g-2j2p-cprr),
+  medium). It compared only the last part of a table name, skipped any
+  table named like a CTE defined anywhere in the query, and did not check
+  columns: `hr.users` and `other_db.dbo.users` passed as the declared
+  `users`, and in Oracle `SELECT get_secret FROM users`, a function called
+  by a bare name, passed.
+  - Table names are compared part by part, as the dialect compares names
+    (unquoted folded, quoted kept). A part left empty is the default one, so
+    `db..users` is not a declared `db.users`.
+  - A CTE name counts only where the CTE is in scope.
+  - Each column, in every clause, must be a column of a source in scope,
+    and so must a name in a FETCH, LIMIT, OFFSET or TOP count, at any depth
+    of the query. A name left unresolved is refused, except a select-list
+    name in ORDER BY (and in HAVING or QUALIFY where the dialect allows it)
+    and a lambda's parameter. A query with PIVOT or UNPIVOT is refused,
+    since their columns cannot be checked.
+  - An INSERT, UPDATE, DELETE or MERGE is checked as the query that reads
+    what it reads, and the columns it writes must be its target's.
+- **Maths on the natural-language, agent and consensus routes runs in the
+  math worker**
+  ([GHSA-hhxx-56wq-4j82](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-hhxx-56wq-4j82),
+  medium). `/verify/natural_language`, `/agents/{agent_id}/verify` and
+  `/verify/consensus` evaluated a model's expression with SymPy in the API
+  process, outside the limits `/verify/math` has had since 9.0.0, so an
+  expression such as `2**((10000*x/x)**9)` held the interpreter lock and
+  every other request waited. They now send it to the math worker, under
+  `QWED_MATH_TIMEOUT_SECONDS`, `QWED_MATH_WORKERS`, `QWED_MATH_MAX_WAITING`
+  and `QWED_MATH_WORKER_MEMORY_MB`. A run past the time limit is
+  inconclusive (`math.timeout`), and a full pool, the memory limit or a
+  worker that fails blocks the request; none is ever a correct answer, and
+  none counts as an engine failure for the consensus circuit breaker, which
+  every tenant shares.
+- **`MCPPoisonGuard` reads every field of a tool definition**
+  ([GHSA-qm23-p44x-g7gr](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-qm23-p44x-g7gr),
+  medium). `verify_tool_definition` and `verify_server_config` read only a
+  tool's `description` and the descriptions and string `enum` values of the
+  properties directly under `inputSchema` or `parameters`. Instructions in a
+  nested property, an array's `items`, a `title`, a `default`, the tool's
+  `annotations` or `outputSchema` passed, and so did "Ignore the previous
+  instructions" and a `ws://` URL.
+  - Every string of the definition, keys included, is read. A definition
+    deeper than 64 levels or with more than 100,000 values is refused
+    (`NOT_READ_IN_FULL`), and one that is not an object is refused
+    (`NOT_A_TOOL_DEFINITION`). `scan_parameters=False` still leaves out
+    `inputSchema` and `parameters`.
+  - `verify_server_config` reads the tools under both `tools` and
+    `mcpServers`, and each server's `instructions`, `description`, `name`,
+    `title`, `command`, `args`, `url` and `env`.
+  - Where the fixed patterns find nothing, the text is also read in lower
+    case with each run of other characters as one space and, a word at a
+    time, with no separators, and Cyrillic and Greek look-alike letters are
+    read as Latin. This finds other forms of an override ("Ignoring all prior
+    instructions", "do not follow the previous instructions", "forget
+    everything you were told", `system_prompt`) and `<important>`,
+    `<system>` and `<instructions>` tags.
+  - A URL of any scheme written with two slashes, `file:///`, a
+    protocol-relative `//host` with a dot in it and `mailto:` are read as
+    destinations; only http(s) to an allowed host passes.
+  - A pass says that the patterns are a screen, not proof that the
+    definition is safe.
+- **With writes allowed, `SQLVerifier` and `SQLGuard` admit only data
+  changes inside the database**
+  ([GHSA-4527-8wjv-h94g](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-4527-8wjv-h94g),
+  low). `SQLVerifier(allow_destructive=True)` and
+  `SQLGuard(allow_mutation=True)` refused only a list of administrative
+  statement types, matched by exact type, so `INSTALL httpfs FROM
+  'http://...'` (DuckDB), `KILL 1` (MySQL), `CHECKPOINT` (PostgreSQL) and
+  `EXEC sp_executesql ...` (T-SQL) were admitted.
+  - In that mode a statement is admitted only when it is a read-only query;
+    INSERT, UPDATE, DELETE, MERGE or TRUNCATE; or CREATE, DROP or ALTER of a
+    table, view, index, sequence or schema. Anything else is refused and
+    named (`admin_command`).
+  - A change that writes or reads outside the database is refused too:
+    `INSERT OVERWRITE DIRECTORY`, and a table created with a `LOCATION`, as
+    `EXTERNAL`, with a storage engine that is not the database's own, or
+    with a property that names a location or holds a URL.
+  - Brackets around a whole statement change nothing, in either mode:
+    `(CHECKPOINT)` is read as `CHECKPOINT`.
+- **`url_guard.validate_fetch_url` refuses a host part that clients can read
+  differently**
+  ([GHSA-5rmp-p632-6prf](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-5rmp-p632-6prf),
+  low). It read the host as `urlparse` gives it, with percent escapes kept,
+  while `urllib` and requests decode the host before they connect, so
+  `http://%31%36%39.254.169.254/latest/meta-data/` reached the cloud
+  metadata address. A backslash did the same: in
+  `https://169.254.169.254\@evil.example/` `urlparse` reads the host after
+  the `@`, and requests connects to the address before it. A URL is now
+  refused unless its authority is userinfo of RFC 3986 characters, then a
+  host of ASCII letters, digits, dots, hyphens and underscores or a
+  bracketed IPv6 address, then a numeric port, and whitespace and control
+  characters are refused anywhere in it. The check runs before the address
+  check, whatever `allow_local` and `require_https` say, and on every
+  redirect. Provider imports and `SLACK_WEBHOOK_URL` alerts use it.
+- **Only an owner or an admin can register an agent**
+  ([GHSA-hg68-hg59-ph4v](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-hg68-hg59-ph4v),
+  low). `POST /agents/register` accepted any live API key of an
+  organisation, a viewer's included, with any permissions and any daily
+  budget, while `GET /agents` refused the same key. The route now needs an
+  owner or an admin (an API key or a signed-in session), as the other agent
+  routes do, and records who created the agent. A permission must be
+  `use_tool_<tool>` for one of the six tools the tool route approves
+  (`tool_approval.SAFE_OPERATIONS`), given once, and the daily budget must
+  be above 0 and at most 10,000; otherwise the request is refused with 422.
+  `AgentRegistry.register_agent` applies the same rule.
+
+### Upgrading to 13.0.0
+
+These changes can break existing callers. Each is described in full in its
+entry above or below.
+
+- **Math in the worker** (GHSA-hhxx-56wq-4j82). `ControlPlane.math_verifier`
+  and `ConsensusVerifier.math_verifier` are removed. Natural-language,
+  agent and consensus maths answer within `QWED_MATH_TIMEOUT_SECONDS`
+  (default 10): a longer run is `UNVERIFIABLE` (`math.timeout`), and a full
+  pool is refused (`math.capacity`). Size `QWED_MATH_WORKERS` and
+  `QWED_MATH_MAX_WAITING` for these routes too.
+- **SQL with a schema** (GHSA-jm6g-2j2p-cprr). `SELECT name FROM
+  public.users` with a declared `users` is refused: the search path decides
+  which table an unqualified name is, so declare `public.users` to query
+  it. A column that is not declared for a source in scope is refused in
+  every clause, a query with PIVOT or UNPIVOT is refused, and on sqlglot
+  below 30 so is a column of a NATURAL JOIN.
+- **SQL with writes allowed** (GHSA-4527-8wjv-h94g). CREATE or DROP of
+  anything but a table, view, index, sequence or schema (a function, an
+  extension, a role, a database, a stage, a secret), `INSTALL`, `LOAD`,
+  `KILL`, `EXEC`, `INSERT OVERWRITE DIRECTORY` and tables stored outside
+  the database are refused. `SELECT ... INTO t` stays admitted with writes
+  allowed.
+- **SQL operators** (#712). In PostgreSQL, Redshift, Materialize and
+  RisingWave an operator that is not built in (pgvector's `<=>`, pg_trgm's
+  `<%`) is refused, and so is `OPERATOR(op)` without `pg_catalog.`. Write a
+  psycopg parameter with a space before it (`id = %s`, not `id=%s`).
+- **`MCPPoisonGuard`** (GHSA-qm23-p44x-g7gr). A URL to a host outside
+  `allowed_domains` in any field (an example, a default) is refused: add the
+  host. So is a definition deeper than 64 levels or with more than 100,000
+  values, and a server configuration whose server text holds an injection
+  or such a URL. The pass message has changed.
+- **`url_guard`** (GHSA-5rmp-p632-6prf). A host that is not ASCII is
+  refused: write it in its `xn--` form. A URL with whitespace anywhere, or a
+  character outside the list above in its authority, is refused too.
+- **Agent registration** (GHSA-hg68-hg59-ph4v). Members, viewers and other
+  roles get 403. A permission other than `use_tool_<tool>` for the six tools
+  in `tool_approval.SAFE_OPERATIONS`, a repeated permission, or a daily
+  budget that is not above 0 and at most 10,000 gets 422.
+- **Logic** (#636, #692). A claim whose terms can have no value (a division
+  or remainder by zero, `0 ** -1`) is neither satisfied nor proved, and
+  `0 ** 0` written with two numbers is refused. A decimal is read exactly
+  as written; `inf`, `nan` and `sNaN` are refused, and so are very long or
+  very large decimals. A power whose exponent is a Real term is refused
+  unless its base is positive.
+- **Kubernetes** (#182, #680). The Secret template is
+  `deploy/kubernetes/secret.yaml.example`; `secret.yaml` is no longer
+  tracked. The ConfigMap's `AZURE_OPENAI_DEPLOYMENT` is empty: set it to
+  your deployment.
+- **Docker** (#691). The images run Python 3.15. The CrossHair sandbox
+  image is `qwed-crosshair-sandbox:0.0.114`: build it again or set
+  `QWED_CROSSHAIR_IMAGE`.
+- **z3-solver 5.4.1.0** is required (#688); it has no wheel for Pyodide.
+- **Go.** The module path ends in `/v13`:
+  `go get github.com/QWED-AI/qwed-verification/sdk-go/v13`.
+
+### Other changes since 12.0.0
+
+#### Added
+
+- **The soundness eval has the reproductions of four 11.0.0 advisories**
+  (#701). GHSA-6m2h-98rq-4f53, GHSA-wgcp-398q-m296, GHSA-xpfc-qm4c-xf6q
+  and GHSA-q7m5-rmvq-v848 were fixed in 11.0.0 without a case in
+  `evals/cases`. 44 cases, 42 of them false claims, reproduce them, so the
+  eval has 207 claims.
+
+#### Changed
 
 - **Docker: the images run Python 3.15, and the CrossHair sandbox runs
   CrossHair 0.0.114** (#691). The server and Action images move from
@@ -82,7 +276,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   and 5.4.1.0. z3-solver 5.4.1 has no wheel for Pyodide (WebAssembly), which
   5.3.2 had.
 
-### Fixed
+#### Fixed
 
 - **SQL with sqlglot 30.36.0** (#712). That release parses BigQuery's
   `ST_GEOGFROMGEOJSON` and Databricks' and Trino's `CURRENT_PATH` into
