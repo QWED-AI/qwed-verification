@@ -241,16 +241,30 @@ def _not_checked(what: str) -> List[SchemaIssue]:
     return [(COLUMN_MISSING, f"{what} cannot be checked against the declared schema.", _ADVICE)]
 
 
+def _inside(node: exp.Expression, top: exp.Expression, *kinds: type) -> bool:
+    """Whether a node of these kinds lies between ``node`` and ``top``
+    (``top`` included), not anywhere above it."""
+    current = node
+    while current is not top:
+        current = current.parent
+        if current is None:
+            return False
+        if isinstance(current, kinds):
+            return True
+    return False
+
+
 def _row_count_names(query: exp.Expression) -> List[str]:
-    """Names in a FETCH, LIMIT or OFFSET count: a count is a number or a
-    parameter, so a name there is something else (in Oracle, a function)."""
+    """Names in a FETCH, LIMIT or OFFSET count, at any depth of the query: a
+    count is a number or a parameter, so a name there is something else (in
+    Oracle, a function). A query inside the count is checked as a query."""
     names = []
     for clause in query.find_all(exp.Fetch, exp.Limit, exp.Offset):
         count = clause.args.get("count") if isinstance(clause, exp.Fetch) else clause.args.get("expression")
         if not isinstance(count, exp.Expression):
             continue
         for node in count.find_all(exp.Column, exp.Identifier, exp.Var):
-            if node.find_ancestor(exp.Parameter, exp.Placeholder, exp.Subquery) is not None:
+            if _inside(node, count, exp.Parameter, exp.Placeholder, exp.Subquery):
                 continue
             if isinstance(node, exp.Var) and node.name.upper() == "ALL":
                 continue

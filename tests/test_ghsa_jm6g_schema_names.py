@@ -271,6 +271,52 @@ def test_a_name_in_any_clause_must_be_a_column_in_scope(query, dialect):
     assert _scope_refused(query, dialect)
 
 
+# A row count inside brackets or a subquery: the name was skipped when any
+# subquery was above it, not only one inside the count.
+@pytest.mark.parametrize("query, dialect", [
+    ("(SELECT id FROM users FETCH FIRST get_secret ROWS ONLY)", "oracle"),
+    ("((SELECT id FROM users FETCH FIRST get_secret ROWS ONLY))", "oracle"),
+    ("( \n SELECT id FROM users FETCH FIRST get_secret ROWS ONLY\t)", "oracle"),
+    ("SELECT id FROM (SELECT id FROM users FETCH FIRST get_secret ROWS ONLY) t", "oracle"),
+    ("SELECT id FROM users WHERE id IN (SELECT id FROM users FETCH FIRST get_secret ROWS ONLY)", "oracle"),
+    ("SELECT id FROM users UNION (SELECT id FROM users FETCH FIRST get_secret ROWS ONLY)", "oracle"),
+    ("SELECT (SELECT id FROM users FETCH FIRST get_secret ROWS ONLY) FROM users", "oracle"),
+    ("SELECT id FROM (SELECT id FROM (SELECT id FROM users FETCH FIRST get_secret ROWS ONLY) a) b", "oracle"),
+    ("SELECT id FROM (SELECT id FROM users FETCH FIRST GET_SECRET ROWS ONLY) t", "oracle"),
+    ("SELECT id FROM (SELECT id FROM users FETCH FIRST Get_Secret ROWS ONLY) t", "oracle"),
+    ('SELECT id FROM (SELECT id FROM users FETCH FIRST "get_secret" ROWS ONLY) t', "oracle"),
+    ("SELECT id FROM (SELECT id FROM users\tFETCH  FIRST\nget_secret ROWS ONLY) t", "oracle"),
+    ("SELECT id FROM (SELECT id FROM users FETCH NEXT get_secret ROWS ONLY) t", "oracle"),
+    ("SELECT id FROM (SELECT id FROM users OFFSET 1 ROWS FETCH NEXT get_secret ROWS ONLY) t", "oracle"),
+    ("(SELECT id FROM users LIMIT nosuch)", "postgres"),
+    ("SELECT id FROM (SELECT id FROM users LIMIT 5 OFFSET nosuch) t", "postgres"),
+    ("SELECT id FROM (SELECT id FROM users LIMIT 2, nosuch) t", "mysql"),
+    ("SELECT id FROM (SELECT TOP (get_secret) id FROM users) t", "tsql"),
+])
+def test_a_row_count_inside_a_subquery_names_no_column_either(query, dialect):
+    assert _scope_refused(query, dialect)
+    assert _scope_refused(query, dialect, allow_destructive=True)
+
+
+@pytest.mark.parametrize("query, dialect", [
+    ("(SELECT id FROM users FETCH FIRST 5 ROWS ONLY)", "oracle"),
+    ("SELECT id FROM (SELECT id FROM users FETCH FIRST 5 ROWS ONLY) t", "oracle"),
+    ("SELECT id FROM (SELECT id FROM users FETCH FIRST :n ROWS ONLY) t", "oracle"),
+    ("SELECT id FROM users WHERE id IN (SELECT id FROM users FETCH FIRST 1 ROWS ONLY)", "oracle"),
+    ("(SELECT id FROM users LIMIT 5)", "postgres"),
+    ("SELECT id FROM (SELECT id FROM users LIMIT ALL) t", "postgres"),
+    ("SELECT id FROM (SELECT id FROM users LIMIT $1 OFFSET $2) t", "postgres"),
+    ("SELECT id FROM users LIMIT (SELECT count(*) FROM orders)", "postgres"),
+    ("SELECT id FROM (SELECT id FROM users LIMIT (SELECT count(*) FROM orders)) t", "postgres"),
+    ("SELECT id FROM (SELECT id FROM users LIMIT 2, 5) t", "mysql"),
+    ("SELECT id FROM (SELECT TOP 5 id FROM users) t", "tsql"),
+])
+def test_a_number_or_a_parameter_as_a_row_count_inside_a_subquery_is_admitted(query, dialect):
+    issues = schema_scope_issues(sqlglot.parse_one(query, read=dialect), declared_schema(DDL, dialect), dialect)
+    assert issues == []
+    assert _admitted(query, dialect)
+
+
 # Writes are checked as the query that reads what they read.
 @pytest.mark.parametrize("query, dialect", [
     ("DELETE FROM users WHERE id = get_secret AND 1 IN (SELECT 1 AS get_secret FROM users)", "oracle"),
@@ -344,12 +390,29 @@ _CLAUSES = [
 ]
 
 
-@settings(max_examples=150, deadline=None)
+# Where the clause's query may sit: alone, in brackets, or as a subquery of
+# another query.
+_PLACES = [
+    "{}",
+    "({})",
+    "(({}))",
+    "SELECT id FROM ({}) t",
+    "SELECT id FROM users WHERE id IN ({})",
+    "SELECT id FROM users WHERE EXISTS ({})",
+    "SELECT id FROM users UNION ALL ({})",
+    "SELECT ({}) FROM users",
+    "WITH c AS ({}) SELECT id FROM c",
+]
+
+
+@settings(max_examples=300, deadline=None)
 @given(
     clause=st.sampled_from(_CLAUSES),
+    place=st.sampled_from(_PLACES),
     name=st.sampled_from(["get_secret", "nosuch", "NOSUCH", "Get_Secret", "total", "user_id", "salary"]),
     writes=st.booleans(),
 )
-def test_a_name_that_is_no_column_of_the_source_is_refused_in_every_clause(clause, name, writes):
+def test_a_name_that_is_no_column_of_the_source_is_refused_in_every_clause(clause, place, name, writes):
     dialect, template = clause
-    assert _scope_refused(template.format(name), dialect, allow_destructive=writes), (dialect, template, name)
+    query = place.format(template.format(name))
+    assert _scope_refused(query, dialect, allow_destructive=writes), (dialect, query)
