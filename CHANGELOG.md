@@ -97,7 +97,8 @@ recommended. Each has regression tests in `tests/test_ghsa_*.py`.
   statement types, matched by exact type, so `INSTALL httpfs FROM
   'http://...'` (DuckDB), `KILL 1` (MySQL), `CHECKPOINT` (PostgreSQL) and
   `EXEC sp_executesql ...` (T-SQL) were admitted.
-  - In that mode a statement is admitted only when it is a read-only query;
+  - In that mode a statement is admitted only when it is a query
+    (`SELECT ... INTO` included, which creates a table in the database);
     INSERT, UPDATE, DELETE, MERGE or TRUNCATE; or CREATE, DROP or ALTER of a
     table, view, index, sequence or schema. Anything else is refused and
     named (`admin_command`).
@@ -141,9 +142,12 @@ entry above or below.
 
 - **Math in the worker** (GHSA-hhxx-56wq-4j82). `ControlPlane.math_verifier`
   and `ConsensusVerifier.math_verifier` are removed. Natural-language,
-  agent and consensus maths answer within `QWED_MATH_TIMEOUT_SECONDS`
-  (default 10): a longer run is `UNVERIFIABLE` (`math.timeout`), and a full
-  pool is refused (`math.capacity`). Size `QWED_MATH_WORKERS` and
+  agent and consensus maths run under the worker's limits:
+  `QWED_MATH_TIMEOUT_SECONDS` (default 10) bounds the wait for a free
+  worker and then, again, the run. A longer wait or a full queue is
+  refused (`math.capacity`), and a longer run is `UNVERIFIABLE`
+  (`math.timeout`). The model's translation before it, and the start of a
+  new worker, are not counted. Size `QWED_MATH_WORKERS` and
   `QWED_MATH_MAX_WAITING` for these routes too.
 - **SQL with a schema** (GHSA-jm6g-2j2p-cprr). `SELECT name FROM
   public.users` with a declared `users` is refused: the search path decides
