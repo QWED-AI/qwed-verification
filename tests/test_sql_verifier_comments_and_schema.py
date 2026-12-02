@@ -78,11 +78,20 @@ def test_table_outside_the_schema_is_not_admitted(query):
 @pytest.mark.parametrize("query", [
     "SELECT u.name, o.total FROM users u JOIN orders o ON o.user_id = u.id",
     "WITH recent AS (SELECT id FROM orders) SELECT id FROM recent",
-    "SELECT name FROM public.users",
 ])
 def test_queries_within_the_schema_are_still_admitted(query):
     result, _ = verify(query, dialect="postgres")
     assert result.developer_fields["is_valid"] is True, result.developer_fields["issues"]
+    assert admission_decision(result).value == "ADMIT"
+
+
+def test_a_schema_prefix_must_be_declared_too():
+    # The search path decides which table an unqualified "users" is, so
+    # public.users matches only a declared public.users (GHSA-jm6g-2j2p-cprr).
+    result, issues = verify("SELECT name FROM public.users", dialect="postgres")
+    assert admission_decision(result).value == "BLOCKED"
+    assert "schema_table_missing" in issues
+    result, _ = verify("SELECT name FROM public.users", dialect="postgres", schema="CREATE TABLE public.users (id INT, name TEXT);")
     assert admission_decision(result).value == "ADMIT"
 
 
