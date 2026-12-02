@@ -1,5 +1,6 @@
 import sqlglot
 from sqlglot import exp
+from sqlglot.errors import ErrorLevel
 from typing import Dict, Any
 
 from qwed_new.core.sql_verifier import (
@@ -13,6 +14,25 @@ from qwed_new.core.sql_verifier import (
     sql_function_names,
     substituted_variables,
 )
+from qwed_new.core.sql_extension_operators import extension_operators
+from qwed_new.core.sql_write_mode import statement_root, write_mode_refusal
+
+
+def _written_back(parsed: exp.Expression, checked: str, dialect: str) -> str:
+    """The checked query written in its own dialect, when that text reads
+    back as the same tree; otherwise the text that was checked. A writer may
+    change what runs (SQLite writes CAST(x AS DATE) as DATE(x), which
+    returns text, not a number), drop a named argument (the generic writer
+    and BigQuery's make_valid =>) or fail (the generic writer and
+    ClickHouse's FINAL), so a rewritten query is never handed out unchecked."""
+    try:
+        written = parsed.sql(dialect=dialect, unsupported_level=ErrorLevel.RAISE)
+        if sqlglot.parse_one(written, read=dialect) == parsed:
+            return written
+    except Exception:  # noqa: BLE001
+        # A query the writer cannot write, or written so it does not read back.
+        return checked
+    return checked
 
 
 class SQLGuard:
@@ -66,11 +86,17 @@ class SQLGuard:
                 "message": "Exactly one SQL statement is allowed.",
             }
         parsed = statements[0]
-        normalized = parsed.sql()
 
         node_types = {type(node[0] if isinstance(node, tuple) else node) for node in parsed.walk()}
 
-        if node_types & SQLVerifier.ADMIN_COMMANDS:
+        # A subclass of a listed type is that statement too. With mutations
+        # allowed, the statement must still be a query or a data change: an
+        # unlisted statement (INSTALL, KILL, a bare CHECKPOINT) is refused
+        # (GHSA-4527-8wjv-h94g).
+        admin = tuple(SQLVerifier.ADMIN_COMMANDS)
+        if any(issubclass(node_type, admin) for node_type in node_types) or (
+            self.allow_mutation and write_mode_refusal(parsed)
+        ):
             return {
                 "verified": False,
                 "risk": "ADMIN_COMMAND_BLOCKED",
@@ -79,7 +105,8 @@ class SQLGuard:
 
         if not self.allow_mutation:
             mutation_types = SQLVerifier.DESTRUCTIVE_COMMANDS | {exp.Into}
-            if node_types & mutation_types or type(parsed) not in SQLVerifier.READ_ONLY_ROOT_TYPES:
+            # Brackets around the whole change nothing: (CHECKPOINT) is no query.
+            if node_types & mutation_types or type(statement_root(parsed)) not in SQLVerifier.READ_ONLY_ROOT_TYPES:
                 return {
                     "verified": False,
                     "risk": "DATA_MUTATION_BLOCKED",
@@ -101,7 +128,9 @@ class SQLGuard:
         # the verifier reads it.
         reads, unknown = external_reads(parsed, dialect)
         reads = list(dict.fromkeys(reads + substituted_variables(expanded, dialect)))[:MAX_REASONS]
-        unknown = list(dict.fromkeys(unknown + quoted_calls(expanded, dialect, parsed)))[:MAX_REASONS]
+        unknown = list(dict.fromkeys(
+            unknown + quoted_calls(expanded, dialect, parsed) + extension_operators(expanded, dialect)
+        ))[:MAX_REASONS]
         if reads:
             return {
                 "verified": False,
@@ -118,6 +147,6 @@ class SQLGuard:
         return {
             "verified": True,
             "dialect": dialect,
-            "normalized_query": normalized,
+            "normalized_query": _written_back(parsed, expanded, dialect),
             "message": "One read-only statement with no blocked function. A pre-filter; the server's SQLVerifier decides admission.",
         }

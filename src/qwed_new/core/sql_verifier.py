@@ -30,7 +30,10 @@ from .sql_filter_check import (
     _unrestricted_or_operand,
     setting_dependent_tokens,
 )
+from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
+from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
+from .sql_write_mode import statement_root, write_mode_refusal
 
 from .verification_context import VerificationContextDocument
 
@@ -307,7 +310,7 @@ KNOWN_VALUE_FUNCTIONS = frozenset({
     "hash", "ratio_to_report", "to_timestamp_ntz", "to_timestamp_ltz", "to_timestamp_tz", "try_to_number",
     "try_to_date", "try_to_timestamp", "uniform", "seq1", "seq2", "seq4", "seq8",
     # BigQuery
-    "st_geogpoint",
+    "st_geogpoint", "st_geogfromgeojson",
     # Hive and Spark
     "date_format", "from_unixtime", "size", "collect_list", "collect_set", "get_json_object", "from_json",
     "named_struct", "sort_array", "element_at", "array_contains", "posexplode", "explode", "pmod",
@@ -552,14 +555,15 @@ def external_reads(parsed: exp.Expression, dialect: Optional[str] = None) -> Tup
         f"'@@{node.name[:60]}' (a server value)" for node in parsed.find_all(exp.Parameter)
         if isinstance(node.this, exp.Parameter)
     ]
-    # A schema-qualified PostgreSQL operator, OPERATOR(public.+), runs that
-    # schema's function (pg_catalog, written exactly so, is the built-in
-    # one); a cast to a type that is not built in may run the function its
-    # CREATE CAST names (or, in SQL Server, the type's own code). A cast of
-    # NULL (json_populate_record(NULL::users, ...)) runs none.
+    # A PostgreSQL operator runs a function: OPERATOR(public.+) that schema's
+    # (pg_catalog, written exactly so, is the built-in one), and one without a
+    # schema that sqlglot keeps as an operator (<=>, which pgvector defines)
+    # whichever the search path finds. A cast to a type that is not built in
+    # may run the function its CREATE CAST names (or, in SQL Server, the
+    # type's own code). A cast of NULL (json_populate_record(NULL::users, ...)) runs none.
     unknown += [
-        f"'{_label(node)}' (an operator named by schema)" for node in parsed.find_all(exp.Operator)
-        if str(node.args.get("operator") or "").rpartition(".")[0] not in ("", "pg_catalog")
+        f"'{_label(node)}' (an operator a schema or an extension defines)" for node in parsed.find_all(exp.Operator)
+        if str(node.args.get("operator") or "").rpartition(".")[0] != "pg_catalog"
     ]
     unknown += [
         f"'{_label(node)}' (a cast to a type that is not built in)" for node in parsed.find_all(exp.DataType)
@@ -1209,7 +1213,7 @@ class SQLVerifier:
             return CONSTRAINT_SCHEMA_PARSE_ERROR
         if malicious:
             return CONSTRAINT_MALICIOUS
-        if "schema_table_missing" in issue_types:
+        if issue_types & {TABLE_MISSING, COLUMN_MISSING}:
             return CONSTRAINT_SCHEMA_VIOLATION
         if UNKNOWN_FUNCTION in issue_types:
             return CONSTRAINT_UNKNOWN_FUNCTION
@@ -1463,22 +1467,13 @@ class SQLVerifier:
     # =========================================================================
     
     def _check_command_type(self, parsed_query: exp.Expression) -> List[SQLIssue]:
-        """Check for blocked command types across the WHOLE parse tree.
-
-        Classifying by the root node alone let a data-modifying or administrative
-        statement hide in a CTE or subquery — ``WITH d AS (DELETE FROM t
-        RETURNING *) SELECT * FROM d`` has a ``Select`` root yet runs the DELETE —
-        and let whole statement families (COPY/ATTACH/PRAGMA/…) that sit in
-        neither deny set pass as safe (GHSA-6p94). This walks every node and,
-        when destructive ops are not allowed, also fails closed on any top-level
-        statement that is not a recognized read-only query type.
+        """Blocked command types anywhere in the tree, not only at the root:
+        a DELETE in a CTE runs too (GHSA-6p94). The root must be a read-only
+        query, or with destructive ops a query or a data change (GHSA-4527).
         """
         issues = []
-
-        node_types = set()
-        for item in parsed_query.walk():
-            node = item[0] if isinstance(item, tuple) else item
-            node_types.add(type(node))
+        node_types = {type(item[0] if isinstance(item, tuple) else item) for item in parsed_query.walk()}
+        admin = tuple(self.ADMIN_COMMANDS)
 
         if not self.allow_destructive:
             for query_type in sorted(node_types & self.DESTRUCTIVE_COMMANDS, key=lambda c: c.__name__):
@@ -1489,7 +1484,7 @@ class SQLVerifier:
                     recommendation="Use parameterized API endpoints for data modification."
                 ))
 
-        for query_type in sorted(node_types & self.ADMIN_COMMANDS, key=lambda c: c.__name__):
+        for query_type in sorted({t for t in node_types if issubclass(t, admin)}, key=lambda c: c.__name__):
             issues.append(SQLIssue(
                 severity="CRITICAL",
                 issue_type="admin_command",
@@ -1497,12 +1492,16 @@ class SQLVerifier:
                 recommendation="Administrative operations must be performed through secure channels."
             ))
 
-        # Fail closed: when destructive ops are not allowed, the top-level
-        # statement must be a recognized read-only query type. A COPY/ATTACH/
-        # PRAGMA or any statement type we do not model is blocked here rather than
-        # waved through — unless it was already flagged above (GHSA-6p94).
-        root_type = type(parsed_query)
-        already_flagged = root_type in self.DESTRUCTIVE_COMMANDS or root_type in self.ADMIN_COMMANDS
+        root_type = type(statement_root(parsed_query))
+        already_flagged = root_type in self.DESTRUCTIVE_COMMANDS or issubclass(root_type, admin)
+        refused = self.allow_destructive and not issubclass(root_type, admin) and write_mode_refusal(parsed_query)
+        if refused:
+            issues.append(SQLIssue(
+                severity="CRITICAL",
+                issue_type="admin_command",
+                description=f"'{refused}' is neither a query nor a data change; it is blocked.",
+                recommendation="Administrative operations must be performed through secure channels."
+            ))
         if (not self.allow_destructive
                 and root_type not in self.READ_ONLY_ROOT_TYPES
                 and not already_flagged):
@@ -1539,7 +1538,9 @@ class SQLVerifier:
         reads, unknown = external_reads(parsed_query, dialect)
         if query is not None:
             reads += substituted_variables(query, dialect)
-            unknown = list(dict.fromkeys(unknown + quoted_calls(query, dialect, parsed_query)))
+            unknown = list(dict.fromkeys(
+                unknown + quoted_calls(query, dialect, parsed_query) + extension_operators(query, dialect)
+            ))
         issues += [
             SQLIssue(
                 severity="CRITICAL",
@@ -1889,44 +1890,23 @@ class SQLVerifier:
         schema_ddl: str, 
         dialect: str
     ) -> List[SQLIssue]:
-        """Validate query against provided schema."""
-        issues = []
-        tables_in_schema: Dict[str, Set[str]] = {}
-        
+        """Validate query against provided schema. A declared schema is the
+        set of tables and columns the query may touch (GHSA-q5g6-6cw2-cjm3),
+        matched by every part of a name, with CTE names only in scope
+        (sql_schema_scope)."""
         try:
-            parsed_schema = sqlglot.parse(schema_ddl, read=dialect)
-            for expression in parsed_schema:
-                if isinstance(expression, exp.Create) and isinstance(expression.this, exp.Schema):
-                    table_name = expression.this.this.name.lower()
-                    columns = {
-                        col.this.name.lower() 
-                        for col in expression.this.expressions 
-                        if isinstance(col, exp.ColumnDef)
-                    }
-                    tables_in_schema[table_name] = columns
+            declared = declared_schema(schema_ddl, dialect)
         except Exception:
-            issues.append(SQLIssue(
+            return [SQLIssue(
                 severity="CRITICAL",
                 issue_type="schema_parse_error",
                 description="Could not parse DDL schema; schema verification is incomplete."
-            ))
-            return issues
-        
-        # Check table existence. A declared schema is the set of tables the query
-        # may touch, so a table outside it is an admission failure, not a warning
-        # (GHSA-q5g6-6cw2-cjm3). Names defined by the query itself (CTEs) are not
-        # tables of the database.
-        cte_names = {cte.alias_or_name.lower() for cte in parsed_query.find_all(exp.CTE)}
-        for table in parsed_query.find_all(exp.Table):
-            t_name = table.name.lower()
-            if t_name not in tables_in_schema and t_name not in cte_names:
-                issues.append(SQLIssue(
-                    severity="CRITICAL",
-                    issue_type="schema_table_missing",
-                    description=f"Table '{t_name}' not found in schema.",
-                    recommendation="Query only the tables in the declared schema, or add the table to it."
-                ))
-
+            )]
+        issues = [
+            SQLIssue(severity="CRITICAL", issue_type=kind, description=text, recommendation=advice)
+            for kind, text, advice in schema_scope_issues(parsed_query, declared, dialect)
+        ]
+        tables_in_schema = declared.by_name
         issues.extend(self._check_star_sensitive_columns(parsed_query, tables_in_schema))
         issues.extend(self._check_whole_row_references(parsed_query, tables_in_schema, dialect))
 
