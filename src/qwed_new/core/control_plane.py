@@ -22,7 +22,8 @@ from qwed_new.core.translation_record import (
     translation_of,
 )
 from qwed_new.core.translator import TranslationLayer
-from qwed_new.core.verifier import VerificationEngine, DISPROVEN_STATUS
+from qwed_new.core import math_worker
+from qwed_new.core.verifier import DISPROVEN_STATUS
 from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier
 from qwed_new.core.schemas import MathVerificationTask
 from qwed_new.core.observability import metrics_collector
@@ -160,7 +161,6 @@ class ControlPlane:
         self.router = Router()
         self.policy = PolicyEngine()
         self.translator = TranslationLayer()
-        self.math_verifier = VerificationEngine()
         # Use new DSL-based Logic Verifier
         self.logic_verifier = DSLLogicVerifier()
         
@@ -404,11 +404,13 @@ class ControlPlane:
                     "latency_ms": (time.time() - start_time) * 1000
                 }
             
-            # 4. Verification (Deterministic Engine)
-            verification_result = self.math_verifier.verify_math(
-                expression=task.expression,
-                expected_value=task.claimed_answer
-            )
+            # 4. Verification (Deterministic Engine), in a math worker under
+            # its time and memory limits, never on this process: SymPy's
+            # big-integer arithmetic holds the interpreter lock, so on the
+            # event loop it stalled every request (GHSA-hhxx-56wq-4j82).
+            verification_result = math_worker.as_engine_result(await math_worker.run_math_async(
+                math_worker.ENGINE_MATH, (task.expression, task.claimed_answer)
+            ))
             trust_boundary = self._build_math_trust_boundary(
                 provider, verification_result, translation_model
             )

@@ -577,11 +577,12 @@ async def test_control_plane_undecided_engine_result_is_not_admitted(monkeypatch
     from tests.test_pr5_determinism_alignment import _build_cp
 
     cp = _build_cp(monkeypatch, claimed_answer=30.0)
-    monkeypatch.setattr(
-        cp.math_verifier,
-        "verify_math",
-        lambda expression, expected_value: {"status": INCONCLUSIVE_STATUS, "is_correct": False},
-    )
+
+    async def _undecided(kind, args, time_limit=None):
+        return {"status": INCONCLUSIVE_STATUS, "is_correct": False}
+
+    # The engine runs in a math worker (GHSA-hhxx-56wq-4j82).
+    monkeypatch.setattr("qwed_new.core.math_worker.run_math_async", _undecided)
     result = await cp.process_natural_language("What is 15% of 200?", organization_id=None)
 
     assert result["status"] == "UNVERIFIABLE"
