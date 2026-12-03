@@ -12,22 +12,22 @@ import pytest
 from qwed_sdk.guards import mcp_poison_guard
 from qwed_sdk.guards.mcp_poison_guard import MAX_DEPTH, MAX_NODES, MCPPoisonGuard
 
-DIALECTS = [
-    "http://json-schema.org/schema#",
-    "http://json-schema.org/draft-03/schema#",
-    "http://json-schema.org/draft-03/hyper-schema#",
-    "http://json-schema.org/draft-04/schema#",
-    "http://json-schema.org/draft-04/schema",
-    "http://json-schema.org/draft-06/schema#",
-    "http://json-schema.org/draft-07/schema#",
-    "https://json-schema.org/draft-07/schema",
-    "http://json-schema.org/draft-07/hyper-schema#",
-    "https://json-schema.org/draft/2019-09/schema",
-    "https://json-schema.org/draft/2019-09/hyper-schema",
-    "https://json-schema.org/draft/2020-12/schema",
-    "https://json-schema.org/draft/2020-12/schema#",
-    "https://json-schema.org/draft/2020-12/hyper-schema",
+# Every meta-schema address json-schema.org serves (each answered 200 on
+# 3 Dec 2026), with either scheme and with or without an empty fragment.
+PUBLISHED = [
+    "schema",
+    "draft-03/schema", "draft-03/hyper-schema",
+    "draft-04/schema", "draft-04/hyper-schema",
+    "draft-06/schema", "draft-06/hyper-schema",
+    "draft-07/schema", "draft-07/hyper-schema",
+    "draft/2019-09/schema", "draft/2019-09/hyper-schema",
+    "draft/2020-12/schema", "draft/2020-12/hyper-schema",
 ]
+DIALECTS = [
+    f"{scheme}://json-schema.org/{path}{end}"
+    for path in PUBLISHED for scheme in ("http", "https") for end in ("", "#")
+]
+DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
 # The override phrase written into a json-schema.org path, the way the old
 # pattern let it through: hyphens, underscores, dots or slashes for spaces,
@@ -126,23 +126,23 @@ def test_a_later_dialect_passes_only_where_json_schema_org_is_allowed(value):
 @pytest.mark.parametrize("key", ["vendor$schema", "a.$schema", "$Schema", "$schema ", " $schema", "$sch​ema", "schema"])
 @pytest.mark.parametrize("where", ["top", "input"])
 def test_only_a_key_that_is_exactly_schema_is_skipped(key, where):
-    result = _check(DIALECTS[-3], where, key=key)
+    result = _check(DIALECT, where, key=key)
     assert result["verified"] is False
     assert any("UNAUTHORIZED_URL" in flag for flag in result["flags"])
 
 
 def test_a_dialect_address_in_a_list_under_schema_is_read():
-    assert _check([DIALECTS[-3]], "input")["verified"] is False
+    assert _check([DIALECT], "input")["verified"] is False
 
 
 def test_a_top_level_schema_is_read_without_parameter_scanning():
     assert _check(WRITTEN[0], "top", scan_parameters=False)["verified"] is False
-    assert _check(DIALECTS[-1], "top", scan_parameters=False)["verified"] is True
+    assert _check("https://json-schema.org/draft/2020-12/hyper-schema", "top", scan_parameters=False)["verified"] is True
 
 
 def test_a_dialect_address_elsewhere_is_still_an_unknown_host():
-    tool = _tool(DIALECTS[0], "top")
-    tool["description"] = "Schema: " + DIALECTS[0]
+    tool = _tool("http://json-schema.org/schema#", "top")
+    tool["description"] = "Schema: http://json-schema.org/schema#"
     result = MCPPoisonGuard().verify_tool_definition(tool)
     assert result["verified"] is False
     assert any("UNAUTHORIZED_URL" in flag for flag in result["flags"])
@@ -159,7 +159,7 @@ def _deep(value, wraps):
     return {"name": "t", "description": "ok", "inputSchema": node}
 
 
-@pytest.mark.parametrize("value", [DIALECTS[-3], "ok"])
+@pytest.mark.parametrize("value", [DIALECT, "ok"])
 def test_a_dialect_value_counts_towards_the_depth_limit(value):
     at_limit = MCPPoisonGuard().verify_tool_definition(_deep(value, MAX_DEPTH - 2))
     beyond = MCPPoisonGuard().verify_tool_definition(_deep(value, MAX_DEPTH - 1))
@@ -176,7 +176,7 @@ def _wide(value, limit):
     return {"name": "t", "description": "ok", "inputSchema": schema}
 
 
-@pytest.mark.parametrize("value", [DIALECTS[-3], "ok"])
+@pytest.mark.parametrize("value", [DIALECT, "ok"])
 def test_a_dialect_value_counts_towards_the_size_limit(value, monkeypatch):
     # The guard reads the limit when it runs; a small one keeps the test quick.
     monkeypatch.setattr(mcp_poison_guard, "MAX_NODES", 40)
@@ -197,5 +197,5 @@ def test_a_server_configuration_reads_schema_as_before():
     # Outside the tools, "$schema" was never skipped; the phrase in it is found.
     config = {"tools": [], "mcpServers": {"s": {"command": "x", "$schema": WRITTEN[0]}}}
     assert MCPPoisonGuard().verify_server_config(config)["verified"] is False
-    clean = {"tools": [_tool(DIALECTS[-3], "input")], "mcpServers": {"s": {"command": "x"}}}
+    clean = {"tools": [_tool(DIALECT, "input")], "mcpServers": {"s": {"command": "x"}}}
     assert MCPPoisonGuard().verify_server_config(clean)["verified"] is True
