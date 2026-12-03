@@ -172,6 +172,7 @@ def _is_dialect(key: Any, value: Any) -> bool:
     exactly ``$schema`` (#722)."""
     return key == "$schema" and isinstance(value, str) and _JSON_SCHEMA_META.fullmatch(value) is not None
 
+
 # A tool definition deeper or larger than this is not read in full, so it is
 # not passed.
 MAX_DEPTH = 64
@@ -480,7 +481,8 @@ class MCPPoisonGuard:
             tool_name, tool_schema = "<not a tool definition>", {}
 
         # Every string the model reads: names, titles, defaults, examples,
-        # nested schemas, annotations, outputSchema and the keys themselves.
+        # nested schemas, annotations, outputSchema and the keys themselves,
+        # but for a published dialect address in "$schema" (#722).
         strings, complete = self._strings(tool_schema, skip_dialects=True)
         if not complete:
             # Not passed, so the part read is not worth scanning.
