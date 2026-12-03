@@ -157,7 +157,10 @@ _NO_HOST_URL = re.compile(rf"{_SCHEME_START}[a-z][a-z0-9+.\-]{{1,31}}:[/\\]{{3}}
 # draft/2020-12, each a schema or a hyper-schema, with or without "#". No text
 # can be written into one. Any other "$schema" value, a json-schema.org
 # address included, is read like every other string, and a dialect published
-# later is read too until it is added here (#722).
+# later is read too until it is added here (#722). A skip is kept to what is
+# published: that a later dialect may take the same form is no reason to skip
+# it before it exists. A caller who needs one sooner can allow json-schema.org
+# in allowed_domains, and the value is still read for injection patterns.
 _JSON_SCHEMA_META = re.compile(
     r"https?://json-schema\.org/"
     r"(?:schema|draft-0[3467]/(?:hyper-)?schema|draft/(?:2019-09|2020-12)/(?:hyper-)?schema)#?"

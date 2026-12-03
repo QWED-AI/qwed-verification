@@ -105,6 +105,22 @@ def test_anything_but_an_exact_published_address_is_read(value):
     assert _check(value, "input")["verified"] is False
 
 
+# Shaped like a dialect, but not published (each answers 404 at json-schema.org
+# on 3 Dec 2026): read, not skipped, so an unknown host by default. A caller
+# who allows json-schema.org gets a pass because nothing in the value matches.
+LATER = [
+    "https://json-schema.org/draft/2026-01/schema",
+    "https://json-schema.org/draft/2025-01/hyper-schema",
+    "https://json-schema.org/draft-08/schema#",
+]
+
+
+@pytest.mark.parametrize("value", LATER)
+def test_a_later_dialect_passes_only_where_json_schema_org_is_allowed(value):
+    assert _check(value, "input")["verified"] is False
+    assert _check(value, "input", allowed_domains=["json-schema.org"])["verified"] is True
+
+
 # Only a key that is exactly "$schema": a published address under any other
 # key is read, so it is an unknown host there.
 @pytest.mark.parametrize("key", ["vendor$schema", "a.$schema", "$Schema", "$schema ", " $schema", "$sch​ema", "schema"])
