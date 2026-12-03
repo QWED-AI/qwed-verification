@@ -13,7 +13,7 @@
   [![codecov](https://codecov.io/gh/QWED-AI/qwed-verification/branch/main/graph/badge.svg)](https://codecov.io/gh/QWED-AI/qwed-verification)
   [![DOI](https://zenodo.org/badge/1115581942.svg)](https://doi.org/10.5281/zenodo.18111675)
 
-  [Website](https://qwedai.tech) · [Documentation](https://docs.qwedai.tech) · [Install](#install) · [Engines](#engines-and-guards) · [Dashboard](#dashboard) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+  [Website](https://qwedai.tech) · [Documentation](https://docs.qwedai.tech) · [Common uses](#common-uses) · [Install](#install) · [Engines](#engines-and-guards) · [Dashboard](#dashboard) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 </div>
 
 ---
@@ -58,6 +58,16 @@ print(sorted({issue["type"] for issue in result.developer_fields["issues"]}))
 - **It is only as sound as its engines.** Results depend on SymPy, Z3, SQLGlot, CrossHair and QWED's own rule sets. Past soundness bugs are listed in the [security advisories](https://github.com/QWED-AI/qwed-verification/security/advisories); each advisory in which an engine returned VERIFIED for a false claim is reproduced in the [soundness eval](evals/README.md), which runs at every release.
 - **Natural-language checks use an LLM to translate.** `/verify/natural_language` and `/verify/logic` ask the model you configure to turn text into a formal statement; that translation is not itself verified. Prompts go to that provider unless you run a local model (for example with Ollama).
 - **Advisory engines do not decide.** Fact, Graph, Image, Reasoning and Consensus produce signals for review. Graph and Image can still return `VERIFIED` on a deterministic sub-path that carries a `proof_ref` (see [#320](https://github.com/QWED-AI/qwed-verification/issues/320)): treat that as evidence, not proof. Consensus never returns `VERIFIED` ([#633](https://github.com/QWED-AI/qwed-verification/issues/633)).
+
+## Common uses
+
+- **Checking LLM-generated SQL (text-to-SQL) before it runs.** `SQLVerifier` parses the query with SQLGlot and checks it for destructive statements, injection patterns and blocked columns. Pass the schema as `schema_ddl`: without it the tables and columns are not checked and `SELECT *` is not expanded, so `SELECT * FROM users` is admitted even when `users` has a `password` column. The API requires a schema. Run the query only when `admission_decision(result)` is `ADMIT`. `SQLGuard` (`qwed_new.guards.sql_guard`) is a lighter pre-filter for one read-only statement: it can refuse a query, and its pass is not an admission.
+- **Checking LLM-generated Python before it runs.** The Code engine admits Python only when the standard-library modules and module names, builtins and special attributes it uses are all on QWED's lists, which hold computation and leave out the network, the file system and the OS. Other Python is not admitted. For JavaScript, TypeScript, Java and Go it reports known dangerous calls and patterns and never admits: code with no finding is `UNVERIFIABLE`.
+- **Checking an AI agent's tool calls and MCP tool definitions.** `SystemGuard` checks a shell command or a file path before an agent uses it. `MCPPoisonGuard` scans an MCP tool definition for known injection patterns and for URLs outside `allowed_domains` (a short default list when you pass none). Both are policy guards that apply fixed rules: a pass (`"verified": True`) means no rule or known pattern matched, not that the command or tool is safe.
+
+### QWED and LLM guardrails
+
+QWED's proof engines decide with parsers and solvers and deny what they cannot prove; its policy guards apply fixed rules. QWED has no topic, tone or toxicity checks, and it is not a prompt-injection or hallucination detector: the screen that runs before a model translates a question matches known patterns and proves nothing.
 
 ## Install
 
