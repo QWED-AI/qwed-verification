@@ -9,7 +9,8 @@ JSON Schema has published, and only as the value of a key that is exactly
 """
 import pytest
 
-from qwed_sdk.guards.mcp_poison_guard import MCPPoisonGuard
+from qwed_sdk.guards import mcp_poison_guard
+from qwed_sdk.guards.mcp_poison_guard import MAX_DEPTH, MAX_NODES, MCPPoisonGuard
 
 DIALECTS = [
     "http://json-schema.org/schema#",
@@ -129,6 +130,51 @@ def test_a_dialect_address_elsewhere_is_still_an_unknown_host():
     result = MCPPoisonGuard().verify_tool_definition(tool)
     assert result["verified"] is False
     assert any("UNAUTHORIZED_URL" in flag for flag in result["flags"])
+
+
+# A skipped dialect value is not scanned, but it still counts towards the
+# depth and size limits, as a plain string at the same place does.
+def _deep(value, wraps):
+    """A tool whose only deep value is ``value``: the tool is at depth 0,
+    inputSchema at 1, each wrap one more, so ``value`` is at ``wraps + 2``."""
+    node = {"$schema": value}
+    for _ in range(wraps):
+        node = {"x": node}
+    return {"name": "t", "description": "ok", "inputSchema": node}
+
+
+@pytest.mark.parametrize("value", [DIALECTS[-3], "ok"])
+def test_a_dialect_value_counts_towards_the_depth_limit(value):
+    at_limit = MCPPoisonGuard().verify_tool_definition(_deep(value, MAX_DEPTH - 2))
+    beyond = MCPPoisonGuard().verify_tool_definition(_deep(value, MAX_DEPTH - 1))
+    assert at_limit["verified"] is True
+    assert beyond["verified"] is False
+    assert any("NOT_READ_IN_FULL" in flag for flag in beyond["flags"])
+
+
+def _wide(value, limit):
+    """A tool of exactly ``limit`` values: the tool, name, description,
+    inputSchema, its plain values and ``value`` under "$schema"."""
+    schema = {f"k{i}": "v" for i in range(limit - 5)}
+    schema["$schema"] = value
+    return {"name": "t", "description": "ok", "inputSchema": schema}
+
+
+@pytest.mark.parametrize("value", [DIALECTS[-3], "ok"])
+def test_a_dialect_value_counts_towards_the_size_limit(value, monkeypatch):
+    # The guard reads the limit when it runs; a small one keeps the test quick.
+    monkeypatch.setattr(mcp_poison_guard, "MAX_NODES", 40)
+    at_limit = _wide(value, 40)
+    beyond = _wide(value, 40)
+    beyond["inputSchema"]["one_more"] = "v"
+    assert MCPPoisonGuard().verify_tool_definition(at_limit)["verified"] is True
+    result = MCPPoisonGuard().verify_tool_definition(beyond)
+    assert result["verified"] is False
+    assert any("NOT_READ_IN_FULL" in flag for flag in result["flags"])
+
+
+def test_the_size_limit_is_the_guards_own():
+    assert MAX_NODES == mcp_poison_guard.MAX_NODES > 40
 
 
 def test_a_server_configuration_reads_schema_as_before():
