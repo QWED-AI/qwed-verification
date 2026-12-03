@@ -6,6 +6,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`MCPPoisonGuard` skips only JSON Schema's own meta-schema addresses in
+  `$schema` (#722).** It skipped any `$schema` value at json-schema.org
+  whose path was letters, digits, `.`, `_`, `/` and `-`, so an instruction
+  written into that path, with hyphens or underscores for spaces, was never
+  read and the tool definition passed. It now skips only `.../schema` and
+  the `draft-03` to `draft-07` and `draft/YYYY-MM` schema and hyper-schema
+  addresses, with or without `#`, and reads every other `$schema` value
+  like any other string. A tool definition whose `$schema` is another
+  json-schema.org address is now refused as an unknown host, unless
+  json-schema.org is in `allowed_domains`.
+
 ## [13.0.0] - 2026-12-02
 
 A major release that fixes six advisories found in the project's own

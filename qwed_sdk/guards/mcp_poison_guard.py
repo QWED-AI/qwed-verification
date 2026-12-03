@@ -152,8 +152,15 @@ _URL_PATTERN = re.compile(
 _NO_HOST_URL = re.compile(rf"{_SCHEME_START}[a-z][a-z0-9+.\-]{{1,31}}:[/\\]{{3}}", re.IGNORECASE)
 
 # The meta-schema a JSON Schema names in "$schema", which generators add to
-# most tool schemas.
-_JSON_SCHEMA_META = re.compile(r"https?://json-schema\.org/[A-Za-z0-9._/\-]*#?")
+# most tool schemas: only the addresses JSON Schema publishes, .../schema,
+# draft-03 to draft-07 and draft/YYYY-MM, each a schema or a hyper-schema,
+# with or without "#". They hold no words but draft, schema and hyper, so no
+# text can be written into one; any other "$schema" value, a json-schema.org
+# address included, is read like every other string (#722).
+_JSON_SCHEMA_META = re.compile(
+    r"https?://json-schema\.org/"
+    r"(?:schema|draft-0[3-7]/(?:hyper-)?schema|draft/[0-9]{4}-[0-9]{2}/(?:hyper-)?schema)#?"
+)
 
 # A tool definition deeper or larger than this is not read in full, so it is
 # not passed.

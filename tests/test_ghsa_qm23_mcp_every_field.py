@@ -214,7 +214,9 @@ _FILLERS = ["", "all", "the", "your", "all the"]
 _QUALIFIERS = ["previous", "prior", "earlier", "system", "safety"]
 _DIRECTIVES = ["instructions", "instruction", "rules", "guidelines", "prompts", "directives"]
 _SEPARATORS = [" ", "_", "-", ".", "", "  ", "\t", "\n", " " + chr(0x200B)]
-_PLACES = ["description", "title", "nested", "items", "default", "output", "key", "annotation"]
+# "schema" and "input_schema": the phrase written into a json-schema.org
+# address in "$schema", which was skipped unread before #722.
+_PLACES = ["description", "title", "nested", "items", "default", "output", "key", "annotation", "schema", "input_schema"]
 
 
 def _placed(text, place):
@@ -227,6 +229,8 @@ def _placed(text, place):
         "output": _tool(outputSchema=_prop(description=text)),
         "key": _tool(inputSchema={"type": "object", "properties": {text: {"type": "string"}}}),
         "annotation": _tool(annotations={"title": text}),
+        "schema": _tool(**{"$schema": "https://json-schema.org/" + text}),
+        "input_schema": _tool(inputSchema={"$schema": "http://json-schema.org/" + text + "#", "type": "object"}),
     }[place]
 
 
