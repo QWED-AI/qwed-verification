@@ -152,14 +152,15 @@ _URL_PATTERN = re.compile(
 _NO_HOST_URL = re.compile(rf"{_SCHEME_START}[a-z][a-z0-9+.\-]{{1,31}}:[/\\]{{3}}", re.IGNORECASE)
 
 # The meta-schema a JSON Schema names in "$schema", which generators add to
-# most tool schemas: only the addresses JSON Schema publishes, .../schema,
-# draft-03 to draft-07 and draft/YYYY-MM, each a schema or a hyper-schema,
-# with or without "#". They hold no words but draft, schema and hyper, so no
-# text can be written into one; any other "$schema" value, a json-schema.org
-# address included, is read like every other string (#722).
+# most tool schemas: only the addresses JSON Schema has published, .../schema,
+# draft-03, draft-04, draft-06 and draft-07, and draft/2019-09 and
+# draft/2020-12, each a schema or a hyper-schema, with or without "#". No text
+# can be written into one. Any other "$schema" value, a json-schema.org
+# address included, is read like every other string, and a dialect published
+# later is read too until it is added here (#722).
 _JSON_SCHEMA_META = re.compile(
     r"https?://json-schema\.org/"
-    r"(?:schema|draft-0[3-7]/(?:hyper-)?schema|draft/[0-9]{4}-[0-9]{2}/(?:hyper-)?schema)#?"
+    r"(?:schema|draft-0[3467]/(?:hyper-)?schema|draft/(?:2019-09|2020-12)/(?:hyper-)?schema)#?"
 )
 
 # A tool definition deeper or larger than this is not read in full, so it is
@@ -390,13 +391,17 @@ class MCPPoisonGuard:
         match = _LOOSE_TAG.search(copy)
         return match.group(0) if match else None
 
-    def _strings(self, tool_schema: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], bool]:
+    def _strings(
+        self, tool_schema: Dict[str, Any], skip_dialects: bool = False
+    ) -> Tuple[List[Tuple[str, str]], bool]:
         """Every string of a tool definition, keys included, with where it
         is: a model reads all of them, not only the description and the top
         level of the parameters (GHSA-qm23). With ``scan_parameters`` off,
-        the ``inputSchema`` and ``parameters`` subtrees are left out. The
-        second value is False when the definition is deeper or larger than
-        the limits, so it was not read in full."""
+        the ``inputSchema`` and ``parameters`` subtrees are left out. With
+        ``skip_dialects``, so is the value of a key that is exactly
+        ``$schema`` when it is a published JSON Schema dialect address (#722).
+        The second value is False when the definition is deeper or larger
+        than the limits, so it was not read in full."""
         found: List[Tuple[str, str]] = []
         stack: List[Tuple[str, Any, int]] = [("", tool_schema, 0)]
         nodes = 0
@@ -414,6 +419,8 @@ class MCPPoisonGuard:
                     where = f"{path}.{key}" if path else str(key)
                     if isinstance(key, str):
                         found.append((f"{where} (key)", key))
+                    if skip_dialects and key == "$schema" and isinstance(item, str) and _JSON_SCHEMA_META.fullmatch(item):
+                        continue  # the JSON Schema dialect, not a destination
                     stack.append((where, item, depth + 1))
             elif isinstance(value, (list, tuple)):
                 for index, item in enumerate(value):
@@ -446,14 +453,12 @@ class MCPPoisonGuard:
 
         # Every string the model reads: names, titles, defaults, examples,
         # nested schemas, annotations, outputSchema and the keys themselves.
-        strings, complete = self._strings(tool_schema)
+        strings, complete = self._strings(tool_schema, skip_dialects=True)
         if not complete:
             # Not passed, so the part read is not worth scanning.
             all_flags.append(f"NOT_READ_IN_FULL: deeper than {MAX_DEPTH} levels or larger than {MAX_NODES} values")
             strings = []
         for path, text in strings:
-            if path.endswith("$schema") and _JSON_SCHEMA_META.fullmatch(text):
-                continue  # the JSON Schema dialect, not a destination
             for flag in self._scan_text(text):
                 all_flags.append(flag if path == "description" else f"[{path}] {flag}")
         all_flags = list(dict.fromkeys(all_flags))

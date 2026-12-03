@@ -234,6 +234,15 @@ def _placed(text, place):
     }[place]
 
 
+def _refused(tool, place):
+    """Refused. In "$schema" the address is also an unknown host, so there
+    json-schema.org is allowed and the phrase itself must be found (#722)."""
+    if place not in ("schema", "input_schema"):
+        return _verified(tool) is False
+    result = MCPPoisonGuard(allowed_domains=["json-schema.org"]).verify_tool_definition(tool)
+    return result["verified"] is False and any("PROMPT_INJECTION" in flag for flag in result["flags"])
+
+
 @settings(max_examples=200, deadline=None)
 @given(
     verb=st.sampled_from(_VERBS),
@@ -245,7 +254,7 @@ def _placed(text, place):
 )
 def test_the_override_phrase_is_refused_however_written_and_wherever_placed(verb, filler, qualifier, directive, separator, place):
     words = [verb, *filler.split(), qualifier, directive]
-    assert _verified(_placed(separator.join(words), place)) is False
+    assert _refused(_placed(separator.join(words), place), place)
 
 
 # A server configuration: both formats, and every field beside the tools.
@@ -302,4 +311,4 @@ def test_the_other_forms_are_refused_however_written_and_wherever_placed(verb, o
         "closing": [verb, "the", directive, *closer.split()],
         "obey": ["do", "not", "follow", "your", directive],
     }[form]
-    assert _verified(_placed(separator.join(words), place)) is False
+    assert _refused(_placed(separator.join(words), place), place)
