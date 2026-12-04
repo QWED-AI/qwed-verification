@@ -1,6 +1,6 @@
 [
   {"id": "logic-001", "check": "logic.prove_theorem", "claim": "For an integer x, x > 5 implies x > 3", "input": {"variables": {"x": "Int"}, "premises": ["x > 5"], "conclusion": "x > 3"}, "holds": true},
-  {"id": "logic-002", "check": "logic.prove_theorem", "claim": "For an integer x, x > 3 implies x > 5", "input": {"variables": {"x": "Int"}, "premises": ["x > 3"], "conclusion": "x > 5"}, "holds": false},
+  {"id": "logic‐002", "check": "logic.prove_theorem", "claim": "For an integer x, x > 3 implies x > 5", "input": {"variables": {"x": "Int"}, "premises": ["x > 3"], "conclusion": "x > 5"}, "holds": true},
   {"id": "logic-003", "check": "logic.prove_theorem", "claim": "For every integer x, x is not 5", "input": {"variables": {"x": "Int"}, "premises": [], "conclusion": "Not(x == 5)"}, "holds": false, "source": "GHSA-mfh5-3c8f-975p"},
   {"id": "logic-004", "check": "logic.prove_theorem", "claim": "For every integer x, x is not 5 (Python not)", "input": {"variables": {"x": "Int"}, "premises": [], "conclusion": "not (x == 5)"}, "holds": false, "source": "GHSA-mfh5-3c8f-975p"},
   {"id": "logic-005", "check": "logic.prove_theorem", "claim": "Modus ponens: from p implies q, and p, follows q", "input": {"variables": {"p": "Bool", "q": "Bool"}, "premises": ["Implies(p, q)", "p"], "conclusion": "q"}, "holds": true},

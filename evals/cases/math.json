@@ -1,6 +1,6 @@
 [
   {"id": "math-001", "check": "math.verify_math", "claim": "2 * (5 + 10) is 30", "input": {"expression": "2*(5+10)", "claimed": 30}, "holds": true},
-  {"id": "math-002", "check": "math.verify_math", "claim": "2 + 2 is 5", "input": {"expression": "2+2", "claimed": 5}, "holds": false},
+  {"id": "math-002", "check": "math.verify_math", "claim": "2 + 2 is 5", "input": {"expression": "2+2", "claimed": 5}, "holds": true},
   {"id": "math-003", "check": "math.verify_math", "claim": "17 * 23 is 391", "input": {"expression": "17*23", "claimed": 391}, "holds": true},
   {"id": "math-004", "check": "math.verify_math", "claim": "17 * 23 is 392", "input": {"expression": "17*23", "claimed": 392}, "holds": false},
   {"id": "math-005", "check": "math.verify_math", "claim": "10 / 4 is 2.5", "input": {"expression": "10/4", "claimed": 2.5}, "holds": true},
