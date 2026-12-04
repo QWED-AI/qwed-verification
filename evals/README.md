@@ -63,6 +63,12 @@ Add an object to the file for its engine in `cases/`:
 - `source` names the advisory or issue a case comes from, when there is one.
 - Changing the `holds` of an existing case needs its reason in the pull
   request: flipping an answer is the one way to hide a false accept.
+- QWED Security notes on the pull request any case it removes, and any change
+  to a case's `holds`, `check` or `input` (`case_files` in `.qwed.yml`, read
+  from the base branch, so a pull request cannot turn it off for itself). The
+  note is advisory: it does not block the merge, it makes the change visible.
+  A case file over 100,000 characters is named but not compared, so split a
+  file before it gets that large.
 
 Every advisory that showed a false `VERIFIED` in these engines has its
 reproduction here, so the bug stays fixed. When a false accept is found,
