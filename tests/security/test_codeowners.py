@@ -29,6 +29,8 @@ RULES = [
     "/pytest.ini",
     "/sonar-project.properties",
     "/.gitattributes",
+    "/.coderabbit.yaml",
+    "/QWED_RULES.md",
     "/pyproject.toml",
     "/requirements.in",
     "/requirements.txt",
@@ -67,6 +69,7 @@ NOT_COVERED = [
     "src/qwed_new/core/batch.py",
     "tests/test_evals.py",
     "docs/README.md",
+    "GOVERNANCE.md",  # documents, but does not decide, how changes are made
     "evals.md",  # not the evals/ folder
     "sdk-ts/evals/cases/sql.json",  # an evals/ folder that is not at the root
     "sub/.qwed.yml",  # the wildcard is root-anchored too

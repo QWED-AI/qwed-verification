@@ -27,9 +27,12 @@
 /pytest.ini @rahuldass19
 /sonar-project.properties @rahuldass19
 
-# How a diff is shown to its reviewer: an attribute such as
-# linguist-generated or -diff can fold a file away in the pull request.
+# How a change is reviewed: an attribute such as linguist-generated or
+# -diff can fold a file away in the pull request; the review bot's path
+# instructions; and the enforcement rules reviewers and bots judge by.
 /.gitattributes @rahuldass19
+/.coderabbit.yaml @rahuldass19
+/QWED_RULES.md @rahuldass19
 
 # Dependencies and package manifests.
 /pyproject.toml @rahuldass19
