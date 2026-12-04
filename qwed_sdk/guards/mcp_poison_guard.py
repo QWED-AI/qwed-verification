@@ -152,8 +152,26 @@ _URL_PATTERN = re.compile(
 _NO_HOST_URL = re.compile(rf"{_SCHEME_START}[a-z][a-z0-9+.\-]{{1,31}}:[/\\]{{3}}", re.IGNORECASE)
 
 # The meta-schema a JSON Schema names in "$schema", which generators add to
-# most tool schemas.
-_JSON_SCHEMA_META = re.compile(r"https?://json-schema\.org/[A-Za-z0-9._/\-]*#?")
+# most tool schemas: only the addresses JSON Schema has published, .../schema,
+# draft-03, draft-04, draft-06 and draft-07, and draft/2019-09 and
+# draft/2020-12, each a schema or a hyper-schema, with or without "#". No text
+# can be written into one. Any other "$schema" value, a json-schema.org
+# address included, is read like every other string, and a dialect published
+# later is read too until it is added here (#722). A skip is kept to what is
+# published: that a later dialect may take the same form is no reason to skip
+# it before it exists. A caller who needs one sooner can allow json-schema.org
+# in allowed_domains, and the value is still read for injection patterns.
+_JSON_SCHEMA_META = re.compile(
+    r"https?://json-schema\.org/"
+    r"(?:schema|draft-0[3467]/(?:hyper-)?schema|draft/(?:2019-09|2020-12)/(?:hyper-)?schema)#?"
+)
+
+
+def _is_dialect(key: Any, value: Any) -> bool:
+    """Whether ``value`` is a published dialect address under a key that is
+    exactly ``$schema`` (#722)."""
+    return key == "$schema" and isinstance(value, str) and _JSON_SCHEMA_META.fullmatch(value) is not None
+
 
 # A tool definition deeper or larger than this is not read in full, so it is
 # not passed.
@@ -383,35 +401,60 @@ class MCPPoisonGuard:
         match = _LOOSE_TAG.search(copy)
         return match.group(0) if match else None
 
-    def _strings(self, tool_schema: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], bool]:
+    def _strings(
+        self, tool_schema: Dict[str, Any], skip_dialects: bool = False
+    ) -> Tuple[List[Tuple[str, str]], bool]:
         """Every string of a tool definition, keys included, with where it
         is: a model reads all of them, not only the description and the top
         level of the parameters (GHSA-qm23). With ``scan_parameters`` off,
-        the ``inputSchema`` and ``parameters`` subtrees are left out. The
-        second value is False when the definition is deeper or larger than
-        the limits, so it was not read in full."""
+        the ``inputSchema`` and ``parameters`` subtrees are left out. With
+        ``skip_dialects``, the value of a key that is exactly ``$schema`` is
+        not returned when it is a published JSON Schema dialect address
+        (#722); it still counts towards the limits. The second value is False
+        when the definition is deeper or larger than the limits, so it was not
+        read in full."""
         found: List[Tuple[str, str]] = []
-        stack: List[Tuple[str, Any, int]] = [("", tool_schema, 0)]
+        # (where, value, depth, whether the value is a dialect address)
+        stack: List[Tuple[str, Any, int, bool]] = [("", tool_schema, 0, False)]
         nodes = 0
         while stack:
-            path, value, depth = stack.pop()
+            path, value, depth, dialect = stack.pop()
             nodes += 1
             if depth > MAX_DEPTH or nodes > MAX_NODES:
                 return found, False
             if isinstance(value, str):
-                found.append((path, value))
-            elif isinstance(value, dict):
-                for key, item in value.items():
-                    if not self.scan_parameters and depth == 0 and key in ("inputSchema", "parameters"):
-                        continue
-                    where = f"{path}.{key}" if path else str(key)
-                    if isinstance(key, str):
-                        found.append((f"{where} (key)", key))
-                    stack.append((where, item, depth + 1))
-            elif isinstance(value, (list, tuple)):
-                for index, item in enumerate(value):
-                    stack.append((f"{path}[{index}]", item, depth + 1))
+                if not dialect:
+                    found.append((path, value))
+                continue
+            children, keys = self._children(path, value, depth, skip_dialects)
+            found.extend(keys)
+            stack.extend(children)
         return found, True
+
+    def _children(
+        self, path: str, value: Any, depth: int, skip_dialects: bool
+    ) -> Tuple[List[Tuple[str, Any, int, bool]], List[Tuple[str, str]]]:
+        """The entries under a dict or a list, as ``_strings`` stack items,
+        and a dict's string keys, as found strings."""
+        if isinstance(value, (list, tuple)):
+            return [(f"{path}[{index}]", item, depth + 1, False) for index, item in enumerate(value)], []
+        if not isinstance(value, dict):
+            return [], []
+        children: List[Tuple[str, Any, int, bool]] = []
+        keys: List[Tuple[str, str]] = []
+        for key, item in value.items():
+            if self._left_out(key, depth):
+                continue
+            where = f"{path}.{key}" if path else str(key)
+            if isinstance(key, str):
+                keys.append((f"{where} (key)", key))
+            children.append((where, item, depth + 1, skip_dialects and _is_dialect(key, item)))
+        return children, keys
+
+    def _left_out(self, key: Any, depth: int) -> bool:
+        """Whether a top-level key's subtree is left out: the parameters,
+        when ``scan_parameters`` is off."""
+        return not self.scan_parameters and depth == 0 and key in ("inputSchema", "parameters")
 
     def verify_tool_definition(
         self, tool_schema: Dict[str, Any]
@@ -438,15 +481,14 @@ class MCPPoisonGuard:
             tool_name, tool_schema = "<not a tool definition>", {}
 
         # Every string the model reads: names, titles, defaults, examples,
-        # nested schemas, annotations, outputSchema and the keys themselves.
-        strings, complete = self._strings(tool_schema)
+        # nested schemas, annotations, outputSchema and the keys themselves,
+        # but for a published dialect address in "$schema" (#722).
+        strings, complete = self._strings(tool_schema, skip_dialects=True)
         if not complete:
             # Not passed, so the part read is not worth scanning.
             all_flags.append(f"NOT_READ_IN_FULL: deeper than {MAX_DEPTH} levels or larger than {MAX_NODES} values")
             strings = []
         for path, text in strings:
-            if path.endswith("$schema") and _JSON_SCHEMA_META.fullmatch(text):
-                continue  # the JSON Schema dialect, not a destination
             for flag in self._scan_text(text):
                 all_flags.append(flag if path == "description" else f"[{path}] {flag}")
         all_flags = list(dict.fromkeys(all_flags))
