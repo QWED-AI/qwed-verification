@@ -77,3 +77,8 @@ def test_ensure_lookup_secret_rejects_existing_equal_to_jwt(monkeypatch):
 
     with pytest.raises(RuntimeError, match="must differ"):
         ensure_lookup_secret()
+
+
+def test_ensure_jwt_secret_keeps_an_existing_value_of_any_length(monkeypatch):
+    monkeypatch.setenv("QWED_JWT_SECRET_KEY", "x" * 64)
+    assert ensure_jwt_secret() == "x" * 64
