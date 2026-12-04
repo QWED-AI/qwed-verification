@@ -1,0 +1,48 @@
+# Code owners for the files that decide how QWED is checked and released
+# (#703). A pull request that touches one of these paths asks for the
+# owner's review. Whether that review is required is a repository rule, set
+# in the repository settings.
+#
+# Every path starts with / so it matches from the repository root only.
+# tests/security/test_codeowners.py checks that each line names a path that
+# exists and that the paths in #703 stay covered.
+
+# CI and workflows, including this file.
+/.github/ @rahuldass19
+/.circleci/ @rahuldass19
+/.buildkite/ @rahuldass19
+
+# The soundness eval and the boundary check.
+/evals/ @rahuldass19
+/scripts/ @rahuldass19
+
+# QWED Security's policy for this repository.
+/.qwed.* @rahuldass19
+
+# Security tests, and what decides which tests run and how.
+/tests/security/ @rahuldass19
+/conftest.py @rahuldass19
+/tests/conftest.py @rahuldass19
+/pytest.ini @rahuldass19
+/sonar-project.properties @rahuldass19
+
+# How a diff is shown to its reviewer: an attribute such as
+# linguist-generated or -diff can fold a file away in the pull request.
+/.gitattributes @rahuldass19
+
+# Dependencies and package manifests.
+/pyproject.toml @rahuldass19
+/requirements.in @rahuldass19
+/requirements.txt @rahuldass19
+/requirements-server.txt @rahuldass19
+/sdk-ts/package.json @rahuldass19
+/sdk-ts/package-lock.json @rahuldass19
+/sdk-go/go.mod @rahuldass19
+/sdk-rust/Cargo.toml @rahuldass19
+
+# The published images and the GitHub Action.
+/Dockerfile @rahuldass19
+/.dockerignore @rahuldass19
+/docker/ @rahuldass19
+/action.yml @rahuldass19
+/action_entrypoint.py @rahuldass19
