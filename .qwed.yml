@@ -25,3 +25,12 @@ suppressions:
   - pattern=os-system reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
   - pattern=subprocess-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
   - pattern=bind-all-interfaces reason=false-positive path=Dockerfile expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+
+# Eval case files (#702): for each case file a pull request touches, QWED
+# Security compares the merge base's cases with the head's, by id, and notes
+# in its report a case that is removed or whose known answer (holds, check
+# or input) changes. The note is advisory and never changes the verdict; it
+# is there so the reviewer sees it. claim and source describe a case and are
+# not compared.
+case_files:
+  - path=evals/cases/*.json id=id answers=holds,check,input
