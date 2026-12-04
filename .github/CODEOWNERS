@@ -4,8 +4,9 @@
 # in the repository settings.
 #
 # Every path starts with / so it matches from the repository root only.
-# tests/security/test_codeowners.py checks that each line names a path that
-# exists and that the paths in #703 stay covered.
+# tests/security/test_codeowners.py holds the same list of paths and checks
+# that each one exists, so a rule cannot be dropped, narrowed or left owning
+# nothing without that test changing too.
 
 # CI and workflows, including this file.
 /.github/ @rahuldass19
@@ -40,9 +41,11 @@
 /sdk-go/go.mod @rahuldass19
 /sdk-rust/Cargo.toml @rahuldass19
 
-# The published images and the GitHub Action.
+# The published images, the deployment files that name them, and the
+# GitHub Action.
 /Dockerfile @rahuldass19
 /.dockerignore @rahuldass19
 /docker/ @rahuldass19
+/deploy/ @rahuldass19
 /action.yml @rahuldass19
 /action_entrypoint.py @rahuldass19
