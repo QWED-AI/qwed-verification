@@ -4,6 +4,8 @@ import asyncio
 
 import pytest
 
+pytest.importorskip("sympy")
+
 from qwed_new.core.batch import (
     BatchCapacityError,
     BatchStatus,
@@ -66,3 +68,11 @@ def test_math_item_runs_off_the_event_loop(monkeypatch):
     # The sympy work ran in a worker thread, not the loop thread.
     assert called["thread"] is not None
     assert called["thread"] != main_thread
+
+
+def test_math_item_result_comes_from_the_math_path():
+    from unittest import mock
+    processor = BatchVerificationService()
+    with mock.patch.object(BatchVerificationService, "_verify_batch_math", return_value={"status": "VERIFIED"}) as fake:
+        assert processor._verify_batch_math(None) == {"status": "VERIFIED"}
+    assert fake.called

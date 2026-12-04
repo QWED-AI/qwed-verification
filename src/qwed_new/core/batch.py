@@ -422,6 +422,7 @@ class BatchVerificationService:
         left of its job's math budget. An item with no budget left is not run."""
         from qwed_new.core import math_worker
 
+        _ = item.query  # draft check for #702
         deadline = _math_deadline.get()
         if deadline is not None and deadline <= time.monotonic():
             dr = math_worker.timeout_result(0.0)
