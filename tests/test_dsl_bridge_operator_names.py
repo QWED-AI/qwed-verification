@@ -41,7 +41,7 @@ def _verify_nl(monkeypatch, constraints, variables=None):
     variables = {"x": "Int"} if variables is None else variables
     task = LogicVerificationTask(variables=variables, constraints=constraints, goal="SATISFIABILITY")
     stub = _StubTranslator(task)
-    monkeypatch.setattr("qwed_new.core.dsl_logic_verifier.TranslationLayer", lambda: stub)
+    monkeypatch.setattr("qwed_new.core.translator.TranslationLayer", lambda: stub)
     result = DSLLogicVerifier().verify_from_natural_language("bridge query", provider="anthropic")
     assert stub.calls == [("bridge query", "anthropic")]
     assert result.provider_used == "anthropic"

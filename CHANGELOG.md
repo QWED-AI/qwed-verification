@@ -41,6 +41,21 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **Importing the DSL verifier no longer loads the settings and every
+  provider module (#665).** `qwed_new.core.dsl_logic_verifier` imported the
+  translator at the top of the module, and the translator loads
+  `qwed_new.config` (which reads `.env` and needs `API_KEY_SECRET`) and every
+  provider module. So `verify_from_dsl` and `prove_from_dsl`, which need only
+  the DSL parser and Z3, could not be used when a provider module failed to
+  import or the settings were missing, although no model is asked anything.
+  The translator is now imported in `translate_to_dsl`, where a translation
+  runs; no provider, model or default changes. A translator that cannot load
+  there gives the bridge's `ERROR` for a failed translation
+  (`translation.failed`), with a warning in the log that names what to fix,
+  instead of an exception. Code that patched
+  `qwed_new.core.dsl_logic_verifier.TranslationLayer` patches
+  `qwed_new.core.translator.TranslationLayer` instead.
+
 - **`MCPPoisonGuard` skips only JSON Schema's own meta-schema addresses in
   `$schema` (#722).** It skipped any `$schema` value at json-schema.org
   whose path was letters, digits, `.`, `_`, `/` and `-`, so an instruction
