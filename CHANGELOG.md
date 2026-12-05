@@ -30,6 +30,14 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   https://github.com/QWED-AI/qwed-verification/.github/workflows/eval.yml@refs/heads/main`.
   The report's `commit` is now the commit of the engines' checkout, read
   before `GITHUB_SHA`. The steps are in `evals/README.md`.
+- **With sqlglot 30.38.0 or later, an Oracle filter operand on `USER` or
+  `UID` is refused under another constraint.** sqlglot 30.38.0 reads them
+  as the session's user and its id, no longer as column names. A query such
+  as `SELECT id FROM users WHERE id = 5 OR user = 'SCOTT'` is still
+  `BLOCKED`, now as `sql_verifier.unevaluated_predicate` (a filter that
+  reads no column and cannot be worked out) instead of
+  `sql_verifier.unrestricted_or`. Nothing in QWED changed; code that reads
+  `constraint_id` sees the new value.
 
 ### Fixed
 
