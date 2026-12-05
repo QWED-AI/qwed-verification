@@ -6,6 +6,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **A release is published only after its soundness eval report passes
+  (#705).** The report (`eval-results.json`) was added to a release after it
+  was published, by a workflow that ran alongside the ones that publish to
+  PyPI, npm, crates.io and Docker Hub; a failing eval showed only as a red
+  run, and `--clobber` replaced an earlier report without a trace. Now the
+  release is a draft first: `eval.yml`, run from `main` with the draft's tag,
+  runs the eval on the draft's commit, attests the report with
+  `actions/attest-build-provenance` and attaches it, and never replaces one.
+  On publishing, `eval-gate.yml` checks that `eval.yml` on `main` attested
+  the report on a GitHub-hosted runner, and that it is for the release's own
+  commit with at least one case, no false accepts and no errors; the PyPI,
+  npm, crates.io, Docker Hub and Go tag jobs wait for it. Check a release's
+  report with `gh attestation verify eval-results.json --repo
+  QWED-AI/qwed-verification --cert-identity
+  https://github.com/QWED-AI/qwed-verification/.github/workflows/eval.yml@refs/heads/main`.
+  The report's `commit` is now the commit that was checked out, read before
+  `GITHUB_SHA`. The steps are in `evals/README.md`.
+
 ### Fixed
 
 - **`MCPPoisonGuard` skips only JSON Schema's own meta-schema addresses in

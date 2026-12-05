@@ -163,11 +163,19 @@ def _git_dirs(top: Path) -> List[Path]:
 
 
 def _commit() -> str | None:
-    """The commit under test: GITHUB_SHA in CI, else read from git's files without starting a process."""
-    if os.environ.get("GITHUB_SHA"):
-        return os.environ["GITHUB_SHA"]
+    """The commit under test: the checkout's HEAD, else GITHUB_SHA.
+
+    The checkout comes first because it is the code that ran. For a release,
+    eval.yml checks out the release's commit while GITHUB_SHA names the
+    commit of the branch the workflow started on (#705).
+    """
+    return _checkout_head(ROOT.parent) or os.environ.get("GITHUB_SHA") or None
+
+
+def _checkout_head(top: Path) -> str | None:
+    """The commit checked out at ``top``, read from git's files without starting a process."""
     try:
-        dirs = _git_dirs(ROOT.parent)
+        dirs = _git_dirs(top)
         head = (dirs[0] / "HEAD").read_text(encoding="utf-8").strip()
         if not head.startswith("ref: "):
             return head
@@ -181,7 +189,7 @@ def _commit() -> str | None:
                     if line.endswith(" " + ref):
                         return line.split(" ", 1)[0]
     except OSError:
-        # Best effort: outside a readable git checkout the report has no commit.
+        # Not a readable git checkout: _commit falls back to GITHUB_SHA.
         return None
     return None
 

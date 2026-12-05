@@ -30,7 +30,20 @@ env:
   IMAGE_NAME: qwedai/qwed-verification
 
 jobs:
+  # A release's image is pushed only if its eval report passes (eval-gate.yml;
+  # eval.yml says how a release gets its report).
+  eval-gate:
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/eval-gate.yml
+    permissions:
+      contents: read
+      attestations: read
+
   build-and-push:
+    needs: eval-gate
+    # A push to main or a manual run has no release to check: the gate is
+    # skipped there, and the image is built as before.
+    if: ${{ !cancelled() && (needs.eval-gate.result == 'success' || (needs.eval-gate.result == 'skipped' && github.event_name != 'release')) }}
     runs-on: ubuntu-latest
     environment: dockerhub
     steps:

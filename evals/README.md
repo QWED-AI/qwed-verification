@@ -40,8 +40,31 @@ true claim it cannot prove is held, not passed. The report shows how many.
 - `statuses`: how many `VERIFIED`, `UNVERIFIABLE` and `BLOCKED` results came back
 - `cases`: every claim with its status and outcome
 
-`.github/workflows/eval.yml` runs it on every release and attaches
-`eval-results.json` to the GitHub release.
+### The report of a release
+
+Each release carries its own report, made before the release is published:
+
+1. Create the release as a draft, with a commit (not a branch) as its target.
+2. Run `.github/workflows/eval.yml` from `main` with the draft's tag
+   (Actions > Soundness eval > Run workflow, or
+   `gh workflow run eval.yml -f tag=vX.Y.Z`). It runs the eval on the draft's
+   commit, attests `eval-results.json` and attaches it to the draft. A report
+   is never replaced: to run it again, delete the report from the draft first.
+3. Publish the release.
+
+The workflows that publish to PyPI, npm, crates.io and Docker Hub, and the one
+that tags the Go SDK, first run `.github/workflows/eval-gate.yml`. It stops
+them unless the release carries a report that `eval.yml` on `main` attested,
+for the release's own commit, with at least one case, no false accepts and no
+errors (`python -m evals.release_check report`).
+
+Anyone can check where a release's report came from:
+
+```bash
+gh release download vX.Y.Z --repo QWED-AI/qwed-verification --pattern eval-results.json
+gh attestation verify eval-results.json --repo QWED-AI/qwed-verification \
+  --cert-identity https://github.com/QWED-AI/qwed-verification/.github/workflows/eval.yml@refs/heads/main
+```
 
 ## Adding a case
 
