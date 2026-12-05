@@ -49,7 +49,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   the DSL parser and Z3, could not be used when a provider module failed to
   import or the settings were missing, although no model is asked anything.
   The translator is now imported in `translate_to_dsl`, where a translation
-  runs; no provider, model or default changes. Code that patched
+  runs; no provider, model or default changes. A translator that cannot load
+  there gives the bridge's `ERROR` for a failed translation
+  (`translation.failed`), with a warning in the log that names what to fix,
+  instead of an exception. Code that patched
   `qwed_new.core.dsl_logic_verifier.TranslationLayer` patches
   `qwed_new.core.translator.TranslationLayer` instead.
 

@@ -844,10 +844,24 @@ class DSLLogicVerifier:
         provider_label = None if provider is None else self._provider_label(provider)
         resolved_provider = provider_label
         # Here, not at the top of the module (#665): only a translation needs
-        # the settings and the provider modules.
-        from qwed_new.core.translator import TranslationLayer
+        # the settings and the provider modules. A translator that cannot
+        # load (a setting missing, a provider module that cannot be imported)
+        # is a failed translation, returned like any other, not raised: no
+        # model was asked anything. The cause is named here, not by cause_of,
+        # which imports the translator itself.
+        try:
+            from qwed_new.core.translator import TranslationLayer
 
-        translator = TranslationLayer()
+            translator = TranslationLayer()
+        except Exception:
+            # The log names what to fix; the caller reads only the cause.
+            logger.warning("Logic translation stopped: the translator could not load", exc_info=True)
+            return None, None, resolved_provider, DSLVerificationResult(
+                status="ERROR",
+                error="LLM translation failed",
+                provider_used=resolved_provider,
+                constraint_id=TRANSLATION_FAILED,
+            ), None, None, None
         translation = None
         # Set once the model has answered: an error after that is the DSL
         # step refusing what it wrote, BLOCKED as before, not a translation
