@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import pkgutil
+import site
 import subprocess
 import sys
 from pathlib import Path
@@ -45,6 +46,11 @@ STOPPED = "the translator could not load"
 def _fresh(code: str, folder: Path) -> subprocess.CompletedProcess:
     env = {name: value for name, value in os.environ.items() if name not in SETTINGS}
     env["PYTHONPATH"] = str(SRC)
+    # The settings also read ~/.qwed/.env, and override the environment with
+    # it: the empty folder is home too, so a developer's own file cannot
+    # bring the secrets back. User site-packages stay where they were.
+    env["HOME"] = env["USERPROFILE"] = str(folder)
+    env["PYTHONUSERBASE"] = site.getuserbase()
     result = subprocess.run([sys.executable, "-c", code], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     return result
@@ -90,12 +96,17 @@ def test_a_missing_setting_is_a_failed_translation_not_an_exception(tmp_path):
     # and only the log names the setting to fix.
     code = (
         "import json\n"
+        "from pathlib import Path\n"
         "from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier\n"
         f"result = DSLLogicVerifier().verify_from_natural_language({QUESTION!r})\n"
         "print(json.dumps([result.status, result.constraint_id, result.error]))\n"
+        "print(Path.home())\n"
     )
     result = _fresh(code, tmp_path)
-    assert json.loads(result.stdout) == FAILED_TRANSLATION
+    outcome, home = result.stdout.splitlines()
+    # Home is the empty folder, so no ~/.qwed/.env of the developer's was read.
+    assert Path(home).resolve() == tmp_path.resolve()
+    assert json.loads(outcome) == FAILED_TRANSLATION
     assert STOPPED in result.stderr
     assert "API_KEY_SECRET" in result.stderr
     assert "API_KEY_SECRET" not in result.stdout
