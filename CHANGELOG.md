@@ -6,6 +6,39 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **A release's packages are published only after its soundness eval
+  report passes (#705).** The report (`eval-results.json`) was added to a
+  release after it was published, by a workflow that ran alongside the ones
+  that publish to PyPI, npm, crates.io and Docker Hub; a failing eval showed
+  only as a red run, and `--clobber` replaced an earlier report without a
+  trace. Now the release is a draft first. `eval.yml`, run from `main` with
+  the draft's tag, runs `main`'s evaluator and cases on the engines of the
+  draft's commit, with read access only; then, in a separate job that runs
+  none of the release's code, it checks the report, attests it with
+  `actions/attest-build-provenance` and attaches it, and never replaces one.
+  A failing report is not attached. On publishing, `eval-gate.yml` checks,
+  with the checker from `main`, that `eval.yml` on `main` attested the report
+  on a GitHub-hosted runner, and that it is for the release's own commit,
+  with at least one case, an outcome the runner gives for every case, totals
+  that agree with the cases, no false accepts and no errors; the PyPI, npm,
+  crates.io, Docker Hub and Go tag jobs wait for it. The GitHub release
+  itself is public as soon as it is published, so the report is made on the
+  draft first. Check a release's report with `gh attestation verify
+  eval-results.json --repo QWED-AI/qwed-verification --cert-identity
+  https://github.com/QWED-AI/qwed-verification/.github/workflows/eval.yml@refs/heads/main`.
+  The report's `commit` is now the commit of the engines' checkout, read
+  before `GITHUB_SHA`. The steps are in `evals/README.md`.
+- **With sqlglot 30.38.0 or later, an Oracle filter operand on `USER` or
+  `UID` is refused under another constraint.** sqlglot 30.38.0 reads them
+  as the session's user and its id, no longer as column names. A query such
+  as `SELECT id FROM users WHERE id = 5 OR user = 'SCOTT'` is still
+  `BLOCKED`, now as `sql_verifier.unevaluated_predicate` (a filter that
+  reads no column and cannot be worked out) instead of
+  `sql_verifier.unrestricted_or`. Nothing in QWED changed; code that reads
+  `constraint_id` sees the new value.
+
 ### Fixed
 
 - **`MCPPoisonGuard` skips only JSON Schema's own meta-schema addresses in

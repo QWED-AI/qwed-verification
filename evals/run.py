@@ -162,12 +162,35 @@ def _git_dirs(top: Path) -> List[Path]:
     return dirs
 
 
-def _commit() -> str | None:
-    """The commit under test: GITHUB_SHA in CI, else read from git's files without starting a process."""
-    if os.environ.get("GITHUB_SHA"):
-        return os.environ["GITHUB_SHA"]
+def _engines_checkout() -> Path | None:
+    """The checkout of the engines under test: the repository the imported
+    qwed_new package comes from (src/qwed_new/__init__.py), or None if it
+    cannot be imported."""
     try:
-        dirs = _git_dirs(ROOT.parent)
+        import qwed_new
+    except ImportError:
+        return None
+    return Path(qwed_new.__file__).resolve().parents[2]
+
+
+def _commit() -> str | None:
+    """The commit under test: the HEAD of the engines' checkout, else GITHUB_SHA.
+
+    The engines' checkout comes first because it is the code that was
+    checked. For a release, eval.yml runs main's evaluator and cases on the
+    release commit's engines, while GITHUB_SHA names the main commit the
+    workflow started on (#705). An installed wheel has no checkout, and
+    GITHUB_SHA is used.
+    """
+    checkout = _engines_checkout()
+    head = _checkout_head(checkout) if checkout is not None else None
+    return head or os.environ.get("GITHUB_SHA") or None
+
+
+def _checkout_head(top: Path) -> str | None:
+    """The commit checked out at ``top``, read from git's files without starting a process."""
+    try:
+        dirs = _git_dirs(top)
         head = (dirs[0] / "HEAD").read_text(encoding="utf-8").strip()
         if not head.startswith("ref: "):
             return head
@@ -181,7 +204,7 @@ def _commit() -> str | None:
                     if line.endswith(" " + ref):
                         return line.split(" ", 1)[0]
     except OSError:
-        # Best effort: outside a readable git checkout the report has no commit.
+        # Not a readable git checkout: _commit falls back to GITHUB_SHA.
         return None
     return None
 

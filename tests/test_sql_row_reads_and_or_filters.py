@@ -25,6 +25,7 @@ every row or a protected column:
 import time
 
 import pytest
+import sqlglot
 from sqlglot import exp
 
 from qwed_new.core.diagnostics import admission_decision
@@ -32,6 +33,7 @@ from qwed_new.core.sql_verifier import SQLVerifier
 
 CONSTRAINT_AMBIGUOUS_TOKENIZATION = "sql_verifier.ambiguous_tokenization"
 CONSTRAINT_MALICIOUS = "sql_verifier.malicious"
+CONSTRAINT_UNEVALUATED_PREDICATE = "sql_verifier.unevaluated_predicate"
 CONSTRAINT_UNRESTRICTED_OR = "sql_verifier.unrestricted_or"
 
 DDL = (
@@ -114,7 +116,6 @@ def test_an_or_operand_that_restricts_no_column_is_refused(query):
     # In Oracle '' is NULL.
     ("SELECT id FROM users WHERE id = 5 OR '' IS NULL", "oracle"),
     ("SELECT id FROM users WHERE id = 5 OR current_role = 'app'", "postgres"),
-    ("SELECT id FROM users WHERE id = 5 OR user = 'SCOTT'", "oracle"),
     # Filters outside WHERE, HAVING and ON.
     ("SELECT id FROM users PREWHERE id = 5 OR name LIKE '%'", "clickhouse"),
     ("SELECT id FROM users QUALIFY id = 5 OR name LIKE '%'", "snowflake"),
@@ -142,7 +143,6 @@ def test_a_negated_predicate_restricts_nothing(node):
 @pytest.mark.parametrize("query, dialect", [
     ('SELECT id FROM users WHERE id = 5 OR "zz" = \'zz\'', "sqlite"),
     ("SELECT id FROM users WHERE id = 5 OR current_role = 'app'", "postgres"),
-    ("SELECT id FROM users WHERE id = 5 OR user = 'SCOTT'", "oracle"),
     ("SELECT id FROM users WHERE id = 1 OR sessiontimezone = '+00:00'", "oracle"),
     ("SELECT id FROM users WHERE id = 5 OR name = 'x'", "sqlite"),
     ("SELECT id FROM users WHERE id = 5 OR id = id + 0", "sqlite"),
@@ -156,6 +156,29 @@ def test_without_a_schema_operands_must_restrict_one_same_column(query, dialect)
     # operand must restrict the same one: the query then reads no more than
     # listing values for that one expression would.
     assert _verdict(query, dialect, None) == UNRESTRICTED_VERDICT
+
+
+def _oracle_reads_as_a_session_value(probe):
+    # sqlglot 30.38 reads Oracle's USER and UID as the session's user and its
+    # id (exp.CurrentUser, exp.CurrentUserId); earlier releases read them as
+    # column names. pyproject.toml accepts both.
+    return not isinstance(sqlglot.parse_one(probe, read="oracle").expressions[0], exp.Column)
+
+
+@pytest.mark.parametrize("schema", [DDL, None], ids=["with a schema", "without a schema"])
+@pytest.mark.parametrize(
+    ("query", "probe"),
+    [
+        ("SELECT id FROM users WHERE id = 5 OR user = 'SCOTT'", "SELECT user"),
+        ("SELECT id FROM users WHERE id = 5 OR uid = 0", "SELECT uid"),
+    ],
+)
+def test_oracle_session_values_restrict_nothing_however_sqlglot_reads_them(query, probe, schema):
+    # Read as a column, the name is one the engine reads as a value, so the
+    # operand restricts no column. Read as the session value, the operand
+    # reads no column and cannot be worked out. Refused either way.
+    constraint = CONSTRAINT_UNEVALUATED_PREDICATE if _oracle_reads_as_a_session_value(probe) else CONSTRAINT_UNRESTRICTED_OR
+    assert _verdict(query, "oracle", schema) == ("BLOCKED", "BLOCKED", constraint)
 
 
 @pytest.mark.parametrize("query, dialect", [

@@ -1,0 +1,49 @@
+name: Release eval gate
+
+# Called on a published release by publish.yml, publish-sdks.yml and
+# docker-publish.yml, before they publish packages, images or the Go tag
+# (#705). It passes only if the release carries eval-results.json, eval.yml
+# on main attested that file on a GitHub-hosted runner, and the report is for
+# the release's own commit, ran at least one case, and has no false accepts
+# and no errors. The GitHub release itself is public once it is published;
+# the gate holds back what is published from it. eval.yml says how a release
+# gets its report.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  eval-report:
+    name: Check the release's eval report
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read       # download the release's report
+      attestations: read   # read the report's attestation
+    steps:
+      # The checker comes from main, not from the release under check; the
+      # release's commit reaches it only as data (GITHUB_SHA).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: main
+      - name: Download the report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # On a release event, the release's tag.
+          TAG: ${{ github.ref_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern eval-results.json --dir "$RUNNER_TEMP/eval"
+      - name: Check that eval.yml on main made it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify "$RUNNER_TEMP/eval/eval-results.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --cert-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/eval.yml@refs/heads/main" \
+            --source-ref refs/heads/main \
+            --deny-self-hosted-runners
+      - name: Check the report
+        # On a release event, GITHUB_SHA is the commit the release's tag
+        # names; a reusable workflow sees its caller's.
+        run: python3 -m evals.release_check report --report "$RUNNER_TEMP/eval/eval-results.json" --commit "$GITHUB_SHA"

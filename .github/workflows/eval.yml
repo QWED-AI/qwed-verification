@@ -1,52 +1,155 @@
 name: Soundness eval
 
-# Runs evals/ on every release and attaches the report (eval-results.json) to
-# the release, so each published version carries its own numbers. The same
-# cases gate every pull request through tests/test_evals.py in ci.yml.
+# Runs evals/ and keeps the report (eval-results.json) as a workflow artifact.
+# The same cases gate every pull request through tests/test_evals.py in ci.yml.
+#
+# A release gets its report before it is published (#705):
+#   1. Create the release as a draft, with a commit (not a branch) as its
+#      target.
+#   2. Run this workflow from main with the draft's tag: Actions > Soundness
+#      eval > Run workflow, or `gh workflow run eval.yml -f tag=vX.Y.Z`. It
+#      runs main's evaluator and cases on the engines of the draft's commit,
+#      and only if the report passes, attests it and attaches it to the
+#      draft. A report is never replaced: to run it again, delete the report
+#      from the draft first.
+#   3. Publish the release. The GitHub release is public from then on.
+#      publish.yml, publish-sdks.yml and docker-publish.yml publish packages,
+#      images and the Go tag only if the release carries a report that this
+#      workflow on main attested, for the release's own commit, with no false
+#      accepts and no errors (eval-gate.yml).
+# GitHub sends no release event for a draft, so a release never starts this
+# workflow on its own.
+#
+# The three jobs keep the code under check away from the credentials that
+# sign: `draft` and `attest` run only main's code and GitHub's actions; `eval`
+# installs and runs the release's code with read access only.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the draft release to evaluate (vX.Y.Z). Leave empty to run on the chosen branch and keep the report as an artifact only."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  eval:
+  draft:
+    name: Find the draft release
+    if: inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # gh release upload
+      contents: write  # only a token that can push sees draft releases
+    outputs:
+      sha: ${{ steps.find.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0  # to check that the draft's commit is on main
+      - name: Find the draft and its commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Passed as data, never expanded into the script; release_check
+          # refuses anything but vX.Y.Z before the tag is used.
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main for a release: the publish workflows accept only a report that eval.yml on main attested."
+            exit 1
+          fi
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          sha=$(python3 -m evals.release_check draft --tag "$TAG" --releases "$RUNNER_TEMP/releases.json")
+          if ! git merge-base --is-ancestor "$sha" HEAD; then
+            echo "::error::The draft's commit $sha is not on main."
+            exit 1
+          fi
+          # A release runs the publishing workflows of its own commit. One
+          # from before the gate would publish without reading the report.
+          if ! git cat-file -e "$sha:.github/workflows/eval-gate.yml"; then
+            echo "::error::The draft's commit $sha predates eval-gate.yml: its publishing workflows would not check the report."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  eval:
+    name: Run the eval
+    needs: draft
+    # Without a tag, `draft` is skipped and the eval runs on the chosen branch.
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || (inputs.tag == '' && needs.draft.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # The evaluator and the cases: the branch this run started on (main,
+      # for a release), never the commit under check.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: evaluator
+      # The engines under check.
+      - name: Check out the commit to evaluate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.draft.outputs.sha || github.sha }}
+          path: release
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
-      - name: Install
+      - name: Install the commit to evaluate
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          pip install -e ./release
       - name: Run the eval
-        id: run
+        # From a folder that holds only the evaluator's evals/, so qwed_new
+        # and qwed_sdk are imported from the installed commit under check.
         run: |
-          set +e
+          mkdir "$RUNNER_TEMP/run"
+          cp -R evaluator/evals "$RUNNER_TEMP/run/evals"
+          cd "$RUNNER_TEMP/run"
           python -m evals.run --json
-          echo "code=$?" >> "$GITHUB_OUTPUT"
       - name: Keep the report
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: eval-results
-          path: eval-results.json
-      - name: Attach the report to the release
-        if: github.event_name == 'release'
+          path: ${{ runner.temp }}/run/eval-results.json
+          if-no-files-found: error
+
+  attest:
+    name: Attest the report and attach it to the draft
+    needs: [draft, eval]
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest  # GitHub-hosted: eval-gate.yml refuses a report attested on a self-hosted runner
+    permissions:
+      contents: write      # attach the report to the draft release
+      id-token: write      # sign the report's attestation
+      attestations: write  # store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: eval-results
+          path: ${{ runner.temp }}/eval
+      - name: Check the report
+        env:
+          SHA: ${{ needs.draft.outputs.sha }}
+        run: python3 -m evals.release_check report --report "$RUNNER_TEMP/eval/eval-results.json" --commit "$SHA"
+      - name: Attest the report
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/eval/eval-results.json
+      - name: Attach the report to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        # On a release event GITHUB_REF_NAME is the release tag.
-        run: gh release upload "$GITHUB_REF_NAME" eval-results.json --clobber --repo "$GITHUB_REPOSITORY"
-      - name: Fail on a false accept or an engine error
-        if: steps.run.outputs.code != '0'
-        run: |
-          echo "::error::A claim that does not hold was accepted, or an engine raised. See eval-results.json."
-          exit 1
+          TAG: ${{ inputs.tag }}
+        # No --clobber: if the draft already has a report, this step fails.
+        run: gh release upload "$TAG" "$RUNNER_TEMP/eval/eval-results.json" --repo "$GITHUB_REPOSITORY"
