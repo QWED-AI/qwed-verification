@@ -90,13 +90,15 @@ def test_find_draft_accepts_release_tags(tag):
 )
 def test_find_draft_refuses_anything_but_a_release_tag(tag):
     # The draft exists with exactly this tag, so only the tag check can refuse.
+    pages = [[_release(tag)]]
     with pytest.raises(CheckError, match="is not a release tag"):
-        find_draft([[_release(tag)]], tag)
+        find_draft(pages, tag)
 
 
 def test_a_lookalike_tag_does_not_name_the_release():
+    pages = [[_release("\u047514.0.0")]]
     with pytest.raises(CheckError, match="no release has the tag"):
-        find_draft([[_release("\u047514.0.0")]], "v14.0.0")
+        find_draft(pages, "v14.0.0")
 
 
 @pytest.mark.parametrize(
@@ -213,8 +215,9 @@ def test_the_outcomes_are_those_the_runner_gives():
 
 @pytest.mark.parametrize("commit", ["", SHA.upper(), SHA[:39], SHA + "0", f"{SHA}\n"])
 def test_check_report_needs_the_full_commit_of_the_release(commit):
+    report = _report(commit=commit)
     with pytest.raises(CheckError, match="is not a full commit id"):
-        check_report(_report(commit=commit), commit)
+        check_report(report, commit)
 
 
 @pytest.mark.parametrize("outcome", ["false_accept", "error"])
@@ -255,15 +258,17 @@ def _write(tmp_path, data: bytes) -> Path:
     ],
 )
 def test_load_json_refuses_what_is_not_strict_json(tmp_path, data, reason):
+    path = _write(tmp_path, data)
     with pytest.raises(CheckError, match=re.escape(reason)):
-        load_json(_write(tmp_path, data), 1_000)
+        load_json(path, 1_000)
 
 
 def test_load_json_refuses_a_file_over_its_limit(tmp_path):
     data = json.dumps(_report()).encode()
     assert load_json(_write(tmp_path, data), len(data)) == _report()
+    path = _write(tmp_path, data)
     with pytest.raises(CheckError, match="over the"):
-        load_json(_write(tmp_path, data), len(data) - 1)
+        load_json(path, len(data) - 1)
 
 
 def test_load_json_says_when_the_file_is_missing(tmp_path):
@@ -413,10 +418,12 @@ def test_the_jobs_that_can_write_or_sign_run_none_of_the_release_code(job):
     # release), install nothing and run no eval.
     spec = _workflow("eval.yml")
     for checkout in _checkouts(spec, job):
-        assert "ref" not in checkout["with"] and "path" not in checkout["with"]
+        assert "ref" not in checkout["with"]
+        assert "path" not in checkout["with"]
     for step in _steps(spec, job):
         run_text = step.get("run", "")
-        assert "pip install" not in run_text and "evals.run" not in run_text, step.get("name")
+        assert "pip install" not in run_text, step.get("name")
+        assert "evals.run" not in run_text, step.get("name")
 
 
 def test_the_draft_job_checks_main_and_the_commit():
@@ -495,10 +502,12 @@ def test_a_failing_check_stops_the_job(name, job):
     # `|| true`, `set +e` or continue-on-error would let a refused draft, a
     # report that does not pass or an attestation that does not verify through.
     spec = _workflow(name)
+    assert "continue-on-error" not in spec["jobs"][job], job
     for step in _steps(spec, job):
         assert "continue-on-error" not in step, step.get("name")
         run_text = step.get("run", "")
-        assert "||" not in run_text and "set +e" not in run_text, step.get("name")
+        assert "||" not in run_text, step.get("name")
+        assert "set +e" not in run_text, step.get("name")
 
 
 def test_the_gate_checks_the_attestation_and_then_the_report_with_main_s_checker():
