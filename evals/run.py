@@ -162,14 +162,29 @@ def _git_dirs(top: Path) -> List[Path]:
     return dirs
 
 
-def _commit() -> str | None:
-    """The commit under test: the checkout's HEAD, else GITHUB_SHA.
+def _engines_checkout() -> Path | None:
+    """The checkout of the engines under test: the repository the imported
+    qwed_new package comes from (src/qwed_new/__init__.py), or None if it
+    cannot be imported."""
+    try:
+        import qwed_new
+    except ImportError:
+        return None
+    return Path(qwed_new.__file__).resolve().parents[2]
 
-    The checkout comes first because it is the code that ran. For a release,
-    eval.yml checks out the release's commit while GITHUB_SHA names the
-    commit of the branch the workflow started on (#705).
+
+def _commit() -> str | None:
+    """The commit under test: the HEAD of the engines' checkout, else GITHUB_SHA.
+
+    The engines' checkout comes first because it is the code that was
+    checked. For a release, eval.yml runs main's evaluator and cases on the
+    release commit's engines, while GITHUB_SHA names the main commit the
+    workflow started on (#705). An installed wheel has no checkout, and
+    GITHUB_SHA is used.
     """
-    return _checkout_head(ROOT.parent) or os.environ.get("GITHUB_SHA") or None
+    checkout = _engines_checkout()
+    head = _checkout_head(checkout) if checkout is not None else None
+    return head or os.environ.get("GITHUB_SHA") or None
 
 
 def _checkout_head(top: Path) -> str | None:

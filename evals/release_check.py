@@ -11,10 +11,12 @@ The release workflows run two commands:
 
     python -m evals.release_check report --report eval-results.json --commit SHA
 
-        Checks the report of a published release: it is for the release's
-        own commit, it ran at least one case, and it has no false accepts and
-        no engine errors. eval-gate.yml runs it after ``gh attestation
-        verify`` has checked that eval.yml on main made the file.
+        Checks a release's report: it is for the release's own commit, it
+        ran at least one case, every case has an id and one of the runner's
+        outcomes, the totals agree with the cases, and there are no false
+        accepts and no engine errors. eval.yml runs it before it attests the
+        report, and eval-gate.yml after ``gh attestation verify`` has checked
+        that eval.yml on main made the file. Both run the copy on main.
 
 Each command exits 0 when the check passes, and 1 with the reasons when it
 does not. It reads only the file it is given; it starts no process and makes
@@ -43,7 +45,9 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 MAX_REPORT_BYTES = 10_000_000
 MAX_RELEASES_BYTES = 50_000_000
 
-# Outcomes a release report must not hold (evals/run.py).
+# The outcomes evals/run.py gives a case, and those a release report must not
+# hold. A case with any other outcome, or none, has not been shown to pass.
+OUTCOMES = ("proved", "not_proved", "caught", "false_accept", "error")
 FAILING_OUTCOMES = ("false_accept", "error")
 
 
@@ -134,17 +138,31 @@ def _is_count(value: Any) -> bool:
     return type(value) is int and value >= 0
 
 
-def _case_problems(cases: Any, total: Any) -> list[str]:
+def _ids(cases: list[dict[str, Any]]) -> str:
+    # Enough ids to find the cases; a report can hold hundreds.
+    ids = [str(case.get("id")) for case in cases]
+    return ", ".join(ids[:20]) + (f" and {len(ids) - 20} more" if len(ids) > 20 else "")
+
+
+def _case_problems(cases: Any, totals: dict[str, Any]) -> list[str]:
     """What is wrong with the report's list of cases, checked against its totals."""
     if not isinstance(cases, list) or not all(isinstance(case, dict) for case in cases):
         return ["the report has no list of cases"]
     problems = []
-    if len(cases) != total:
-        problems.append(f"the report lists {len(cases)} cases but its totals say {total!r}")
+    if len(cases) != totals.get("cases"):
+        problems.append(f"the report lists {len(cases)} cases but its totals say {totals.get('cases')!r}")
+    unknown = [case for case in cases if not isinstance(case.get("id"), str) or case.get("outcome") not in OUTCOMES]
+    if unknown:
+        problems.append(f"cases with no id, or an outcome the runner does not give: {_ids(unknown)}")
+    for outcome in OUTCOMES:
+        listed = sum(case.get("outcome") == outcome for case in cases)
+        counted = totals.get(outcome)
+        if not _is_count(counted) or counted != listed:
+            problems.append(f"the totals count {counted!r} for {outcome}, but {listed} cases have that outcome")
     for outcome in FAILING_OUTCOMES:
-        ids = [str(case.get("id")) for case in cases if case.get("outcome") == outcome]
-        if ids:
-            problems.append(f"cases with the outcome {outcome}: {', '.join(ids)}")
+        failing = [case for case in cases if case.get("outcome") == outcome]
+        if failing:
+            problems.append(f"cases with the outcome {outcome}: {_ids(failing)}")
     return problems
 
 
@@ -167,7 +185,7 @@ def check_report(report: Any, commit: str) -> list[str]:
         value = totals.get(outcome)
         if not _is_count(value) or value != 0:
             problems.append(f"the report counts {value!r} for {outcome}; it must be 0")
-    problems.extend(_case_problems(report.get("cases"), total))
+    problems.extend(_case_problems(report.get("cases"), totals))
     return problems
 
 

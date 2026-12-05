@@ -8,23 +8,28 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Changed
 
-- **A release is published only after its soundness eval report passes
-  (#705).** The report (`eval-results.json`) was added to a release after it
-  was published, by a workflow that ran alongside the ones that publish to
-  PyPI, npm, crates.io and Docker Hub; a failing eval showed only as a red
-  run, and `--clobber` replaced an earlier report without a trace. Now the
-  release is a draft first: `eval.yml`, run from `main` with the draft's tag,
-  runs the eval on the draft's commit, attests the report with
+- **A release's packages are published only after its soundness eval
+  report passes (#705).** The report (`eval-results.json`) was added to a
+  release after it was published, by a workflow that ran alongside the ones
+  that publish to PyPI, npm, crates.io and Docker Hub; a failing eval showed
+  only as a red run, and `--clobber` replaced an earlier report without a
+  trace. Now the release is a draft first. `eval.yml`, run from `main` with
+  the draft's tag, runs `main`'s evaluator and cases on the engines of the
+  draft's commit, with read access only; then, in a separate job that runs
+  none of the release's code, it checks the report, attests it with
   `actions/attest-build-provenance` and attaches it, and never replaces one.
-  On publishing, `eval-gate.yml` checks that `eval.yml` on `main` attested
-  the report on a GitHub-hosted runner, and that it is for the release's own
-  commit with at least one case, no false accepts and no errors; the PyPI,
-  npm, crates.io, Docker Hub and Go tag jobs wait for it. Check a release's
-  report with `gh attestation verify eval-results.json --repo
-  QWED-AI/qwed-verification --cert-identity
+  A failing report is not attached. On publishing, `eval-gate.yml` checks,
+  with the checker from `main`, that `eval.yml` on `main` attested the report
+  on a GitHub-hosted runner, and that it is for the release's own commit,
+  with at least one case, an outcome the runner gives for every case, totals
+  that agree with the cases, no false accepts and no errors; the PyPI, npm,
+  crates.io, Docker Hub and Go tag jobs wait for it. The GitHub release
+  itself is public as soon as it is published, so the report is made on the
+  draft first. Check a release's report with `gh attestation verify
+  eval-results.json --repo QWED-AI/qwed-verification --cert-identity
   https://github.com/QWED-AI/qwed-verification/.github/workflows/eval.yml@refs/heads/main`.
-  The report's `commit` is now the commit that was checked out, read before
-  `GITHUB_SHA`. The steps are in `evals/README.md`.
+  The report's `commit` is now the commit of the engines' checkout, read
+  before `GITHUB_SHA`. The steps are in `evals/README.md`.
 
 ### Fixed
 

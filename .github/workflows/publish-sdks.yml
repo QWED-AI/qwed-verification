@@ -54,7 +54,8 @@ jobs:
   # ============================================
   # Eval report: every publishing job below needs it to pass
   # ============================================
-  # A release is published only if its eval report passes (eval-gate.yml).
+  # A release reaches npm, crates.io and the Go proxy only if its eval report
+  # passes (eval-gate.yml).
   eval-gate:
     if: github.event_name == 'release'
     uses: ./.github/workflows/eval-gate.yml

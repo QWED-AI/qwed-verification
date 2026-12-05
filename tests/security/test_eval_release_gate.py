@@ -31,10 +31,13 @@ def _release(tag="v14.0.0", *, draft=True, target=SHA, assets=()):
     return {"tag_name": tag, "draft": draft, "target_commitish": target, "assets": [{"name": a} for a in assets]}
 
 
+TOTALS = {"cases": 2, "proved": 1, "not_proved": 0, "caught": 1, "false_accept": 0, "error": 0}
+
+
 def _report(**changes):
     report = {
         "commit": SHA,
-        "totals": {"cases": 2, "false_accept": 0, "error": 0},
+        "totals": dict(TOTALS),
         "cases": [{"id": "sql-001", "outcome": "caught"}, {"id": "math-001", "outcome": "proved"}],
     }
     report.update(changes)
@@ -42,7 +45,7 @@ def _report(**changes):
 
 
 def _totals(**changes):
-    return _report(totals={"cases": 2, "false_accept": 0, "error": 0, **changes})
+    return _report(totals={**TOTALS, **changes})
 
 
 # --- the draft a report is made for -----------------------------------------
@@ -173,8 +176,39 @@ def test_check_report_names_what_stops_a_report(report, reason):
 
 
 def test_check_report_lists_every_problem():
-    problems = check_report(_report(commit=OTHER_SHA, totals={"cases": 2, "false_accept": 1, "error": 2}), SHA)
-    assert len(problems) == 3, problems
+    problems = check_report(_report(commit=OTHER_SHA, totals={**TOTALS, "false_accept": 1, "error": 2}), SHA)
+    for reason in ("not the release's commit", "1 for false_accept; it must be 0", "2 for error; it must be 0"):
+        assert any(reason in problem for problem in problems), (reason, problems)
+
+
+@pytest.mark.parametrize(
+    ("cases", "reason"),
+    [
+        ([{"id": "sql-001"}, {"id": "math-001", "outcome": "proved"}], "an outcome the runner does not give: sql-001"),
+        ([{"id": "sql-001", "outcome": "passed"}, {"id": "m", "outcome": "proved"}], "does not give: sql-001"),
+        ([{"id": "sql-001", "outcome": "CAUGHT"}, {"id": "m", "outcome": "proved"}], "does not give: sql-001"),
+        ([{"id": "sql-001", "outcome": None}, {"id": "m", "outcome": "proved"}], "does not give: sql-001"),
+        ([{"outcome": "caught"}, {"id": "m", "outcome": "proved"}], "cases with no id"),
+        ([{"id": 7, "outcome": "caught"}, {"id": "m", "outcome": "proved"}], "cases with no id"),
+        ([{"id": "a", "outcome": "proved"}, {"id": "b", "outcome": "proved"}], "count 1 for proved, but 2 cases"),
+    ],
+)
+def test_every_case_needs_an_id_and_an_outcome_the_totals_count(cases, reason):
+    # A case with no outcome, or one the runner never gives, has not been
+    # shown to pass, even when the totals say no false accepts and no errors.
+    problems = check_report(_report(cases=cases), SHA)
+    assert any(reason in problem for problem in problems), problems
+
+
+def test_a_long_list_of_failing_cases_is_cut_short():
+    cases = [{"id": f"sql-{i:03}", "outcome": "false_accept"} for i in range(25)]
+    totals = {**TOTALS, "cases": 25, "proved": 0, "caught": 0, "false_accept": 25}
+    problems = check_report(_report(cases=cases, totals=totals), SHA)
+    assert any(problem.endswith("sql-019 and 5 more") for problem in problems), problems
+
+
+def test_the_outcomes_are_those_the_runner_gives():
+    assert set(release_check.OUTCOMES) == set(run.OUTCOMES.values()) | {"error"}
 
 
 @pytest.mark.parametrize("commit", ["", SHA.upper(), SHA[:39], SHA + "0", f"{SHA}\n"])
@@ -281,8 +315,7 @@ def _checkout(tmp_path, monkeypatch, files):
         path = tmp_path / ".git" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    (tmp_path / "evals").mkdir()
-    monkeypatch.setattr(run, "ROOT", tmp_path / "evals")
+    monkeypatch.setattr(run, "_engines_checkout", lambda: tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -293,16 +326,23 @@ def _checkout(tmp_path, monkeypatch, files):
         {"HEAD": "ref: refs/heads/main\n", "packed-refs": f"# pack-refs\n{OTHER_SHA} refs/heads/other\n{SHA} refs/heads/main\n"},
     ],
 )
-def test_the_report_names_the_checked_out_commit_before_github_sha(tmp_path, monkeypatch, files):
-    # eval.yml checks out a release's commit while GITHUB_SHA names main's.
+def test_the_report_names_the_engines_commit_before_github_sha(tmp_path, monkeypatch, files):
+    # eval.yml runs main's evaluator on a release commit's engines, while
+    # GITHUB_SHA names main's commit.
     _checkout(tmp_path, monkeypatch, files)
     monkeypatch.setenv("GITHUB_SHA", OTHER_SHA)
     assert run._commit() == SHA
 
 
-def test_the_report_falls_back_to_github_sha_outside_a_checkout(tmp_path, monkeypatch):
-    (tmp_path / "evals").mkdir()
-    monkeypatch.setattr(run, "ROOT", tmp_path / "evals")
+def test_the_engines_checkout_is_where_qwed_new_is_imported_from():
+    # Here the tests import qwed_new from this checkout's src/.
+    assert run._engines_checkout() == ROOT
+
+
+@pytest.mark.parametrize("checkout", ["no git directory", None])
+def test_the_report_falls_back_to_github_sha_without_a_checkout(tmp_path, monkeypatch, checkout):
+    # A wheel has no checkout; GITHUB_SHA, if set, names the commit.
+    monkeypatch.setattr(run, "_engines_checkout", lambda: tmp_path if checkout else None)
     monkeypatch.setenv("GITHUB_SHA", OTHER_SHA)
     assert run._commit() == OTHER_SHA
     monkeypatch.delenv("GITHUB_SHA")
@@ -338,6 +378,10 @@ def _step(spec, job, name):
     return step
 
 
+def _checkouts(spec, job):
+    return [s for s in _steps(spec, job) if s.get("uses", "").startswith("actions/checkout@")]
+
+
 def test_only_the_publishing_workflows_run_on_a_release():
     on_release = {p.name for p in WORKFLOWS.glob("*.yml") if "release" in _triggers(_workflow(p.name))}
     assert on_release == {"publish.yml", "publish-sdks.yml", "docker-publish.yml"}
@@ -351,59 +395,121 @@ def test_the_eval_runs_only_when_started_by_hand_with_an_optional_tag():
     assert tag["required"] is False
 
 
-def test_the_eval_job_runs_on_a_github_hosted_runner_with_only_the_permissions_it_needs():
+def test_each_eval_job_has_only_the_permissions_it_needs():
     spec = _workflow("eval.yml")
     assert spec["permissions"] == {"contents": "read"}
-    job = spec["jobs"]["eval"]
-    assert job["runs-on"] == "ubuntu-latest"
-    assert job["permissions"] == {"contents": "write", "id-token": "write", "attestations": "write"}
+    jobs = spec["jobs"]
+    assert set(jobs) == {"draft", "eval", "attest"}
+    assert jobs["draft"]["permissions"] == {"contents": "write"}
+    assert jobs["eval"]["permissions"] == {"contents": "read"}
+    assert jobs["attest"]["permissions"] == {"contents": "write", "id-token": "write", "attestations": "write"}
+    # GitHub-hosted: the gate refuses a report attested on a self-hosted runner.
+    assert {job["runs-on"] for job in jobs.values()} == {"ubuntu-latest"}
 
 
-def test_the_draft_step_checks_main_and_that_the_commit_is_on_main():
+@pytest.mark.parametrize("job", ["draft", "attest"])
+def test_the_jobs_that_can_write_or_sign_run_none_of_the_release_code(job):
+    # They check out only the commit the run started on (main, for a
+    # release), install nothing and run no eval.
     spec = _workflow("eval.yml")
-    step = _step(spec, "eval", "Find the draft release")
-    assert step["if"] == "inputs.tag != ''"
-    assert '"$GITHUB_REF" != "refs/heads/main"' in step["run"]
-    assert 'python -m evals.release_check draft --tag "$TAG"' in step["run"]
-    assert 'git merge-base --is-ancestor "$sha" HEAD' in step["run"]
-    checkout = _step(spec, "eval", "Check out the commit to evaluate")
-    assert checkout["with"]["ref"] == "${{ steps.draft.outputs.sha || github.sha }}"
-    assert checkout["with"]["path"] == "release"
+    for checkout in _checkouts(spec, job):
+        assert "ref" not in checkout["with"] and "path" not in checkout["with"]
+    for step in _steps(spec, job):
+        run_text = step.get("run", "")
+        assert "pip install" not in run_text and "evals.run" not in run_text, step.get("name")
+
+
+def test_the_draft_job_checks_main_and_the_commit():
+    spec = _workflow("eval.yml")
+    assert spec["jobs"]["draft"]["if"] == "inputs.tag != ''"
+    run_text = _step(spec, "draft", "Find the draft and its commit")["run"]
+    assert '"$GITHUB_REF" != "refs/heads/main"' in run_text
+    assert 'python3 -m evals.release_check draft --tag "$TAG"' in run_text
+    assert 'git merge-base --is-ancestor "$sha" HEAD' in run_text
+    assert 'git cat-file -e "$sha:.github/workflows/eval-gate.yml"' in run_text
+
+
+def test_the_eval_job_runs_main_s_evaluator_on_the_release_engines():
+    spec = _workflow("eval.yml")
+    job = spec["jobs"]["eval"]
+    assert job["needs"] == "draft"
+    assert job["if"] == (
+        "${{ !cancelled() && (needs.draft.result == 'success' || "
+        "(inputs.tag == '' && needs.draft.result == 'skipped')) }}"
+    )
+    evaluator, release = _checkouts(spec, "eval")
+    assert evaluator["with"] == {"persist-credentials": False, "path": "evaluator"}
+    assert release["with"] == {
+        "persist-credentials": False,
+        "ref": "${{ needs.draft.outputs.sha || github.sha }}",
+        "path": "release",
+    }
+    assert "pip install -e ./release" in _step(spec, "eval", "Install the commit to evaluate")["run"]
+    run_text = _step(spec, "eval", "Run the eval")["run"]
+    assert 'cp -R evaluator/evals "$RUNNER_TEMP/run/evals"' in run_text
+    assert run_text.index('cd "$RUNNER_TEMP/run"') < run_text.index("python -m evals.run --json")
+
+
+def test_only_a_report_that_passes_is_attested_and_attached():
+    spec = _workflow("eval.yml")
+    job = spec["jobs"]["attest"]
+    assert _needs(job) == {"draft", "eval"}
+    # No status function: the job runs only if both jobs it needs passed.
+    assert job["if"] == "inputs.tag != ''"
+    names = [s.get("name") for s in job["steps"]]
+    assert names.index("Check the report") < names.index("Attest the report") < names.index(
+        "Attach the report to the draft release"
+    )
+    check = _step(spec, "attest", "Check the report")
+    assert check["env"] == {"SHA": "${{ needs.draft.outputs.sha }}"}
+    assert 'python3 -m evals.release_check report --report "$RUNNER_TEMP/eval/eval-results.json" --commit "$SHA"' in check["run"]
 
 
 def test_the_report_is_attested_by_a_pinned_action():
-    spec = _workflow("eval.yml")
-    step = _step(spec, "eval", "Attest the report")
+    step = _step(_workflow("eval.yml"), "attest", "Attest the report")
     action, ref = step["uses"].split("@")
     assert action == "actions/attest-build-provenance"
     assert re.fullmatch(r"[0-9a-f]{40}", ref)
-    assert step["with"] == {"subject-path": "release/eval-results.json"}
-    assert step["if"] == "inputs.tag != ''"
+    assert step["with"] == {"subject-path": "${{ runner.temp }}/eval/eval-results.json"}
 
 
 def test_a_report_is_never_replaced():
     spec = _workflow("eval.yml")
-    assert not [s for s in _steps(spec, "eval") if "clobber" in s.get("run", "")]
-    step = _step(spec, "eval", "Attach the report to the draft release")
-    assert step["run"] == 'gh release upload "$TAG" release/eval-results.json --repo "$GITHUB_REPOSITORY"'
+    assert not [s for job in spec["jobs"] for s in _steps(spec, job) if "clobber" in s.get("run", "")]
+    step = _step(spec, "attest", "Attach the report to the draft release")
+    assert step["run"] == 'gh release upload "$TAG" "$RUNNER_TEMP/eval/eval-results.json" --repo "$GITHUB_REPOSITORY"'
 
 
 @pytest.mark.parametrize("name", ["eval.yml", "eval-gate.yml"])
 def test_inputs_reach_the_scripts_only_as_data(name):
     # A template expression in `run` is pasted into the script before the
-    # shell reads it; the tag and the ref go through env instead.
+    # shell reads it; the tag, the commit and the ref go through env instead.
     spec = _workflow(name)
     for job in spec["jobs"]:
         for step in _steps(spec, job):
             assert "${{" not in step.get("run", ""), step.get("name")
 
 
-def test_the_gate_checks_the_attestation_and_then_the_report():
+@pytest.mark.parametrize(("name", "job"), [("eval.yml", "draft"), ("eval.yml", "attest"), ("eval-gate.yml", "eval-report")])
+def test_a_failing_check_stops_the_job(name, job):
+    # `|| true`, `set +e` or continue-on-error would let a refused draft, a
+    # report that does not pass or an attestation that does not verify through.
+    spec = _workflow(name)
+    for step in _steps(spec, job):
+        assert "continue-on-error" not in step, step.get("name")
+        run_text = step.get("run", "")
+        assert "||" not in run_text and "set +e" not in run_text, step.get("name")
+
+
+def test_the_gate_checks_the_attestation_and_then_the_report_with_main_s_checker():
     spec = _workflow("eval-gate.yml")
     assert _triggers(spec) == {"workflow_call"}
     job = spec["jobs"]["eval-report"]
     assert job["runs-on"] == "ubuntu-latest"
     assert job["permissions"] == {"contents": "read", "attestations": "read"}
+    # The checker comes from main, not from the release under check.
+    (checkout,) = _checkouts(spec, "eval-report")
+    assert checkout["with"] == {"persist-credentials": False, "ref": "main"}
     names = [s.get("name") for s in job["steps"]]
     assert names.index("Download the report") < names.index("Check that eval.yml on main made it") < names.index("Check the report")
     assert "--pattern eval-results.json" in _step(spec, "eval-report", "Download the report")["run"]
@@ -423,6 +529,8 @@ PUBLISHING = {
 }
 # The protected environments a release publishes through.
 RELEASE_ENVIRONMENTS = {"pypi", "npm", "crates", "dockerhub"}
+# Status functions that let a job run after a job it needs has failed.
+OVERRIDES = ("always()", "cancelled()", "failure()")
 
 
 @pytest.mark.parametrize("name", sorted(PUBLISHING))
@@ -440,7 +548,13 @@ def test_every_job_that_publishes_a_release_waits_for_the_gate(name):
     # The test would pass with no publishing jobs at all, so name them.
     assert publishing == PUBLISHING[name]
     for job_name in publishing:
-        assert "eval-gate" in _needs(spec["jobs"][job_name]), job_name
+        job = spec["jobs"][job_name]
+        assert "eval-gate" in _needs(job), job_name
+        # always() and the like run a job after the gate has failed, unless
+        # the condition asks for the gate's success itself.
+        condition = str(job.get("if", ""))
+        if any(function in condition for function in OVERRIDES):
+            assert "needs.eval-gate.result == 'success'" in condition, job_name
 
 
 def test_the_docker_image_of_a_release_needs_the_gate_to_pass():

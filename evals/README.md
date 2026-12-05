@@ -45,18 +45,33 @@ true claim it cannot prove is held, not passed. The report shows how many.
 Each release carries its own report, made before the release is published:
 
 1. Create the release as a draft, with a commit (not a branch) as its target.
+   The commit must be on `main` and have `.github/workflows/eval-gate.yml`.
 2. Run `.github/workflows/eval.yml` from `main` with the draft's tag
    (Actions > Soundness eval > Run workflow, or
-   `gh workflow run eval.yml -f tag=vX.Y.Z`). It runs the eval on the draft's
-   commit, attests `eval-results.json` and attaches it to the draft. A report
-   is never replaced: to run it again, delete the report from the draft first.
+   `gh workflow run eval.yml -f tag=vX.Y.Z`). It runs `main`'s evaluator and
+   cases on the engines of the draft's commit. If the report passes, a
+   separate job that runs none of the release's code attests
+   `eval-results.json` and attaches it to the draft. A report is never
+   replaced: to run it again, delete the report from the draft first.
 3. Publish the release.
 
 The workflows that publish to PyPI, npm, crates.io and Docker Hub, and the one
-that tags the Go SDK, first run `.github/workflows/eval-gate.yml`. It stops
-them unless the release carries a report that `eval.yml` on `main` attested,
-for the release's own commit, with at least one case, no false accepts and no
-errors (`python -m evals.release_check report`).
+that tags the Go SDK, first run `.github/workflows/eval-gate.yml`. With the
+checker from `main`, it stops them unless the release carries a report that
+`eval.yml` on `main` attested, for the release's own commit, with at least one
+case, an outcome the runner gives for every case, totals that agree with the
+cases, no false accepts and no errors:
+
+```bash
+python -m evals.release_check report --report eval-results.json --commit <the release's commit>
+```
+
+The gate holds back the packages, images and the Go tag. The GitHub release
+itself is public as soon as it is published, whatever its report says, which
+is why the report is made on the draft first. A release runs the publishing
+workflows of its own commit, so one made from a commit before the gate would
+publish without reading the report: `eval.yml` refuses to evaluate such a
+commit, and none should be released.
 
 Anyone can check where a release's report came from:
 

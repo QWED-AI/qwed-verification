@@ -6,7 +6,7 @@ on:
   # A manual run publishes to TestPyPI only. PyPI is published only from a
   # published release, through the protected `pypi` environment (its
   # deployment rule allows `v*` tags only, and it needs the maintainer's
-  # approval), so no branch can publish to PyPI. A release is published only
+  # approval), so no branch can publish to PyPI. A release reaches PyPI only
   # if its eval report passes (eval-gate.yml; eval.yml says how a release gets
   # its report).
   workflow_dispatch:
@@ -63,7 +63,7 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
 
-  # A release is published only if its eval report passes (eval-gate.yml).
+  # A release reaches PyPI only if its eval report passes (eval-gate.yml).
   eval-gate:
     if: github.event_name == 'release'
     uses: ./.github/workflows/eval-gate.yml

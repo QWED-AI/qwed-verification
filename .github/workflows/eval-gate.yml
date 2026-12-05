@@ -1,11 +1,13 @@
 name: Release eval gate
 
 # Called on a published release by publish.yml, publish-sdks.yml and
-# docker-publish.yml, before they publish anything (#705). It passes only if
-# the release carries eval-results.json, eval.yml on main attested that file
-# on a GitHub-hosted runner, and the report is for the release's own commit,
-# ran at least one case, and has no false accepts and no errors. eval.yml
-# says how a release gets its report.
+# docker-publish.yml, before they publish packages, images or the Go tag
+# (#705). It passes only if the release carries eval-results.json, eval.yml
+# on main attested that file on a GitHub-hosted runner, and the report is for
+# the release's own commit, ran at least one case, and has no false accepts
+# and no errors. The GitHub release itself is public once it is published;
+# the gate holds back what is published from it. eval.yml says how a release
+# gets its report.
 on:
   workflow_call:
 
@@ -20,9 +22,12 @@ jobs:
       contents: read       # download the release's report
       attestations: read   # read the report's attestation
     steps:
+      # The checker comes from main, not from the release under check; the
+      # release's commit reaches it only as data (GITHUB_SHA).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          ref: main
       - name: Download the report
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,5 +44,6 @@ jobs:
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
       - name: Check the report
-        # On a release event, GITHUB_SHA is the commit the release's tag names.
+        # On a release event, GITHUB_SHA is the commit the release's tag
+        # names; a reusable workflow sees its caller's.
         run: python3 -m evals.release_check report --report "$RUNNER_TEMP/eval/eval-results.json" --commit "$GITHUB_SHA"
