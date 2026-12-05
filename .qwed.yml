@@ -13,8 +13,9 @@
 # connect anywhere. Only the three rules that file sets off are suppressed,
 # and only for that file; every other guard case is in guards.json, which
 # keeps all of them. A suppression cannot name a value, so
-# tests/test_evals.py fails if that file holds anything but those three
-# cases, by its digest.
+# tests/security/test_eval_fake_credentials.py pins that file by its digest
+# (absent, or exactly those three cases) and fails if these three rules are
+# suppressed for any other path.
 #
 # Dockerfile: the API server image runs uvicorn with --host 0.0.0.0 (#467).
 # Inside a container the server must listen on all of the container's own
