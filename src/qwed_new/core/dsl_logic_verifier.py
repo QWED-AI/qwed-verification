@@ -9,19 +9,23 @@ import ast
 import logging
 import re
 from collections.abc import Callable
-from typing import Dict, List, Any, Optional
+from typing import TYPE_CHECKING, Dict, List, Any, Optional
 from dataclasses import dataclass
 
 from z3 import And, BoolVal, Not, Solver, is_bool, is_expr, sat, unsat
 
 from qwed_new.core.dsl import parse_and_validate, compile_to_z3
 from qwed_new.core.translation_record import Translation, audit_record, translation_of
-from qwed_new.core.translator import TranslationLayer
 from qwed_new.core.failure_cause import NO_PROVIDER, TRANSLATION_FAILED, cause_of, message_of
 from qwed_new.providers.base import ProviderConfigError
 
 from .diagnostics import DiagnosticResult
 from .verification_context import VerificationContextDocument
+
+if TYPE_CHECKING:
+    # Imported where a translation runs (#665): the translator loads the
+    # settings and every provider module, and proving a claim needs neither.
+    from qwed_new.core.translator import TranslationLayer
 
 logger = logging.getLogger(__name__)
 
@@ -839,6 +843,10 @@ class DSLLogicVerifier:
         # provider. The default was Azure OpenAI whatever was configured (#574).
         provider_label = None if provider is None else self._provider_label(provider)
         resolved_provider = provider_label
+        # Here, not at the top of the module (#665): only a translation needs
+        # the settings and the provider modules.
+        from qwed_new.core.translator import TranslationLayer
+
         translator = TranslationLayer()
         translation = None
         # Set once the model has answered: an error after that is the DSL
@@ -894,7 +902,7 @@ class DSLLogicVerifier:
         self,
         exc: Exception,
         translated: bool,
-        translator: TranslationLayer,
+        translator: "TranslationLayer",
         provider_label: str | None,
         resolved_provider: str | None,
         translation: Any,

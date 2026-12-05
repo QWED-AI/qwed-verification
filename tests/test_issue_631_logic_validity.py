@@ -151,7 +151,7 @@ def _translates_to(task):
         last_resolved_provider="mock",
         translation_model=lambda provider_key=None: None,
     )
-    return patch("qwed_new.core.dsl_logic_verifier.TranslationLayer", return_value=translator)
+    return patch("qwed_new.core.translator.TranslationLayer", return_value=translator)
 
 
 def _logic(client, task, route="/verify/logic"):  # noqa: F811

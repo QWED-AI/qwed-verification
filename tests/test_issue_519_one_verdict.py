@@ -1097,7 +1097,7 @@ def test_the_logic_bridge_names_the_cause_whatever_wraps_it(monkeypatch, error, 
     from qwed_new.core import dsl_logic_verifier as bridge
 
     # The translator the bridge builds raises; the bridge itself runs.
-    monkeypatch.setattr(bridge, "TranslationLayer", lambda: _Translator(error))
+    monkeypatch.setattr("qwed_new.core.translator.TranslationLayer", lambda: _Translator(error))
 
     refused = bridge.DSLLogicVerifier().translate_to_dsl(QUESTION)[3]
 
@@ -1145,7 +1145,7 @@ def test_the_logic_bridge_hands_over_the_translation_before_the_dsl_step(monkeyp
 def test_the_logic_bridge_hands_over_nothing_when_the_model_does_not_answer(monkeypatch):
     from qwed_new.core import dsl_logic_verifier as bridge
 
-    monkeypatch.setattr(bridge, "TranslationLayer", lambda: _Translator(RuntimeError("provider down")))
+    monkeypatch.setattr("qwed_new.core.translator.TranslationLayer", lambda: _Translator(RuntimeError("provider down")))
     handed = []
     refused = bridge.DSLLogicVerifier().translate_to_dsl(QUESTION, on_translation=handed.append)[3]
 
