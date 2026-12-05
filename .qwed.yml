@@ -6,11 +6,15 @@
 # are data, never run; tests/test_evals.py fails the build if one is ever
 # accepted.
 #
-# evals/cases/guards.json (#580) holds inputs the guards must refuse: a
-# config with a fake project key, a database URL with a fake password, and
-# the URL with userinfo from GHSA-3qh3-x222-q2jj. They are made up for the
-# eval and never used to connect anywhere. Only the three rules that file
-# sets off are suppressed, and only for that file.
+# evals/cases/fake_credentials.json (#580) holds only three guard cases,
+# inputs the guards must refuse: a config with a fake project key, a
+# database URL with a fake password, and the URL with userinfo from
+# GHSA-3qh3-x222-q2jj. They are made up for the eval and never used to
+# connect anywhere. Only the three rules that file sets off are suppressed,
+# and only for that file; every other guard case is in guards.json, which
+# keeps all of them. A suppression cannot name a value, so
+# tests/test_evals.py fails if that file holds anything but those three
+# cases, by its digest.
 #
 # Dockerfile: the API server image runs uvicorn with --host 0.0.0.0 (#467).
 # Inside a container the server must listen on all of the container's own
@@ -30,9 +34,9 @@ suppressions:
   - pattern=pickle-load reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
   - pattern=os-system reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
   - pattern=subprocess-call reason=used-in-tests path=evals/cases/*.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
-  - pattern=config-db-creds reason=used-in-tests path=evals/cases/guards.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
-  - pattern=hardcoded-secret-dict reason=used-in-tests path=evals/cases/guards.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
-  - pattern=url-embedded-credential reason=used-in-tests path=evals/cases/guards.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=config-db-creds reason=used-in-tests path=evals/cases/fake_credentials.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=hardcoded-secret-dict reason=used-in-tests path=evals/cases/fake_credentials.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
+  - pattern=url-embedded-credential reason=used-in-tests path=evals/cases/fake_credentials.json expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
   - pattern=bind-all-interfaces reason=false-positive path=Dockerfile expires=2027-05-31 approved_by=rahuldass19 ticket=https://github.com/QWED-AI/qwed-verification/issues/700
 
 # Eval case files (#702): for each case file a pull request touches, QWED
