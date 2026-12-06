@@ -132,7 +132,7 @@ class _StubTranslator:
 def _verify_nl(monkeypatch, variables, constraints):
     task = LogicVerificationTask(variables=variables, constraints=constraints, goal="SATISFIABILITY")
     stub = _StubTranslator(task)
-    monkeypatch.setattr("qwed_new.core.dsl_logic_verifier.TranslationLayer", lambda: stub)
+    monkeypatch.setattr("qwed_new.core.translator.TranslationLayer", lambda: stub)
     result = DSLLogicVerifier().verify_from_natural_language("flag must be true", provider="anthropic")
     assert stub.calls == [("flag must be true", "anthropic")]
     assert result.provider_used == "anthropic"
