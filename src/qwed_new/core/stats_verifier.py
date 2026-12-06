@@ -168,6 +168,13 @@ def _zone_identity(zone: Any) -> str:
         offset = zone.utcoffset(None)
         if offset is not None:
             return f"pytz-fixed|{offset.total_seconds()!r}"
+    if type(zone).__module__.split(".")[0] == "dateutil":
+        # Its UTC and fixed-offset zones hold nothing of the host. Its zones
+        # read from a file or from the machine's setting do, and are refused.
+        if type(zone).__name__ == "tzutc":
+            return "dateutil-utc"
+        if type(zone).__name__ == "tzoffset":
+            return f"dateutil-fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)}"
     raise TypeError(f"a time zone of type {type(zone).__name__} has no exact identity")
 
 
@@ -200,7 +207,9 @@ def _fingerprint_value(digest: Any, value: Any) -> None:
     elif isinstance(value, np.generic):
         # A numpy scalar kept in an object column: its numpy type, then its
         # value as the plain value it holds.
-        _fingerprint_token(digest, "numpy", value.dtype.name)
+        # str() of the type, not its name: a record's type then lists its
+        # field names, which the record's plain value does not carry.
+        _fingerprint_token(digest, "numpy", str(value.dtype))
         _fingerprint_value(digest, value.item())
     elif isinstance(value, pd.Timestamp):
         # The instant, counted in the timestamp's own unit (a count of

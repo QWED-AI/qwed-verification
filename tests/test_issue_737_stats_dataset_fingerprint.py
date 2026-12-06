@@ -196,6 +196,32 @@ def test_a_zone_with_no_identity_makes_the_dataset_unfingerprintable(make):
         _dataset_fingerprint(_one_cell(cell))
 
 
+def test_dateutil_s_utc_and_fixed_zones_have_an_identity_and_its_host_zones_do_not():
+    from dateutil import tz
+
+    noon = datetime.datetime(2026, 1, 15, 12, 0)  # noqa: DTZ001 - the zone is set below
+    cells = [
+        noon.replace(tzinfo=tz.tzutc()),
+        noon.replace(tzinfo=tz.tzoffset(None, 3600)),
+        noon.replace(tzinfo=tz.tzoffset("X", 3600)),
+        noon.replace(tzinfo=tz.tzoffset("X", 7200)),
+        noon.replace(tzinfo=datetime.timezone.utc),
+    ]
+
+    assert len({_dataset_fingerprint(_one_cell(cell)) for cell in cells}) == len(cells)
+    assert _dataset_fingerprint(_one_cell(noon.replace(tzinfo=tz.tzutc()))) == _dataset_fingerprint(_one_cell(cells[0]))
+    with pytest.raises(DatasetFingerprintError):
+        _dataset_fingerprint(_one_cell(noon.replace(tzinfo=tz.tzlocal())))
+
+
+def test_a_numpy_record_is_fingerprinted_with_its_field_names():
+    first = np.array([(1, 2)], dtype=[("a", "i8"), ("b", "i8")])[0]
+    renamed = np.array([(1, 2)], dtype=[("b", "i8"), ("a", "i8")])[0]
+
+    assert first.item() == renamed.item()
+    assert _dataset_fingerprint(_one_cell(first)) != _dataset_fingerprint(_one_cell(renamed))
+
+
 def test_the_two_readings_of_a_repeated_hour_differ():
     london = zoneinfo.ZoneInfo("Europe/London")
     first = datetime.datetime(2026, 10, 25, 1, 30, tzinfo=london, fold=0)
