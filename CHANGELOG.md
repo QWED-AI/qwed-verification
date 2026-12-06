@@ -57,8 +57,10 @@ recommended. Its regression tests are in
 
 ### Upgrading to 13.0.1
 
-Three things behave differently. Only the third needs a change, and only
-in code that replaces an internal name. Each is described in full in its
+Three things behave differently. The first needs no change. The second
+needs a setting, and only where a tool definition names a `$schema`
+address JSON Schema has not published. The third needs a change only in
+code that replaces an internal name. Each is described in full in its
 entry above or below.
 
 - **The SDK's result cache matches a query exactly** (GHSA-44m4-j26j-rg3w).
