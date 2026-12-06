@@ -7,6 +7,7 @@ or swapped names had one fingerprint, and it was only as hard to collide as a
 shape, the row index, and each column's label, type and cells.
 """
 
+import enum
 import hashlib
 from decimal import Decimal
 
@@ -62,7 +63,7 @@ OTHER_DATASETS = {
     "one row more": lambda: pd.concat([_base(), _base().iloc[:1]], ignore_index=True),
     "two columns with one name": lambda: pd.DataFrame([[100, 10], [200, 20]], columns=["revenue", "revenue"]),
     "transposed": lambda: _base().T,
-    "empty": lambda: pd.DataFrame(),
+    "empty": pd.DataFrame,
     "no rows": lambda: _base().iloc[:0],
 }
 
@@ -94,6 +95,150 @@ def test_cells_that_look_alike_have_different_fingerprints():
     prints = {name: _dataset_fingerprint(pd.DataFrame({"v": pd.Series([cell], dtype=object)})) for name, cell in CELLS.items()}
 
     assert len(set(prints.values())) == len(CELLS), prints
+
+
+# ---------------------------------------------------------------------------
+# What the labels and types carry beyond their text (review round 1)
+# ---------------------------------------------------------------------------
+
+def _category(values, categories, ordered=False):
+    return pd.DataFrame({"v": pd.Categorical(values, categories=categories, ordered=ordered)})
+
+
+def test_a_categorical_columns_categories_and_order_are_covered():
+    prints = {
+        _dataset_fingerprint(_category(["a", "b"], ["a", "b"])),
+        _dataset_fingerprint(_category(["a", "b"], ["a", "b", "c"])),
+        _dataset_fingerprint(_category(["a", "b"], ["b", "a"])),
+        _dataset_fingerprint(_category(["a", "b"], ["a", "b"], ordered=True)),
+        _dataset_fingerprint(pd.DataFrame({"v": ["a", "b"]})),
+    }
+
+    assert len(prints) == 5
+
+
+def test_the_names_of_both_axes_are_covered():
+    named_columns = _base().rename_axis("metric", axis=1)
+    named_rows = _base().rename_axis("metric", axis=0)
+
+    assert len({_dataset_fingerprint(frame) for frame in (_base(), named_columns, named_rows)}) == 3
+
+
+def test_the_type_of_each_level_is_covered():
+    numbers = pd.MultiIndex.from_arrays([[1, 2], ["a", "b"]])
+    texts = pd.MultiIndex.from_arrays([["1", "2"], ["a", "b"]])
+    floats = pd.MultiIndex.from_arrays([[1.0, 2.0], ["a", "b"]])
+    prints = {_dataset_fingerprint(_base().set_axis(index, axis=0)) for index in (numbers, texts, floats)}
+
+    assert len(prints) == 3
+
+
+def test_a_range_of_labels_and_a_list_of_the_same_labels_are_one_index():
+    """The index's class is how the labels are held, not what they are."""
+    assert _dataset_fingerprint(_base().set_axis(pd.Index([0, 1]), axis=0)) == _dataset_fingerprint(_base())
+
+
+def test_a_timestamps_zone_is_covered_by_name():
+    london = pd.Timestamp("2026-01-15 12:00", tz="Europe/London")
+    utc = pd.Timestamp("2026-01-15 12:00", tz="UTC")
+    assert str(london) == str(utc), "the two print the same in winter"
+
+    def frame(cell):
+        return pd.DataFrame({"t": pd.Series([cell], dtype=object)})
+
+    assert _dataset_fingerprint(frame(london)) != _dataset_fingerprint(frame(utc))
+    assert _dataset_fingerprint(frame(utc)) != _dataset_fingerprint(frame(pd.Timestamp("2026-01-15 12:00")))
+
+
+class _Level(enum.IntEnum):
+    LOW = 1
+
+
+class _Label(str):
+    """A text type of the caller's."""
+
+
+def test_a_value_of_a_derived_type_is_not_the_plain_value():
+    def frame(cell):
+        return pd.DataFrame({"v": pd.Series([cell], dtype=object)})
+
+    assert _Level.LOW == 1 and _Label("a") == "a"
+    assert _dataset_fingerprint(frame(_Level.LOW)) != _dataset_fingerprint(frame(1))
+    assert _dataset_fingerprint(frame(_Label("a"))) != _dataset_fingerprint(frame("a"))
+    assert _dataset_fingerprint(_base().rename(columns={"cost": _Label("cost")})) != _dataset_fingerprint(_base())
+
+
+class _Opaque:
+    """Two of these print the same and hold different data."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def __str__(self):
+        return "opaque"
+
+
+UNFINGERPRINTABLE = {
+    "an object of the caller's": _Opaque(1),
+    "a list": [1, 2],
+    "a dict": {"a": 1},
+    "a set": {1},
+    "a large array": np.arange(5000),
+    "a small array": np.array([1, 2]),
+    "a tuple holding a list": (1, [2]),
+    "a function": len,
+}
+
+
+@pytest.mark.parametrize("cell", UNFINGERPRINTABLE.values(), ids=UNFINGERPRINTABLE.keys())
+def test_a_cell_with_no_exact_encoding_makes_the_dataset_unfingerprintable(cell):
+    frame = pd.DataFrame({"v": pd.Series([cell], dtype=object)})
+
+    with pytest.raises(DatasetFingerprintError):
+        _dataset_fingerprint(frame)
+
+
+def test_a_label_with_no_exact_encoding_makes_the_dataset_unfingerprintable():
+    with pytest.raises(DatasetFingerprintError):
+        _dataset_fingerprint(pd.DataFrame({frozenset({1}): [1]}))
+
+
+def test_the_code_runs_on_the_data_the_fingerprint_is_taken_from():
+    """verify_stats copies the frame once: a caller that changes its frame
+    while the code runs cannot make the evidence name other data."""
+    from unittest.mock import MagicMock
+
+    from qwed_new.core.diagnostics import DiagnosticResult
+    from qwed_new.core.stats_verifier import StatsVerifier
+
+    caller_frame = pd.DataFrame({"value": [1, 2, 3]})
+    before = _dataset_fingerprint(caller_frame)
+    seen = {}
+
+    def execute(code, context):
+        seen["frame"] = context["df"]
+        caller_frame.loc[0, "value"] = 100  # the caller changes its frame meanwhile
+        return True, None, 2.0
+
+    verifier = StatsVerifier()
+    verifier._translator = MagicMock()
+    verifier._translator.translate_stats.return_value = "result = df['value'].mean()"
+    verifier._code_verifier = MagicMock()
+    verifier._code_verifier.verify_code.return_value = DiagnosticResult.verified(
+        agent_message="safe",
+        developer_fields={"constraint_id": "code_verifier.code_safe", "is_valid": True, "is_safe": True,
+                          "critical_count": 0, "warning_count": 0, "issues": []},
+        evidence={"engine": "test", "language": "python", "code": "safe", "is_safe": True},
+    )
+    verifier._docker_executor = MagicMock()
+    verifier._docker_executor.is_available.return_value = True
+    verifier._docker_executor.execute.side_effect = execute
+
+    result = verifier.verify_stats("What is the mean of value?", caller_frame)
+
+    assert seen["frame"] is not caller_frame
+    assert _dataset_fingerprint(caller_frame) != before, "the caller's frame did change"
+    assert result.developer_fields["dataset_sha256"] == before == _dataset_fingerprint(seen["frame"])
 
 
 def test_every_nan_is_one_value():
@@ -135,8 +280,13 @@ def test_the_fingerprint_is_a_sha256_of_the_documented_encoding():
 
     expected = b"".join([
         token("rows", "1"), token("columns", "1"),
-        token("index-names", "1"), token("none", ""), token("index-dtype", "int64"), token("int", "0"),
-        token("column", "0"), token("str", "v"), token("dtype", "int64"), token("int", "7"),
+        # the row index: one level, no name, its type, one label
+        token("levels", "1"), token("none", ""), token("dtype", "int64"), token("labels", "1"), token("int", "0"),
+        # the column index
+        token("levels", "1"), token("none", ""), token("dtype", str(frame.columns.dtype)),
+        token("labels", "1"), token("str", "v"),
+        # the column: its place, its type, its cell
+        token("column", "0"), token("dtype", "int64"), token("int", "7"),
     ])
 
     assert _dataset_fingerprint(frame) == hashlib.sha256(expected).hexdigest()
@@ -163,13 +313,25 @@ _FRAMES = st.builds(
 )
 
 
+def _typed(cell):
+    """A cell as the fingerprint reads it: with its type, and a float by its
+    exact form, so -0.0 is not 0.0."""
+    return (type(cell), cell.hex() if isinstance(cell, float) else cell)
+
+
 def _same(first, second):
     """Equal as the fingerprint means it: the same labels in the same order,
     and cells equal with their types."""
     if list(first) != list(second):
         return False
-    typed = lambda data: [[(type(cell), cell) for cell in data[name]] for name in data]
-    return typed(first) == typed(second)
+    return [[_typed(cell) for cell in first[name]] for name in first] == [
+        [_typed(cell) for cell in second[name]] for name in second
+    ]
+
+
+def test_the_property_s_oracle_tells_the_two_zeros_apart():
+    assert not _same({"v": [0.0]}, {"v": [-0.0]})
+    assert _dataset_fingerprint(pd.DataFrame({"v": [0.0]})) != _dataset_fingerprint(pd.DataFrame({"v": [-0.0]}))
 
 
 @settings(max_examples=300, deadline=None)

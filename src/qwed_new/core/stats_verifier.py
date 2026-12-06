@@ -11,6 +11,10 @@ Enhanced Features:
 - Result validation
 """
 
+import datetime
+import decimal
+import math
+
 import pandas as pd
 import logging
 import time
@@ -139,33 +143,96 @@ def _fingerprint_token(digest: Any, kind: str, text: str) -> None:
     digest.update(data)
 
 
+def _fingerprint_type(digest: Any, value: Any) -> None:
+    kind = type(value)
+    _fingerprint_token(digest, "type", f"{kind.__module__}.{kind.__qualname__}")
+
+
 def _fingerprint_value(digest: Any, value: Any) -> None:
     """Feed one label or cell to the digest, with its type: the number 1,
-    the text "1", True and 1.0 are four different values."""
+    the text "1", True and 1.0 are four different values.
+
+    Only values with an exact encoding are taken: None, a boolean, a whole
+    number, a float, a complex number, text, bytes, a tuple of these, a
+    decimal, pandas' timestamp, time span, period and missing-value markers,
+    and the standard library's date, time and datetime. A value of a class
+    derived from one of the plain types is written with its own class. Any
+    other value (a list, an array, an object of the caller's) raises
+    TypeError: its text need not tell two different values apart, so the
+    dataset has no fingerprint, and the caller blocks.
+    """
+    kind = type(value)
     if value is None:
         _fingerprint_token(digest, "none", "")
+    elif value is pd.NA or value is pd.NaT:
+        _fingerprint_token(digest, "missing", "NA" if value is pd.NA else "NaT")
     elif isinstance(value, bool):
         _fingerprint_token(digest, "bool", "1" if value else "0")
-    elif isinstance(value, int):
-        _fingerprint_token(digest, "int", str(value))
-    elif isinstance(value, float):
-        # float.hex() is exact, and tells -0.0 from 0.0; every NaN is "nan".
-        _fingerprint_token(digest, "float", "nan" if value != value else value.hex())
-    elif isinstance(value, str):
-        _fingerprint_token(digest, "str", value)
-    elif isinstance(value, bytes):
-        _fingerprint_token(digest, "bytes", value.hex())
-    elif isinstance(value, tuple):
-        # A label of a column or row with several levels.
-        _fingerprint_token(digest, "tuple", str(len(value)))
-        for item in value:
-            _fingerprint_value(digest, item)
+    elif isinstance(value, pd.Timestamp):
+        # The instant, and the zone by name: two zones can share an offset.
+        _fingerprint_token(digest, "timestamp", f"{value.value}|{value.unit}|{value.tz}")
+    elif isinstance(value, pd.Timedelta):
+        _fingerprint_token(digest, "timedelta", f"{value.value}|{value.unit}")
+    elif isinstance(value, pd.Period):
+        _fingerprint_token(digest, "period", f"{value.ordinal}|{value.freqstr}")
+    elif isinstance(value, (datetime.datetime, datetime.time)):
+        _fingerprint_type(digest, value)
+        _fingerprint_token(digest, "iso", f"{value.isoformat()}|{value.tzinfo!r}|{value.fold}")
+    elif isinstance(value, datetime.date):
+        _fingerprint_type(digest, value)
+        _fingerprint_token(digest, "iso", value.isoformat())
+    elif isinstance(value, decimal.Decimal):
+        _fingerprint_type(digest, value)
+        _fingerprint_token(digest, "decimal", str(value))
+    elif isinstance(value, (int, float, complex, str, bytes, tuple)):
+        if kind not in (int, float, complex, str, bytes, tuple):
+            # A class derived from a plain type: 1 and an enum member equal
+            # to 1 are different cells.
+            _fingerprint_type(digest, value)
+        if isinstance(value, int):
+            _fingerprint_token(digest, "int", str(int(value)))
+        elif isinstance(value, float):
+            # float.hex() is exact, and tells -0.0 from 0.0; every NaN is "nan".
+            _fingerprint_token(digest, "float", "nan" if math.isnan(value) else float(value).hex())
+        elif isinstance(value, complex):
+            parts = ("nan" if math.isnan(part) else part.hex() for part in (value.real, value.imag))
+            _fingerprint_token(digest, "complex", "|".join(parts))
+        elif isinstance(value, str):
+            _fingerprint_token(digest, "str", str.__str__(value))
+        elif isinstance(value, bytes):
+            _fingerprint_token(digest, "bytes", bytes(value).hex())
+        else:
+            # A label of a column or row with several levels.
+            _fingerprint_token(digest, "tuple", str(len(value)))
+            for item in value:
+                _fingerprint_value(digest, item)
     else:
-        # A timestamp, a missing-value marker, a decimal: its type's full
-        # name, then its text.
-        kind = type(value)
-        _fingerprint_token(digest, "type", f"{kind.__module__}.{kind.__qualname__}")
-        _fingerprint_token(digest, "text", str(value))
+        raise TypeError(f"a value of type {kind.__name__} has no exact encoding")
+
+
+def _fingerprint_dtype(digest: Any, dtype: Any) -> None:
+    """Feed a column's or level's type to the digest. A categorical type's
+    name is "category" whatever its categories, so those and their order go
+    in as well. The type goes in by its name (``int64``, ``category``), not
+    by its class, whose module differs between releases of numpy."""
+    _fingerprint_token(digest, "dtype", str(dtype))
+    if isinstance(dtype, pd.CategoricalDtype):
+        _fingerprint_token(digest, "ordered", "1" if dtype.ordered else "0")
+        _fingerprint_axis(digest, dtype.categories)
+
+
+def _fingerprint_axis(digest: Any, axis: Any) -> None:
+    """Feed the row index, the column index or a set of categories to the
+    digest: its names, the type of each level, and its labels. Its class is
+    left out: a range of numbers and a list of the same numbers are the same
+    labels."""
+    _fingerprint_token(digest, "levels", str(axis.nlevels))
+    for level in range(axis.nlevels):
+        _fingerprint_value(digest, axis.names[level])
+        _fingerprint_dtype(digest, axis.get_level_values(level).dtype)
+    _fingerprint_token(digest, "labels", str(len(axis)))
+    for label in axis.tolist():
+        _fingerprint_value(digest, label)
 
 
 def _dataset_fingerprint(df: pd.DataFrame) -> str:
@@ -173,10 +240,12 @@ def _dataset_fingerprint(df: pd.DataFrame) -> str:
 
     Binds the verification outcome to the specific data that was analyzed so the
     result can be replayed/audited against the same dataset. It covers, in
-    order: the shape; the names, type and labels of the row index; and for
-    each column its label, its type and every cell. Each field goes to the
-    digest with its kind and its length, and each label and cell with its
-    type.
+    order: the shape; the row index and the column index, each with its
+    names, the type of each level and its labels; and for each
+    column its type (a categorical's categories and order included) and
+    every cell. Each field goes to the digest with its kind and its length,
+    and each label and cell with its type. A cell with no exact encoding
+    (see ``_fingerprint_value``) makes the dataset unfingerprintable.
 
     It was the SHA-256 of pandas' 64-bit hash of each row (#737). That left
     the column labels out, so two datasets with the same cells under other
@@ -194,18 +263,13 @@ def _dataset_fingerprint(df: pd.DataFrame) -> str:
         _fingerprint_token(digest, "rows", str(rows))
         _fingerprint_token(digest, "columns", str(columns))
 
-        _fingerprint_token(digest, "index-names", str(len(df.index.names)))
-        for name in df.index.names:
-            _fingerprint_value(digest, name)
-        _fingerprint_token(digest, "index-dtype", str(df.index.dtype))
-        for label in df.index.tolist():
-            _fingerprint_value(digest, label)
+        _fingerprint_axis(digest, df.index)
+        _fingerprint_axis(digest, df.columns)
 
         for position in range(columns):
             column = df.iloc[:, position]
             _fingerprint_token(digest, "column", str(position))
-            _fingerprint_value(digest, df.columns[position])
-            _fingerprint_token(digest, "dtype", str(column.dtype))
+            _fingerprint_dtype(digest, column.dtype)
             for cell in column.tolist():
                 _fingerprint_value(digest, cell)
         return digest.hexdigest()
@@ -665,6 +729,12 @@ class StatsVerifier:
         """``verify_stats``'s verdict. The model's code is added to
         ``translations`` once it is written."""
         start_time = time.time()
+        if isinstance(df, pd.DataFrame):
+            # One copy for the whole verdict: the code runs on it and the
+            # fingerprint is taken from it, so a caller that changes its
+            # frame meanwhile cannot make the evidence name other data than
+            # the result was computed from (#737).
+            df = df.copy(deep=True)
         columns = list(df.columns)
 
         def _elapsed() -> float:

@@ -32,9 +32,15 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   datasets with the same cells under other or swapped names had one
   fingerprint (`revenue` and `cost` swapped, with sums of 300 and 30), and
   it was only as hard to collide as a 64-bit hash that is not built to
-  resist it. It is now the SHA-256 of the shape, the names, type and labels
-  of the row index, and each column's label, type and cells, each field
-  with its kind and length and each label and cell with its type. A stats
+  resist it. It is now the SHA-256 of the shape, the row and column
+  indexes (names, the type of each level, labels), and each column's type
+  (a categorical's categories and order included) and cells, each field
+  with its kind and length and each label and cell with its type. A cell
+  or label with no exact encoding (a list, an array, an object of the
+  caller's) makes the dataset unfingerprintable, and the result `BLOCKED`.
+  `verify_stats` runs the code on, and fingerprints, one copy of the frame,
+  so a caller that changes its frame meanwhile cannot make the evidence
+  name other data. A stats
   result is `UNVERIFIABLE` with no `proof_ref`, and the evidence also lists
   the columns, so nothing was admitted on the old value.
   **Behaviour change:** the value of `dataset_sha256` for a given dataset
