@@ -150,6 +150,17 @@ def _fingerprint_type(digest: Any, value: Any) -> None:
     _fingerprint_token(digest, "type", f"{kind.__module__}.{kind.__qualname__}")
 
 
+def _zone_name(zone: Any) -> str:
+    """A fixed zone's name as it goes into its identity: the repr of plain
+    text or of None, so no name and the name "None" differ. A name of a
+    type derived from text is refused: its repr can depend on a library's
+    print settings."""
+    name = zone.tzname(None)
+    if name is not None and type(name) is not str:
+        raise TypeError("a zone's name must be plain text or None")
+    return repr(name)
+
+
 def _zone_identity(zone: Any) -> str:
     """A time zone by what identifies it: none, a fixed offset and its name,
     or the key of a named zone. A zone of any other kind raises TypeError:
@@ -158,7 +169,7 @@ def _zone_identity(zone: Any) -> str:
     if zone is None:
         return "naive"
     if isinstance(zone, datetime.timezone):
-        return f"fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)!r}"
+        return f"fixed|{zone.utcoffset(None).total_seconds()!r}|{_zone_name(zone)}"
     if isinstance(zone, zoneinfo.ZoneInfo) and zone.key:
         return f"zoneinfo|{zone.key}"
     if type(zone).__module__.split(".")[0] == "pytz":
@@ -174,8 +185,7 @@ def _zone_identity(zone: Any) -> str:
         if type(zone).__name__ == "tzutc":
             return "dateutil-utc"
         if type(zone).__name__ == "tzoffset":
-            # repr of the name: no name and the name "None" are different.
-            return f"dateutil-fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)!r}"
+            return f"dateutil-fixed|{zone.utcoffset(None).total_seconds()!r}|{_zone_name(zone)}"
     raise TypeError(f"a time zone of type {type(zone).__name__} has no exact identity")
 
 
@@ -213,8 +223,12 @@ def _fingerprint_value(digest: Any, value: Any) -> None:
             # and the text of its type depends on numpy's print settings.
             raise TypeError("a numpy record has no exact encoding")
         # The type's own code (such as <i8), which no setting changes.
+        plain = value.item()
+        if isinstance(plain, np.generic):
+            # numpy has no plain value for it (an extended-precision float).
+            raise TypeError(f"a numpy value of type {value.dtype.name} has no exact encoding")
         _fingerprint_token(digest, "numpy", value.dtype.str)
-        _fingerprint_value(digest, value.item())
+        _fingerprint_value(digest, plain)
     elif isinstance(value, pd.Timestamp):
         # The instant, counted in the timestamp's own unit (a count of
         # nanoseconds overflows for early and late dates), the zone by its

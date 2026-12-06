@@ -215,6 +215,24 @@ def test_dateutil_s_utc_and_fixed_zones_have_an_identity_and_its_host_zones_do_n
         _dataset_fingerprint(_one_cell(noon.replace(tzinfo=tz.tzlocal())))
 
 
+def test_a_numpy_value_with_no_plain_value_is_refused_without_recursing():
+    cell = np.longdouble(1)
+    if not isinstance(cell.item(), np.generic):
+        pytest.skip("on this platform numpy gives an extended float a plain value")
+
+    with pytest.raises(DatasetFingerprintError) as raised:
+        _dataset_fingerprint(_one_cell(cell))
+    assert "TypeError" in str(raised.value), "refused as a value, not by running out of stack"
+
+
+def test_a_zone_name_of_a_derived_text_type_is_refused():
+    hour = datetime.timedelta(hours=1)
+    named = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=datetime.timezone(hour, np.str_("X")))
+
+    with pytest.raises(DatasetFingerprintError):
+        _dataset_fingerprint(_one_cell(named))
+
+
 def test_a_numpy_record_makes_the_dataset_unfingerprintable():
     """Its plain value has no field names, and the text of its type depends
     on numpy's print settings."""
