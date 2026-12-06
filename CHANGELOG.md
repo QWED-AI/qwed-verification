@@ -12,9 +12,11 @@ A patch release that fixes one advisory found in the project's own review.
 `QWEDLocal`'s result cache answered for a query after changing its case and
 collapsing its whitespace, so with a harmless snippet verified first,
 different, unsafe code came back from the cache as verified and `SAFE`. The
-cache now answers only for the exact text it stored. Read "Upgrading to
-13.0.1" below: it changes when the cache is used, and nothing else for a
-caller. The release also has the fixes merged since 13.0.0. The soundness
+cache now answers only for the exact text it stored. The release also has
+the fixes merged since 13.0.0. Read "Upgrading to 13.0.1" below: the cache
+is used less often, `MCPPoisonGuard` refuses a `$schema` address it used to
+skip, and code that patches the DSL verifier's translator patches another
+name. The soundness
 eval has 207 known-answer claims, 0 accepted wrongly.
 
 ### Security fixes (advisories)
@@ -41,29 +43,44 @@ recommended. Its regression tests are in
     it was reached for. This holds for `verify_math` and `verify_logic`
     too, which share the cache: they could return the value computed for a
     query that differed only in case or whitespace.
-  - Entries an earlier release stored are never read: they are in another
-    table (`cache_v2`), whose rows are deleted when the cache is opened.
-    Nothing needs to be cleared by hand.
+  - Entries an earlier release stored are never read. Releases 5.1.1 to
+    13.0.0 kept them in another table (`cache_v2`), whose rows are deleted
+    when the cache is opened. Releases 2.1.0 to 5.1.0 kept them in a table
+    named `cache`, which no release since 5.1.1 has read; it is left as it
+    is. Nothing needs to be cleared by hand for a correct result.
   - **Behaviour change:** `VerificationCache.get` is a miss for a query
     that differs from the stored one in case or whitespace, so such queries
-    are verified again instead of sharing a result. A query that is not
+    are checked again instead of sharing a result. A query that is not
     text, or has an unpaired surrogate, is never cached.
   - Not affected: `QWEDClient`, the server's `/verify/code`, the GitHub
     Action's `scan-code`, and `CodeVerifier` called directly.
 
 ### Upgrading to 13.0.1
 
-Nothing here needs a change to calling code. One thing behaves differently:
+Three things behave differently. Only the third needs a change, and only
+in code that replaces an internal name. Each is described in full in its
+entry above or below.
 
 - **The SDK's result cache matches a query exactly** (GHSA-44m4-j26j-rg3w).
   `QWEDLocal.verify_code`, `verify_math` and `verify_logic`, and
   `VerificationCache.get`, used to treat queries that differed only in
   case or whitespace as one. They are now separate entries, so the second
-  one is verified (and, for maths and logic, sent to the model) again
+  one is checked (and, for maths and logic, sent to the model) again
   instead of being answered from the cache. Results cached by an earlier
-  release are not used, and are deleted the first time the cache is
-  opened; there is nothing to clear by hand. The Python, TypeScript, Go
-  and Rust clients of a QWED server do not use this cache.
+  release are not used. Those of 5.1.1 to 13.0.0 are deleted the first
+  time the cache is opened; a `cache` table left by 5.1.0 or earlier is
+  not read and is left on disk (`qwed cache clear` does not remove it;
+  delete `~/.qwed/cache/verifications.db` to remove it). The Python,
+  TypeScript, Go and Rust clients of a QWED server do not use this cache.
+- **`MCPPoisonGuard` and `$schema`** (#722). A tool definition whose
+  `$schema` is a json-schema.org address other than the ones JSON Schema
+  has published (a dialect published later included) was skipped, and is
+  now refused as an unknown host. Add json-schema.org to `allowed_domains`
+  to allow it.
+- **Code that patches the DSL verifier's translator** (#665). A test or
+  wrapper that replaced `qwed_new.core.dsl_logic_verifier.TranslationLayer`
+  must replace `qwed_new.core.translator.TranslationLayer` instead: the
+  first name no longer exists at run time.
 
 ### Other changes since 13.0.0
 
