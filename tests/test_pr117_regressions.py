@@ -383,7 +383,9 @@ def test_stats_verifier_fingerprint_failure_blocks(monkeypatch):
     def _boom(*args, **kwargs):
         raise TypeError("unhashable dataset")
 
-    monkeypatch.setattr(stats_verifier.pd.util, "hash_pandas_object", _boom)
+    # The fingerprint feeds every field through this (#737); before, the
+    # failure was put into pandas' row hash, which it no longer calls.
+    monkeypatch.setattr(stats_verifier, "_fingerprint_token", _boom)
 
     verifier = StatsVerifier()
     verifier._translator = MagicMock()
