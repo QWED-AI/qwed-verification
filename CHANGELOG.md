@@ -57,9 +57,10 @@ recommended. Its regression tests are in
 ### Upgrading to 13.0.1
 
 Three things behave differently. The first needs no change. The second
-needs a setting, and only where a tool definition names a `$schema`
-address JSON Schema has not published. The third needs a change only in
-code that replaces an internal name. Each is described in full in its
+needs a setting, and only where a tool definition names a json-schema.org
+address that is not one JSON Schema has published under a key that is
+exactly `$schema`. The third needs a change only in code that replaces an
+internal name. Each is described in full in its
 entry above or below.
 
 - **The SDK's result cache matches a query exactly** (GHSA-44m4-j26j-rg3w).
@@ -73,11 +74,13 @@ entry above or below.
   not read and is left on disk (`qwed cache clear` does not remove it;
   delete `~/.qwed/cache/verifications.db` to remove it). The Python,
   TypeScript, Go and Rust clients of a QWED server do not use this cache.
-- **`MCPPoisonGuard` and `$schema`** (#722). A tool definition whose
+- **`MCPPoisonGuard` and `$schema`** (#722). Two kinds of tool definition
+  that passed are now refused as naming an unknown host: one whose
   `$schema` is a json-schema.org address other than the ones JSON Schema
-  has published (a dialect published later included) was skipped, and is
-  now refused as an unknown host. Add json-schema.org to `allowed_domains`
-  to allow it.
+  has published (a dialect published later included), and one that gives
+  any json-schema.org address, a published one included, under another
+  key that ends in `$schema`, such as `vendor$schema`. Add json-schema.org
+  to `allowed_domains` to allow them.
 - **Code that patches the DSL verifier's translator** (#665). A test or
   wrapper that replaced `qwed_new.core.dsl_logic_verifier.TranslationLayer`
   must replace `qwed_new.core.translator.TranslationLayer` instead: the
