@@ -20,8 +20,7 @@ import logging
 import operator
 import os
 import re
-import hashlib
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, Any, List, Optional, Callable, Tuple
 from dataclasses import dataclass, field
 from enum import Enum
 import time
@@ -60,6 +59,12 @@ class ReasoningValidation:
     semantic_facts: Optional[Dict[str, Any]] = None
     cached: bool = False
     verification_time_ms: float = 0.0
+
+
+# A validation whose query, formula and reasoning are longer than this
+# together is not cached: the cache key keeps them, and the cache bounds the
+# number of its entries, not their size.
+_MAX_CACHED_INPUT_CHARS = 64_000
 
 
 @dataclass
@@ -149,7 +154,7 @@ class ReasoningVerifier:
         )
         self.enable_cache = enable_cache
         self.cache_ttl = cache_ttl_seconds
-        self._cache: Dict[str, ReasoningCacheEntry] = {}
+        self._cache: Dict[Tuple[Any, ...], ReasoningCacheEntry] = {}
 
         # Lazy-loaded providers
         self._providers: Dict[str, Any] = {}
@@ -299,8 +304,10 @@ class ReasoningVerifier:
             query,
             primary_task.expression,
             enable_cross_validation=enable_cross_validation,
+            # _parse_chain_of_thought reads it, so it is part of the key (#738).
+            reasoning=getattr(primary_task, "reasoning", None),
         )
-        if self.enable_cache:
+        if self.enable_cache and cache_key is not None:
             cached = self._get_cached_result(cache_key, start_time)
             if cached is not None:
                 return self._to_diagnostic_result(cached, self.primary_llm is not None)
@@ -344,7 +351,7 @@ class ReasoningVerifier:
             verification_time_ms=(time.time() - start_time) * 1000,
         )
 
-        if self.enable_cache:
+        if self.enable_cache and cache_key is not None:
             self._cache_result(cache_key, internal)
 
         return self._to_diagnostic_result(internal, has_provider)
@@ -761,19 +768,47 @@ Format as a numbered list."""
         formula: str,
         *,
         enable_cross_validation: bool,
-    ) -> str:
-        """Generate a cache key bound to verification context."""
-        content = "||".join(
-            [
-                query,
-                formula,
-                ",".join(self.provider_names),
-                "cross_validation=on" if enable_cross_validation else "cross_validation=off",
-            ]
-        )
-        return hashlib.sha256(content.encode()).hexdigest()[:16]
+        reasoning: Any = None,
+    ) -> Optional[Tuple[Any, ...]]:
+        """The cache key of a validation: everything the validation reads,
+        as a tuple of the values themselves. None for inputs that are not
+        cached.
 
-    def _get_cached_result(self, key: str, now: float) -> Optional[ReasoningValidation]:
+        The values are the query, the formula and the task's reasoning, each
+        with its type (so the text "1" and the number 1, which Python counts
+        as equal to True, are different keys), the provider names, and
+        whether cross-validation runs, read as ``verify_understanding``
+        reads it.
+
+        The key was a hash of some of these joined with ``||`` (and the
+        names with ``,``), cut to 64 bits. A query or formula that contains
+        ``||``, or a provider name with a comma, gave the same text as other
+        inputs, so one validation was served for another, and the reasoning,
+        which the validation reads, was not in the key at all (#738). A
+        tuple of the values has no separator to imitate and nothing to
+        collide.
+
+        Not cached: inputs that cannot be a dict key, and inputs whose texts
+        are longer than ``_MAX_CACHED_INPUT_CHARS`` together, since the key
+        keeps them. Such a validation simply runs each time.
+        """
+        texts = [value for value in (query, formula, reasoning) if isinstance(value, str)]
+        if sum(len(text) for text in texts) > _MAX_CACHED_INPUT_CHARS:
+            return None
+        key = (
+            type(query), query,
+            type(formula), formula,
+            type(reasoning), reasoning,
+            tuple(self.provider_names),
+            bool(enable_cross_validation),
+        )
+        try:
+            hash(key)
+        except TypeError:
+            return None
+        return key
+
+    def _get_cached_result(self, key: Tuple[Any, ...], now: float) -> Optional[ReasoningValidation]:
         """Return a cached result only if it is still fresh."""
         entry = self._cache.get(key)
         if entry is None:
@@ -783,7 +818,7 @@ Format as a numbered list."""
             return None
         return self._clone_result(entry.result, cached=True)
 
-    def _cache_result(self, key: str, result: ReasoningValidation):
+    def _cache_result(self, key: Tuple[Any, ...], result: ReasoningValidation):
         """Cache a result with size limit."""
         if len(self._cache) >= self._cache_max_size:
             # Remove oldest entries (simple FIFO)
