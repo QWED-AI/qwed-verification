@@ -144,7 +144,8 @@ def test_the_empty_text_and_a_blank_one_are_different(cache):
 
 
 def test_a_long_text_is_matched_to_its_last_character(cache):
-    long = "(GT x 5) " * 30_000
+    long = "(GT x 5) " * 7_000
+    assert _MAX_CLAIM_CHARS - 10_000 < len(long) < _MAX_CLAIM_CHARS - 100
     cache.set(long, SAT)
 
     assert cache.get(long) == SAT
@@ -189,6 +190,19 @@ def test_a_cache_that_is_off_stores_and_refuses_nothing():
     memory.enabled = redis.enabled = True
     assert memory.get(STORED) is None
     assert redis.get(STORED) is None
+
+
+def test_invalidate_removes_an_entry_from_a_cache_that_was_turned_off(cache):
+    """Else turning the cache on again would serve a result the caller removed."""
+    cache.set(STORED, SAT)
+    cache.enabled = False
+
+    assert cache.invalidate(STORED) is True
+    with pytest.raises(TypeError):
+        cache.invalidate(None)
+
+    cache.enabled = True
+    assert cache.get(STORED) is None
 
 
 def test_a_text_with_an_unpaired_surrogate_is_its_own_entry(cache):

@@ -82,10 +82,12 @@ class CacheBackendUnavailableError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 # A claim whose material is longer than this is not cached: a miss on get,
-# nothing stored on set. The material is kept with every in-memory entry, so
-# without a bound one caller could fill the process with a few large texts.
-# A text the DSL can parse is far shorter.
-_MAX_CLAIM_CHARS = 1_000_000
+# nothing stored on set. It bounds one entry, not the cache: an in-memory
+# entry keeps the text and the material, so a full cache can hold up to
+# max_size * 2 * this many characters (128 million at the default size of
+# 1000), and each tenant has a cache of its own. A text the DSL can parse is
+# far shorter than this.
+_MAX_CLAIM_CHARS = 64_000
 
 
 def _refuse_inexact(value: Any) -> None:
@@ -311,7 +313,14 @@ class VerificationCache:
 
     def invalidate(self, dsl_code: str, variables: Optional[list] = None,
                    tenant_id: Optional[str] = None) -> bool:
-        """Remove a specific entry from cache."""
+        """Remove a specific entry from cache.
+
+        Unlike get and set, this works on a disabled cache too: an entry
+        stored while the cache was on is removed, so turning the cache on
+        again cannot serve a result the caller removed. It therefore reads
+        its arguments, and refuses ones that have no exact form, whether the
+        cache is on or off.
+        """
         claim = _claim_material(dsl_code, variables, tenant_id)
         key = _claim_key(claim)
 

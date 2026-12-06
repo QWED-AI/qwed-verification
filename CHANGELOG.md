@@ -33,8 +33,8 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     declarations with an object key that is not text, which JSON wrote as
     text (`{1: ...}` and `{"1": ...}` gave one key), and a tuple, which
     JSON wrote as a list; a NaN raises `ValueError`.
-  - A claim longer than 1,000,000 characters is not cached: a miss on
-    `get`, nothing stored on `set`.
+  - A claim longer than 64,000 characters is not cached: a miss on `get`,
+    nothing stored on `set`.
   - **Behaviour change:** two texts that differ only in whitespace are
     separate entries. Redis entries an earlier release stored are not read
     (the key is longer, and a value now holds the claim's digest beside the
