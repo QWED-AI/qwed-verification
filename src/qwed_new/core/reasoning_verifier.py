@@ -20,8 +20,7 @@ import logging
 import operator
 import os
 import re
-import hashlib
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, Any, List, Optional, Callable, Tuple
 from dataclasses import dataclass, field
 from enum import Enum
 import time
@@ -149,7 +148,7 @@ class ReasoningVerifier:
         )
         self.enable_cache = enable_cache
         self.cache_ttl = cache_ttl_seconds
-        self._cache: Dict[str, ReasoningCacheEntry] = {}
+        self._cache: Dict[Tuple[Any, ...], ReasoningCacheEntry] = {}
 
         # Lazy-loaded providers
         self._providers: Dict[str, Any] = {}
@@ -761,19 +760,26 @@ Format as a numbered list."""
         formula: str,
         *,
         enable_cross_validation: bool,
-    ) -> str:
-        """Generate a cache key bound to verification context."""
-        content = "||".join(
-            [
-                query,
-                formula,
-                ",".join(self.provider_names),
-                "cross_validation=on" if enable_cross_validation else "cross_validation=off",
-            ]
-        )
-        return hashlib.sha256(content.encode()).hexdigest()[:16]
+    ) -> Tuple[Any, ...]:
+        """The cache key of a validation: the query, the formula, the provider
+        names and the cross-validation setting themselves, as a tuple, each
+        of the first two with its type (so the text "1" and the number 1,
+        which Python counts as equal to True, are different keys).
 
-    def _get_cached_result(self, key: str, now: float) -> Optional[ReasoningValidation]:
+        The key was a hash of these joined with ``||`` (and the names with
+        ``,``), cut to 64 bits. A query or formula that contains ``||``, or a
+        provider name with a comma, gave the same text as other inputs, so
+        one validation was served for another (#738). A tuple of the values
+        has no separator to imitate and nothing to collide.
+        """
+        return (
+            type(query), query,
+            type(formula), formula,
+            tuple(self.provider_names),
+            enable_cross_validation is True,
+        )
+
+    def _get_cached_result(self, key: Tuple[Any, ...], now: float) -> Optional[ReasoningValidation]:
         """Return a cached result only if it is still fresh."""
         entry = self._cache.get(key)
         if entry is None:
@@ -783,7 +789,7 @@ Format as a numbered list."""
             return None
         return self._clone_result(entry.result, cached=True)
 
-    def _cache_result(self, key: str, result: ReasoningValidation):
+    def _cache_result(self, key: Tuple[Any, ...], result: ReasoningValidation):
         """Cache a result with size limit."""
         if len(self._cache) >= self._cache_max_size:
             # Remove oldest entries (simple FIFO)

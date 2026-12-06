@@ -6,6 +6,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The reasoning verifier's cache no longer serves one validation for
+  other inputs (#738).** Its key was a hash of the query, the formula, the
+  provider names and the cross-validation setting joined with `||` (the
+  names with `,`), cut to 64 bits. A query or formula that contains `||`,
+  or a provider name with a comma, gave the same text as other inputs: the
+  query `a||b` with the formula `c`, and the query `a` with the formula
+  `b||c`, shared an entry. The key is now a tuple of the values themselves,
+  so there is no separator to imitate and nothing to collide. The verifier
+  is used only by the consensus route, and its result is advisory, so a
+  wrong entry gave a wrong advisory note, never an admission.
+
 ### Changed
 
 - **The core verification cache answers only for the claim it stored
