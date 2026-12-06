@@ -1,6 +1,6 @@
 {
     "name": "@qwed-ai/sdk",
-    "version": "13.0.1",
+    "version": "13.0.2",
     "description": "TypeScript SDK for QWED Verification Protocol",
     "main": "dist/index.js",
     "module": "dist/index.mjs",
