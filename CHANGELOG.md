@@ -6,7 +6,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [13.0.1] - 2026-12-06
+
+A patch release that fixes one advisory found in the project's own review.
+`QWEDLocal`'s result cache answered for a query after changing its case and
+collapsing its whitespace, so with a harmless snippet verified first,
+different, unsafe code came back from the cache as verified and `SAFE`. The
+cache now answers only for the exact text it stored. Read "Upgrading to
+13.0.1" below: it changes when the cache is used, and nothing else for a
+caller. The release also has the fixes merged since 13.0.0. The soundness
+eval has 207 known-answer claims, 0 accepted wrongly.
+
 ### Security fixes (advisories)
+
+One advisory, found in the project's own review and published on the
+repository Security tab. It affects versions 2.1.0 to 13.0.0; upgrading is
+recommended. Its regression tests are in
+`tests/test_ghsa_44m4_cache_exact_claim.py`.
 
 - **`QWEDLocal.verify_code` no longer answers for different code from one
   cache entry**
@@ -35,7 +51,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - Not affected: `QWEDClient`, the server's `/verify/code`, the GitHub
     Action's `scan-code`, and `CodeVerifier` called directly.
 
-### Changed
+### Upgrading to 13.0.1
+
+Nothing here needs a change to calling code. One thing behaves differently:
+
+- **The SDK's result cache matches a query exactly** (GHSA-44m4-j26j-rg3w).
+  `QWEDLocal.verify_code`, `verify_math` and `verify_logic`, and
+  `VerificationCache.get`, used to treat queries that differed only in
+  case or whitespace as one. They are now separate entries, so the second
+  one is verified (and, for maths and logic, sent to the model) again
+  instead of being answered from the cache. Results cached by an earlier
+  release are not used, and are deleted the first time the cache is
+  opened; there is nothing to clear by hand. The Python, TypeScript, Go
+  and Rust clients of a QWED server do not use this cache.
+
+### Other changes since 13.0.0
+
+#### Changed
 
 - **A release's packages are published only after its soundness eval
   report passes (#705).** The report (`eval-results.json`) was added to a
@@ -68,7 +100,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   `sql_verifier.unrestricted_or`. Nothing in QWED changed; code that reads
   `constraint_id` sees the new value.
 
-### Fixed
+#### Fixed
 
 - **Importing the DSL verifier no longer loads the settings and every
   provider module (#665).** `qwed_new.core.dsl_logic_verifier` imported the
