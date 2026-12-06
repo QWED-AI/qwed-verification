@@ -14,7 +14,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from qwed_new.core.reasoning_verifier import ReasoningVerifier
+from qwed_new.core.reasoning_verifier import _MAX_CACHED_INPUT_CHARS, ReasoningVerifier
 
 NL, TAB, NBSP, ZWSP = "\n", "\t", chr(0xA0), chr(0x200B)
 E_ACUTE = chr(0xE9)
@@ -27,8 +27,8 @@ def _verifier(providers=("openai",)):
     return ReasoningVerifier(providers=list(providers), enable_cache=True)
 
 
-def _key(verifier, query, formula, cross=True):
-    return verifier._get_cache_key(query, formula, enable_cross_validation=cross)
+def _key(verifier, query, formula, cross=True, reasoning=None):
+    return verifier._get_cache_key(query, formula, enable_cross_validation=cross, reasoning=reasoning)
 
 
 # (what differs, one input, another input). Each pair gave one key before.
@@ -109,7 +109,8 @@ def test_a_character_and_the_surrogates_that_spell_it_have_different_keys():
 
 def test_a_long_query_is_matched_to_its_last_character():
     verifier = _verifier()
-    long = "what is 2 + 2? " * 20_000
+    long = "what is 2 + 2? " * 4_000
+    assert _MAX_CACHED_INPUT_CHARS - 10_000 < len(long) < _MAX_CACHED_INPUT_CHARS - 100
 
     assert _key(verifier, long, "2 + 2") == _key(verifier, long, "2 + 2")
     assert _key(verifier, long, "2 + 2") != _key(verifier, long[:-1], "2 + 2")
@@ -145,11 +146,112 @@ def test_property_moving_text_across_the_old_separator_changes_the_key(q, f, cut
 
 
 # ---------------------------------------------------------------------------
+# Everything the validation reads is in the key
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("Step 1: add", "Step 1: subtract"),
+        ("Step 1: add", "step 1: add"),
+        ("Step 1: add", "Step 1: add" + NL + "Step 2: divide"),
+        ("Step 1: add", ""),
+        ("", None),
+        ("1", 1),
+    ],
+    ids=["other steps", "case", "one more step", "empty", "empty against none", "text against number"],
+)
+def test_other_reasoning_is_another_key(first, second):
+    verifier = _verifier()
+
+    assert _key(verifier, "q", "f", reasoning=first) != _key(verifier, "q", "f", reasoning=second)
+    assert _key(verifier, "q", "f", reasoning=first) == _key(verifier, "q", "f", reasoning=first)
+
+
+@pytest.mark.parametrize("setting", [True, 1, "yes", [0]], ids=repr)
+def test_a_truthy_setting_is_cross_validation_on(setting):
+    """verify_understanding runs cross-validation for any truthy value, so
+    the key must not file such a call under "off"."""
+    verifier = _verifier()
+
+    assert _key(verifier, "q", "f", cross=setting) == _key(verifier, "q", "f", cross=True)
+    assert _key(verifier, "q", "f", cross=setting) != _key(verifier, "q", "f", cross=False)
+
+
+@pytest.mark.parametrize("setting", [False, 0, "", None, []], ids=repr)
+def test_a_falsy_setting_is_cross_validation_off(setting):
+    verifier = _verifier()
+
+    assert _key(verifier, "q", "f", cross=setting) == _key(verifier, "q", "f", cross=False)
+
+
+# ---------------------------------------------------------------------------
+# Inputs that are not cached
+# ---------------------------------------------------------------------------
+
+class _UnhashableText(str):
+    """A text that compares by value and so has no hash."""
+
+    def __eq__(self, other):
+        return str.__eq__(self, other)
+
+    __hash__ = None
+
+
+@pytest.mark.parametrize(
+    "query, formula, reasoning",
+    [
+        (_UnhashableText("q"), "f", None),
+        ("q", _UnhashableText("f"), None),
+        ("q", "f", _UnhashableText("r")),
+        ("q", ["f"], None),
+        ("q", "f", {"step": 1}),
+    ],
+    ids=["query", "formula", "reasoning", "a list for the formula", "a dict for the reasoning"],
+)
+def test_inputs_that_cannot_be_a_key_are_not_cached(query, formula, reasoning):
+    assert _key(_verifier(), query, formula, reasoning=reasoning) is None
+
+
+def test_inputs_over_the_bound_are_not_cached():
+    verifier = _verifier()
+    at_bound = "x" * (_MAX_CACHED_INPUT_CHARS - 2)
+
+    assert _key(verifier, at_bound, "f", reasoning="r") is not None
+    assert _key(verifier, at_bound + "x", "f", reasoning="r") is None
+    assert _key(verifier, "q", at_bound + "x", reasoning="r") is None
+    assert _key(verifier, "q", "f", reasoning=at_bound + "x") is None
+
+
+def test_a_validation_that_is_not_cached_still_runs():
+    verifier = _verifier()
+    task = SimpleNamespace(expression="x" * (_MAX_CACHED_INPUT_CHARS + 1), reasoning="", confidence=1.0)
+
+    first = verifier.verify_understanding("q", task, enable_cross_validation=False)
+    second = verifier.verify_understanding("q", task, enable_cross_validation=False)
+
+    assert len(verifier._cache) == 0
+    assert first.status is second.status
+    assert second.developer_fields.get("cached") is not True
+
+
+# ---------------------------------------------------------------------------
 # Through verify_understanding: the cached validation is the right one
 # ---------------------------------------------------------------------------
 
-def _task(expression):
-    return SimpleNamespace(expression=expression, reasoning="", confidence=1.0)
+def _task(expression, reasoning=""):
+    return SimpleNamespace(expression=expression, reasoning=reasoning, confidence=1.0)
+
+
+def test_a_validation_is_not_served_for_other_reasoning():
+    verifier = _verifier()
+    verifier.verify_understanding("q", _task("f", "Step 1: add"), enable_cross_validation=False)
+    again = verifier.verify_understanding("q", _task("f", "Step 1: add"), enable_cross_validation=False)
+    other = verifier.verify_understanding("q", _task("f", "Step 1: subtract"), enable_cross_validation=False)
+
+    assert len(verifier._cache) == 2
+    assert again.developer_fields.get("cached") is True
+    assert other.developer_fields.get("cached") is not True
 
 
 def test_a_validation_is_not_served_for_inputs_that_joined_to_the_same_text():
