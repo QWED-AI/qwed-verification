@@ -388,14 +388,19 @@ class TestCachedVerifyBackwardCompat:
         assert r3["_cached"] is True
 
     def test_verification_cache_tenant_id_parameterized_keys(self):
-        """#274: tenant_id=None preserves pre-#274 hash; tenant_id=X distinct keyspace."""
+        """#274: tenant_id=None has no tenant in its key material; tenant_id=X distinct keyspace."""
+        import hashlib
+
         cache = VerificationCache()
         none_key = cache._generate_key("(= q 1)")
         tenant_key = cache._generate_key("(= q 1)", tenant_id="org-42")
 
-        # #274 contract: tenant_id=None must produce the identical pre-#274 key
-        # from legacy canonical payload {"dsl":"(= q 1)","vars":null}
-        assert none_key == "67236b672611776bedbdf526a1c78c69"
+        # With no tenant the material is {"dsl":"(= q 1)","vars":null}, as
+        # before #274. Since #744 the key is the whole SHA-256 of it, where
+        # it was the first 32 characters.
+        whole = hashlib.sha256(b'{"dsl":"(= q 1)","vars":null}').hexdigest()
+        assert none_key == whole
+        assert whole.startswith("67236b672611776bedbdf526a1c78c69")
 
         assert tenant_key != none_key     # tenant_id=X changes keyspace
         assert cache._generate_key("(= q 1)", tenant_id="org-42") == tenant_key  # deterministic
@@ -502,7 +507,11 @@ class TestRedisRecovery:
         cache, mock_client = self._make_degraded_cache()
 
         # 1. Healthy
-        mock_client.get.return_value = '{"status": "SAT"}'
+        # A stored value holds the claim beside the result (#744).
+        def stored(result):
+            return json.dumps({"claim": cache._claim("(= x 1)"), "result": result})
+
+        mock_client.get.return_value = stored({"status": "SAT"})
         assert cache.get("(= x 1)")["status"] == "SAT"
 
         # 2. Redis dies -> activates fallback
@@ -516,7 +525,7 @@ class TestRedisRecovery:
         cache._client = mock_client
         cache._client_retry_after = 0.0
         mock_client.get.side_effect = None
-        mock_client.get.return_value = '{"status": "UNSAT"}'
+        mock_client.get.return_value = stored({"status": "UNSAT"})
 
         with caplog.at_level(logging.WARNING, logger="qwed.cache.security"):
             res = cache.get("(= x 1)")

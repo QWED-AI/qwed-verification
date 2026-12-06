@@ -78,6 +78,53 @@ class CacheBackendUnavailableError(RuntimeError):
 
 
 # ---------------------------------------------------------------------------
+# The claim an entry answers for
+# ---------------------------------------------------------------------------
+
+def _refuse_inexact_keys(value: Any) -> None:
+    """Raise TypeError for an object key that is not text, at any depth.
+
+    JSON writes such a key as text, so ``{1: ...}`` and ``{"1": ...}`` would
+    be one claim (#744).
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(f"variables: an object key is not text: {key!r}")
+            _refuse_inexact_keys(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _refuse_inexact_keys(item)
+
+
+def _claim_material(dsl_code: str, variables: Optional[list], tenant_id: Any) -> str:
+    """What an entry answers for, as canonical JSON: the DSL text exactly as
+    given, the variables, and the tenant where there is one (#744).
+
+    The text is not changed in any way. Collapsing its whitespace is harmless
+    for today's DSL, which has no comments or string literals, but the cache
+    does not check what it is given, and the same rule let two different
+    claims share an entry in the SDK's cache (GHSA-44m4-j26j-rg3w).
+
+    Raises TypeError for a text that is not a string or variables JSON cannot
+    write exactly, and ValueError for a NaN or an infinity.
+    """
+    if not isinstance(dsl_code, str):
+        raise TypeError(f"dsl_code must be a string, not {type(dsl_code).__name__}")
+    _refuse_inexact_keys(variables)
+    material: Dict[str, Any] = {"dsl": dsl_code, "vars": variables}
+    if tenant_id is not None:
+        # #274: 42 and "42" are one tenant.
+        material["tenant"] = _normalize_tenant_key(tenant_id)
+    return json.dumps(material, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _claim_key(material: str) -> str:
+    """The key of a claim: the whole SHA-256 of its material."""
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
 # Cache entry
 # ---------------------------------------------------------------------------
 
@@ -88,6 +135,8 @@ class CacheEntry:
     dsl_code: str
     result: Dict[str, Any]
     created_at: float
+    # The claim's material (``_claim_material``), compared on every hit.
+    claim: str = ""
     hit_count: int = 0
     last_accessed: float = field(default_factory=time.time)
 
@@ -129,28 +178,10 @@ class VerificationCache:
 
     def _generate_key(self, dsl_code: str, variables: Optional[list] = None,
                       tenant_id: Optional[str] = None) -> str:
-        """Generate an unambiguous cache key from DSL code and optional variables.
-
-        (#274) When tenant_id is None: uses the pre-#274 hash format ({"dsl":...,"vars":...}, no tenant marker) — same key as today. Explicit tenant_id adds "tenant" to the hash material, isolating keyspace per tenant.
-        """
-        normalized = ' '.join(dsl_code.split())
-        # Use a structured JSON object so "foo" + vars=[1] never collides with
-        if tenant_id is not None:
-            # #274: hash material uses canonically-normalized tenant key — 42 and "42"
-            # produce the same sha256 digest, never two entries in the same tenant singleton.
-            tenant_key = _normalize_tenant_key(tenant_id)
-            key_material = json.dumps(
-                {"tenant": tenant_key, "dsl": normalized, "vars": variables},
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        else:
-            key_material = json.dumps(
-                {"dsl": normalized, "vars": variables},
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        return hashlib.sha256(key_material.encode()).hexdigest()[:32]
+        """The key of the claim (dsl_code, variables, tenant_id): the whole
+        SHA-256 of ``_claim_material`` (#744). A tenant_id adds "tenant" to
+        the material, so each tenant has its own keys (#274)."""
+        return _claim_key(_claim_material(dsl_code, variables, tenant_id))
 
     def get(self, dsl_code: str, variables: Optional[list] = None,
             tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -168,7 +199,8 @@ class VerificationCache:
         if not self.enabled:
             return None
 
-        key = self._generate_key(dsl_code, variables, tenant_id)
+        claim = _claim_material(dsl_code, variables, tenant_id)
+        key = _claim_key(claim)
 
         with self._lock:
             if key not in self._cache:
@@ -176,6 +208,12 @@ class VerificationCache:
                 return None
 
             entry = self._cache[key]
+
+            # The key is a hash of the claim; the claim itself is compared
+            # too, so an entry that holds another claim is not served (#744).
+            if entry.claim != claim:
+                self._misses += 1
+                return None
 
             # Check TTL
             if time.time() - entry.created_at > self.ttl_seconds:
@@ -210,7 +248,8 @@ class VerificationCache:
         if not self.enabled:
             return
 
-        key = self._generate_key(dsl_code, variables, tenant_id)
+        claim = _claim_material(dsl_code, variables, tenant_id)
+        key = _claim_key(claim)
 
         with self._lock:
             # If the key already exists, remove it first so the size
@@ -224,16 +263,19 @@ class VerificationCache:
                 key=key,
                 dsl_code=dsl_code,
                 result=copy.deepcopy(result),
-                created_at=time.time()
+                created_at=time.time(),
+                claim=claim,
             )
 
     def invalidate(self, dsl_code: str, variables: Optional[list] = None,
                    tenant_id: Optional[str] = None) -> bool:
         """Remove a specific entry from cache."""
-        key = self._generate_key(dsl_code, variables, tenant_id)
+        claim = _claim_material(dsl_code, variables, tenant_id)
+        key = _claim_key(claim)
 
         with self._lock:
-            if key in self._cache:
+            entry = self._cache.get(key)
+            if entry is not None and entry.claim == claim:
                 del self._cache[key]
                 return True
             return False
@@ -400,16 +442,38 @@ class RedisCache:
             return self.ttl_logic
         return self.ttl_default
 
+    def _claim(self, dsl_code: str, variables: Optional[list] = None) -> str:
+        """The material of the claim (dsl_code, variables) for this cache's
+        tenant. The tenant is in the material, not only in the key's prefix:
+        the prefix of the tenant "global", and of a tenant id that is 0 or
+        empty, is the one calls with no tenant use (#744)."""
+        return _claim_material(dsl_code, variables, self.tenant_id)
+
+    def _redis_key(self, claim: str) -> str:
+        # The prefix takes the tenant as the material has it (#274), so 0
+        # and "0" are one tenant here as well.
+        tenant = _normalize_tenant_key(self.tenant_id)
+        return self._cache_keys.verification_key(tenant, _claim_key(claim))
+
     def _generate_key(self, dsl_code: str, variables: Optional[list] = None) -> str:
-        """Generate an unambiguous cache key from DSL code and optional variables."""
-        normalized = ' '.join(dsl_code.split())
-        key_material = json.dumps(
-            {"dsl": normalized, "vars": variables},
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        query_hash = hashlib.sha256(key_material.encode()).hexdigest()[:32]
-        return self._cache_keys.verification_key(self.tenant_id, query_hash)
+        """The Redis key of the claim (dsl_code, variables): this tenant's
+        prefix, then the whole SHA-256 of the claim's material (#744)."""
+        return self._redis_key(self._claim(dsl_code, variables))
+
+    @staticmethod
+    def _result_for(claim: str, cached: Any) -> Optional[Dict[str, Any]]:
+        """The result a stored value holds for ``claim``, or None.
+
+        A value is ``{"claim": ..., "result": ...}``. One that holds another
+        claim, or is not of that form (the result alone, as an earlier
+        release stored it), is not served (#744). Text that is not JSON
+        raises, as before.
+        """
+        stored = json.loads(cached)
+        if not isinstance(stored, dict) or stored.get("claim") != claim:
+            return None
+        result = stored.get("result")
+        return result if isinstance(result, dict) else None
 
     def _handle_runtime_redis_error(self, operation: str, exc: Exception) -> None:
         """
@@ -460,7 +524,8 @@ class RedisCache:
         if not self.enabled:
             return None
 
-        key = self._generate_key(dsl_code, variables)
+        claim = self._claim(dsl_code, variables)
+        key = self._redis_key(claim)
 
         client = self._try_get_client()
         if client is None and self.mode == CacheBackendMode.STRICT_DISTRIBUTED:
@@ -480,8 +545,12 @@ class RedisCache:
                 if cached is None:
                     self._misses += 1
                     return None
+                result = self._result_for(claim, cached)  # JSON errors propagate naturally
+                if result is None:
+                    self._misses += 1
+                    return None
                 self._hits += 1
-                return json.loads(cached)  # JSON errors propagate naturally
+                return result
 
         # Snapshot under lock to avoid TOCTOU race with _recover_from_fallback()
         with self._fallback_lock:
@@ -489,7 +558,7 @@ class RedisCache:
 
         if fallback is not None:
             # EXPLICIT_DEGRADED path -- tag result so callers can detect downgrade
-            result = fallback.get(dsl_code, variables)
+            result = fallback.get(dsl_code, variables, tenant_id=self.tenant_id)
             if result is not None:
                 result = dict(result)
                 result["_degraded_mode"] = True
@@ -515,7 +584,8 @@ class RedisCache:
         if not self.enabled:
             return
 
-        key = self._generate_key(dsl_code, variables)
+        claim = self._claim(dsl_code, variables)
+        key = self._redis_key(claim)
         ttl = self._get_ttl(result_type)
 
         client = self._try_get_client()
@@ -525,7 +595,8 @@ class RedisCache:
                 _STRICT_COOLDOWN_MSG
             )
         if client is not None:
-            payload = json.dumps(result)  # JSON errors propagate naturally -- not a Redis issue
+            # The claim is stored beside the result and compared on a hit (#744).
+            payload = json.dumps({"claim": claim, "result": result})  # JSON errors propagate naturally -- not a Redis issue
             try:
                 client.setex(key, ttl, payload)
             except Exception as exc:
@@ -539,7 +610,7 @@ class RedisCache:
             fallback = self._fallback_cache
 
         if fallback is not None:
-            fallback.set(dsl_code, result, variables)
+            fallback.set(dsl_code, result, variables, tenant_id=self.tenant_id)
 
     def invalidate(self, dsl_code: str, variables: Optional[list] = None) -> bool:
         """
@@ -580,7 +651,7 @@ class RedisCache:
             )
 
         if fallback is not None:
-            return fallback.invalidate(dsl_code, variables)
+            return fallback.invalidate(dsl_code, variables, tenant_id=self.tenant_id)
         return False
 
     def _clear_redis_pattern(self, client, pattern: str) -> int:

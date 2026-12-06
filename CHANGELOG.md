@@ -6,6 +6,34 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **The core verification cache answers only for the claim it stored
+  (#744).** `qwed_new.core.cache` (`VerificationCache`, `RedisCache`,
+  `cached_verify`) keyed an entry by its DSL text with every run of
+  whitespace collapsed to one space, kept 128 bits of the hash, and did not
+  compare a hit with what was stored. No QWED module uses this cache, and
+  for QWED-DSL, which has no comments or string literals, texts that
+  collapse to the same string mean the same, so nothing wrong was served.
+  The cache did not check that what it was given was DSL, though, and the
+  same rule let two different claims share an entry in the SDK's cache
+  (GHSA-44m4-j26j-rg3w).
+  - The key is the whole SHA-256 of the exact text, the variables and the
+    tenant. That material is kept with the entry, in memory and in Redis,
+    and compared on every hit; a difference is a miss.
+  - In `RedisCache` the tenant is part of the hashed material, not only a
+    prefix of the key. A tenant whose id is the text `global`, and a tenant
+    id of `0` or the empty text, used the prefix of calls with no tenant,
+    and so shared their entries.
+  - A `dsl_code` that is not text raises `TypeError`. So do variable
+    declarations with an object key that is not text, which JSON wrote as
+    text (`{1: ...}` and `{"1": ...}` gave one key); a NaN raises
+    `ValueError`.
+  - **Behaviour change:** two texts that differ only in whitespace are
+    separate entries. Redis entries an earlier release stored are not read
+    (the key is longer, and a value now holds the claim beside the result);
+    they expire on their own.
+
 ## [13.0.2] - 2026-12-06
 
 The first release with the changes of 13.0.1 in its packages. 13.0.1 was
