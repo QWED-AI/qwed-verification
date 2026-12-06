@@ -81,20 +81,29 @@ class CacheBackendUnavailableError(RuntimeError):
 # The claim an entry answers for
 # ---------------------------------------------------------------------------
 
-def _refuse_inexact_keys(value: Any) -> None:
-    """Raise TypeError for an object key that is not text, at any depth.
+# A claim whose material is longer than this is not cached: a miss on get,
+# nothing stored on set. The material is kept with every in-memory entry, so
+# without a bound one caller could fill the process with a few large texts.
+# A text the DSL can parse is far shorter.
+_MAX_CLAIM_CHARS = 1_000_000
 
-    JSON writes such a key as text, so ``{1: ...}`` and ``{"1": ...}`` would
-    be one claim (#744).
+
+def _refuse_inexact(value: Any) -> None:
+    """Raise TypeError for variables JSON would not write exactly, at any
+    depth (#744): an object key that is not text, which JSON writes as text,
+    so ``{1: ...}`` and ``{"1": ...}`` would be one claim; and a tuple, which
+    JSON writes as a list, so ``(1, 2)`` and ``[1, 2]`` would be one claim.
     """
     if isinstance(value, dict):
         for key, item in value.items():
             if not isinstance(key, str):
                 raise TypeError(f"variables: an object key is not text: {key!r}")
-            _refuse_inexact_keys(item)
-    elif isinstance(value, (list, tuple)):
+            _refuse_inexact(item)
+    elif isinstance(value, tuple):
+        raise TypeError("variables: a tuple is written as a list; pass a list")
+    elif isinstance(value, list):
         for item in value:
-            _refuse_inexact_keys(item)
+            _refuse_inexact(item)
 
 
 def _claim_material(dsl_code: str, variables: Optional[list], tenant_id: Any) -> str:
@@ -106,22 +115,45 @@ def _claim_material(dsl_code: str, variables: Optional[list], tenant_id: Any) ->
     does not check what it is given, and the same rule let two different
     claims share an entry in the SDK's cache (GHSA-44m4-j26j-rg3w).
 
+    Characters are written as they are, not as JSON's ASCII escapes: escaped,
+    a character outside the Basic Multilingual Plane and the two surrogates
+    that spell it would be the same text.
+
     Raises TypeError for a text that is not a string or variables JSON cannot
     write exactly, and ValueError for a NaN or an infinity.
     """
     if not isinstance(dsl_code, str):
         raise TypeError(f"dsl_code must be a string, not {type(dsl_code).__name__}")
-    _refuse_inexact_keys(variables)
+    _refuse_inexact(variables)
     material: Dict[str, Any] = {"dsl": dsl_code, "vars": variables}
     if tenant_id is not None:
         # #274: 42 and "42" are one tenant.
         material["tenant"] = _normalize_tenant_key(tenant_id)
-    return json.dumps(material, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return json.dumps(
+        material, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=False,
+    )
+
+
+def _claim_bytes(material: str) -> bytes:
+    """The material as bytes. ``surrogatepass`` gives an unpaired surrogate
+    bytes of its own, different from those of any other character."""
+    return material.encode("utf-8", "surrogatepass")
 
 
 def _claim_key(material: str) -> str:
     """The key of a claim: the whole SHA-256 of its material."""
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_claim_bytes(material)).hexdigest()
+
+
+def _claim_check(material: str) -> str:
+    """A second digest of a claim, SHA-512, kept beside a result in Redis and
+    compared on a hit. Redis holds this, not the claim's text: the text of a
+    claim is never written to a shared store (#744)."""
+    return hashlib.sha512(_claim_bytes(material)).hexdigest()
+
+
+def _cacheable(material: str) -> bool:
+    return len(material) <= _MAX_CLAIM_CHARS
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +188,11 @@ class VerificationCache:
     - Hit rate tracking
 
     #274 tenant isolation: pass tenant_id to get/set/invalidate to isolate
-    cache keyspace per tenant. tenant_id=None preserves pre-#274 single-tenant hash.
+    cache keyspace per tenant. With tenant_id=None the key material has no
+    tenant field. The key is not the one releases before #744 made: it is
+    the whole SHA-256 of the exact text, the variables and the tenant.
+
+    A claim longer than ``_MAX_CLAIM_CHARS`` is not cached.
     """
 
     def __init__(
@@ -200,6 +236,10 @@ class VerificationCache:
             return None
 
         claim = _claim_material(dsl_code, variables, tenant_id)
+        if not _cacheable(claim):
+            with self._lock:
+                self._misses += 1
+            return None
         key = _claim_key(claim)
 
         with self._lock:
@@ -249,6 +289,8 @@ class VerificationCache:
             return
 
         claim = _claim_material(dsl_code, variables, tenant_id)
+        if not _cacheable(claim):
+            return
         key = _claim_key(claim)
 
         with self._lock:
@@ -445,8 +487,8 @@ class RedisCache:
     def _claim(self, dsl_code: str, variables: Optional[list] = None) -> str:
         """The material of the claim (dsl_code, variables) for this cache's
         tenant. The tenant is in the material, not only in the key's prefix:
-        the prefix of the tenant "global", and of a tenant id that is 0 or
-        empty, is the one calls with no tenant use (#744)."""
+        the prefix of the tenant "global", and of an empty tenant id, is the
+        one calls with no tenant use (#744)."""
         return _claim_material(dsl_code, variables, self.tenant_id)
 
     def _redis_key(self, claim: str) -> str:
@@ -464,13 +506,13 @@ class RedisCache:
     def _result_for(claim: str, cached: Any) -> Optional[Dict[str, Any]]:
         """The result a stored value holds for ``claim``, or None.
 
-        A value is ``{"claim": ..., "result": ...}``. One that holds another
-        claim, or is not of that form (the result alone, as an earlier
-        release stored it), is not served (#744). Text that is not JSON
-        raises, as before.
+        A value is ``{"claim_sha512": ..., "result": ...}``. One whose digest
+        is not this claim's, or that is not of that form (the result alone,
+        as an earlier release stored it), is not served (#744). Text that is
+        not JSON raises, as before.
         """
         stored = json.loads(cached)
-        if not isinstance(stored, dict) or stored.get("claim") != claim:
+        if not isinstance(stored, dict) or stored.get("claim_sha512") != _claim_check(claim):
             return None
         result = stored.get("result")
         return result if isinstance(result, dict) else None
@@ -525,6 +567,9 @@ class RedisCache:
             return None
 
         claim = self._claim(dsl_code, variables)
+        if not _cacheable(claim):
+            self._misses += 1
+            return None
         key = self._redis_key(claim)
 
         client = self._try_get_client()
@@ -585,6 +630,8 @@ class RedisCache:
             return
 
         claim = self._claim(dsl_code, variables)
+        if not _cacheable(claim):
+            return
         key = self._redis_key(claim)
         ttl = self._get_ttl(result_type)
 
@@ -595,8 +642,9 @@ class RedisCache:
                 _STRICT_COOLDOWN_MSG
             )
         if client is not None:
-            # The claim is stored beside the result and compared on a hit (#744).
-            payload = json.dumps({"claim": claim, "result": result})  # JSON errors propagate naturally -- not a Redis issue
+            # A second digest of the claim is stored beside the result and
+            # compared on a hit (#744); the claim's text is not stored.
+            payload = json.dumps({"claim_sha512": _claim_check(claim), "result": result})  # JSON errors propagate naturally -- not a Redis issue
             try:
                 client.setex(key, ttl, payload)
             except Exception as exc:

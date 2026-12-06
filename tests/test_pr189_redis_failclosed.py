@@ -507,9 +507,10 @@ class TestRedisRecovery:
         cache, mock_client = self._make_degraded_cache()
 
         # 1. Healthy
-        # A stored value holds the claim beside the result (#744).
+        # A stored value holds a digest of the claim beside the result (#744).
         def stored(result):
-            return json.dumps({"claim": cache._claim("(= x 1)"), "result": result})
+            digest = cache_mod._claim_check(cache._claim("(= x 1)"))
+            return json.dumps({"claim_sha512": digest, "result": result})
 
         mock_client.get.return_value = stored({"status": "SAT"})
         assert cache.get("(= x 1)")["status"] == "SAT"

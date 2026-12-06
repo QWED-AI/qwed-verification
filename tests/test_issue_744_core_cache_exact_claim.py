@@ -17,16 +17,23 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import qwed_new.core.cache as cache_mod
 from qwed_new.core.cache import (
+    _MAX_CLAIM_CHARS,
     CacheBackendMode,
     RedisCache,
     VerificationCache,
+    _claim_check,
+    _claim_material,
     cached_verify,
 )
 
 NL, TAB, CR, FF, VT = "\n", "\t", "\r", "\x0c", "\x0b"
 NBSP, EM_SPACE, LINE_SEP, ZWSP = "\u00a0", "\u2003", "\u2028", "\u200b"
+
+E_ACUTE, BACKSLASH = chr(0xE9), chr(92)
+# One character outside the Basic Multilingual Plane, and the two surrogates
+# that spell it in UTF-16: different Python strings.
+ASTRAL, ITS_SURROGATES = chr(0x1F600), chr(0xD83D) + chr(0xDE00)
 
 STORED = "(AND (GT x 5) (LT y 10))"
 VARIANTS = {
@@ -165,14 +172,23 @@ def test_a_text_that_is_not_a_string_is_refused(cache, text):
 
 def test_a_cache_that_is_off_stores_and_refuses_nothing():
     """As before: a disabled cache does no work, so it raises for nothing."""
-    with patch("qwed_new.core.redis_config.get_redis_client", return_value=FakeRedis()):
+    client = FakeRedis()
+    with patch("qwed_new.core.redis_config.get_redis_client", return_value=client):
         redis = RedisCache(mode=CacheBackendMode.STRICT_DISTRIBUTED, enabled=False)
-    for off in (VerificationCache(enabled=False), redis):
+    memory = VerificationCache(enabled=False)
+    for off in (memory, redis):
         off.set(STORED, SAT)
         off.set(None, SAT)
 
         assert off.get(STORED) is None
         assert off.get(None) is None
+
+    # Nothing was written, so turning the cache on later serves nothing.
+    assert len(memory._cache) == 0
+    assert client.data == {}
+    memory.enabled = redis.enabled = True
+    assert memory.get(STORED) is None
+    assert redis.get(STORED) is None
 
 
 def test_a_text_with_an_unpaired_surrogate_is_its_own_entry(cache):
@@ -267,12 +283,20 @@ def test_number_and_text_and_boolean_values_are_stored_apart(cache):
 
 @pytest.mark.parametrize(
     "variables",
-    [[{1: "Int"}], [{None: "Int"}], [{True: "Int"}], [{("x",): "Int"}], [{"x": {2: "Int"}}], [{"x": float("nan")}], [{"x": {1, 2}}]],
-    ids=["number key", "None key", "boolean key", "tuple key", "nested number key", "NaN", "a set"],
+    [
+        [{1: "Int"}], [{None: "Int"}], [{True: "Int"}], [{("x",): "Int"}], [{"x": {2: "Int"}}],
+        [{"x": float("nan")}], [{"x": {1, 2}}],
+        ({"name": "x", "type": "Int"},), [("x", "Int")], [{"x": ("Int",)}],
+    ],
+    ids=[
+        "number key", "None key", "boolean key", "tuple key", "nested number key", "NaN", "a set",
+        "a tuple for the list", "a tuple in the list", "a nested tuple",
+    ],
 )
 def test_variables_json_cannot_write_exactly_are_refused(cache, variables):
     """A key that is not text would be written as text, so ``{1: ...}`` and
-    ``{"1": ...}`` would share an entry; a NaN or a set has no JSON form."""
+    ``{"1": ...}`` would share an entry; a tuple would be written as a list;
+    a NaN or a set has no JSON form."""
     with pytest.raises((TypeError, ValueError)):
         cache.set(STORED, SAT, variables)
     with pytest.raises((TypeError, ValueError)):
@@ -322,7 +346,7 @@ def test_cached_verify_keeps_tenants_and_texts_apart():
             return {"status": status}
         return run
 
-    with patch.object(cache_mod, "_verification_caches", {}):
+    with patch("qwed_new.core.cache._verification_caches", {}):
         assert cached_verify("(GT x 5)", verify_fn=verify("SAT"), tenant_id="a")["_cached"] is False
         assert cached_verify("(GT x 5)", verify_fn=verify("SAT"), tenant_id="a")["_cached"] is True
         assert cached_verify("(GT  x 5)", verify_fn=verify("UNSAT"), tenant_id="a") == {"status": "UNSAT", "_cached": False}
@@ -335,13 +359,25 @@ def test_cached_verify_keeps_tenants_and_texts_apart():
 # The key, and what is kept with an entry
 # ---------------------------------------------------------------------------
 
-def test_the_key_is_the_whole_sha256():
+def _material(**fields):
+    return json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _sha256(material):
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def test_the_key_is_the_whole_sha256_of_the_exact_claim():
     memory = VerificationCache()
     redis = _redis_cache(FakeRedis(), tenant_id=7)
+    text = "(GT  x " + E_ACUTE + ")"
+    no_tenant = _material(dsl=text, vars=DECLARED)
+    tenant_7 = _material(dsl=text, vars=DECLARED, tenant="7")
 
-    assert len(memory._generate_key(STORED)) == 64
-    assert len(redis._generate_key(STORED).rsplit(":", 1)[1]) == 64
-    assert memory._generate_key(STORED) != memory._generate_key(STORED, tenant_id="7")
+    assert E_ACUTE in no_tenant, "characters are written as they are, not escaped"
+    assert memory._generate_key(text, DECLARED) == _sha256(no_tenant)
+    assert memory._generate_key(text, DECLARED, tenant_id=7) == _sha256(tenant_7)
+    assert redis._generate_key(text, DECLARED) == "qwed:verify:7:" + _sha256(tenant_7)
 
 
 def test_memory_entry_whose_stored_claim_is_another_claim_is_a_miss():
@@ -355,49 +391,123 @@ def test_memory_entry_whose_stored_claim_is_another_claim_is_a_miss():
     assert cache.stats["hits"] == 0
 
 
-def test_redis_stores_the_claim_beside_the_result():
+def test_redis_stores_a_digest_of_the_claim_not_its_text():
     client = FakeRedis()
     cache = _redis_cache(client, tenant_id=7)
     cache.set(STORED, SAT, DECLARED)
 
-    [stored] = client.data.values()
-    envelope = json.loads(stored)
+    [(key, stored)] = client.data.items()
+    material = _claim_material(STORED, DECLARED, 7)
 
-    assert envelope["result"] == SAT
-    assert json.loads(envelope["claim"]) == {"dsl": STORED, "vars": DECLARED, "tenant": "7"}
+    assert json.loads(stored) == {
+        "claim_sha512": hashlib.sha512(material.encode("utf-8")).hexdigest(),
+        "result": SAT,
+    }
+    assert _claim_check(material) == hashlib.sha512(material.encode("utf-8")).hexdigest()
+    for text in (STORED, "GT x 5", "name", "Int"):
+        assert text not in stored
+        assert text not in key
 
 
-@pytest.mark.parametrize(
-    "stored",
-    [
-        json.dumps(SAT),  # what an earlier release stored: the result alone
-        json.dumps({"claim": "another claim", "result": SAT}),
-        json.dumps({"claim": None, "result": SAT}),
-        json.dumps({"result": SAT}),
-        json.dumps([SAT]),
-        json.dumps("SAT"),
-        "null",
-    ],
-    ids=["result alone", "another claim", "claim null", "no claim", "a list", "a text", "null"],
-)
-def test_redis_value_that_does_not_hold_this_claim_is_a_miss(stored):
+_ABSENT = object()
+
+
+def _value(cache, text=STORED, **changes):
+    """What ``cache`` stores for ``text``, with fields changed or (_ABSENT) removed."""
+    envelope = {"claim_sha512": _claim_check(cache._claim(text)), "result": SAT}
+    envelope.update(changes)
+    return json.dumps({name: value for name, value in envelope.items() if value is not _ABSENT})
+
+
+REDIS_VALUES = {
+    "the result alone": lambda cache: json.dumps(SAT),  # what an earlier release stored
+    "another claim's digest": lambda cache: _value(cache, text=STORED + " "),
+    "the SHA-256, not the SHA-512": lambda cache: _value(
+        cache, claim_sha512=cache._generate_key(STORED).rsplit(":", 1)[1]
+    ),
+    "the claim's text": lambda cache: _value(cache, claim_sha512=cache._claim(STORED)),
+    "digest null": lambda cache: _value(cache, claim_sha512=None),
+    "no digest": lambda cache: _value(cache, claim_sha512=_ABSENT),
+    "no result": lambda cache: _value(cache, result=_ABSENT),
+    "result null": lambda cache: _value(cache, result=None),
+    "result a list": lambda cache: _value(cache, result=[SAT]),
+    "result a text": lambda cache: _value(cache, result="SAT"),
+    "a list": lambda cache: json.dumps([SAT]),
+    "a text": lambda cache: json.dumps("SAT"),
+    "null": lambda cache: "null",
+}
+
+
+@pytest.mark.parametrize("make", REDIS_VALUES.values(), ids=REDIS_VALUES.keys())
+def test_redis_value_that_does_not_hold_this_claim_is_a_miss(make):
     client = FakeRedis()
     cache = _redis_cache(client)
-    client.data[cache._generate_key(STORED)] = stored
+    client.data[cache._generate_key(STORED)] = make(cache)
 
     assert cache.get(STORED) is None
     assert cache.stats["misses"] == 1
     assert cache.stats["hits"] == 0
 
 
-def test_redis_value_with_this_claim_but_no_result_is_a_miss():
+def test_redis_value_with_this_claims_digest_is_served():
     client = FakeRedis()
     cache = _redis_cache(client)
-    cache.set(STORED, SAT)
-    [key] = client.data
-    envelope = json.loads(client.data[key])
-    client.data[key] = json.dumps({"claim": envelope["claim"]})
+    client.data[cache._generate_key(STORED)] = _value(cache)
 
+    assert cache.get(STORED) == SAT
+
+
+# ---------------------------------------------------------------------------
+# Texts JSON's escapes would make equal, and claims too large to keep
+# ---------------------------------------------------------------------------
+
+def test_a_character_and_the_surrogates_that_spell_it_are_different_texts(cache):
+    assert ASTRAL != ITS_SURROGATES
+    cache.set("(GT x " + ASTRAL + ")", SAT)
+
+    assert cache.get("(GT x " + ITS_SURROGATES + ")") is None
+    cache.set("(GT x " + ITS_SURROGATES + ")", UNSAT)
+    assert cache.get("(GT x " + ASTRAL + ")") == SAT
+    assert cache.get("(GT x " + ITS_SURROGATES + ")") == UNSAT
+
+
+def test_a_character_and_its_surrogates_differ_in_variables_and_tenant(cache):
+    cache.set(STORED, SAT, [{"name": ASTRAL, "type": "Int"}])
+
+    assert cache.get(STORED, [{"name": ITS_SURROGATES, "type": "Int"}]) is None
+    assert cache.get(STORED, [{ITS_SURROGATES: "name", "type": "Int"}]) is None
+    assert _claim_material(STORED, None, ASTRAL) != _claim_material(STORED, None, ITS_SURROGATES)
+    assert VerificationCache()._generate_key(STORED, tenant_id=ASTRAL) != VerificationCache()._generate_key(
+        STORED, tenant_id=ITS_SURROGATES
+    )
+
+
+def test_a_text_and_its_json_escape_are_different_texts(cache):
+    cache.set("(GT x " + E_ACUTE + ")", SAT)
+
+    assert cache.get("(GT x " + BACKSLASH + "u00e9)") is None
+    assert cache.get("(GT x " + BACKSLASH + BACKSLASH + "u00e9)") is None
+    assert cache.get("(GT x " + E_ACUTE + ")") == SAT
+
+
+def test_a_claim_over_the_bound_is_not_cached(cache):
+    at_bound = "x" * (_MAX_CLAIM_CHARS - len(_claim_material("", None, getattr(cache, "tenant_id", None))))
+    over = at_bound + "x"
+
+    cache.set(at_bound, SAT)
+    cache.set(over, UNSAT)
+
+    assert cache.get(at_bound) == SAT
+    assert cache.get(over) is None
+    assert cache.invalidate(over) is False
+    assert cache.get(at_bound) == SAT
+
+
+def test_variables_over_the_bound_are_not_cached(cache):
+    big = [{"name": "x" * _MAX_CLAIM_CHARS, "type": "Int"}]
+    cache.set(STORED, SAT, big)
+
+    assert cache.get(STORED, big) is None
     assert cache.get(STORED) is None
 
 
