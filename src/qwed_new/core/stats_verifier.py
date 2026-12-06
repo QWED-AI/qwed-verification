@@ -158,7 +158,7 @@ def _zone_identity(zone: Any) -> str:
     if zone is None:
         return "naive"
     if isinstance(zone, datetime.timezone):
-        return f"fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)}"
+        return f"fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)!r}"
     if isinstance(zone, zoneinfo.ZoneInfo) and zone.key:
         return f"zoneinfo|{zone.key}"
     if type(zone).__module__.split(".")[0] == "pytz":
@@ -174,7 +174,8 @@ def _zone_identity(zone: Any) -> str:
         if type(zone).__name__ == "tzutc":
             return "dateutil-utc"
         if type(zone).__name__ == "tzoffset":
-            return f"dateutil-fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)}"
+            # repr of the name: no name and the name "None" are different.
+            return f"dateutil-fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)!r}"
     raise TypeError(f"a time zone of type {type(zone).__name__} has no exact identity")
 
 
@@ -207,9 +208,12 @@ def _fingerprint_value(digest: Any, value: Any) -> None:
     elif isinstance(value, np.generic):
         # A numpy scalar kept in an object column: its numpy type, then its
         # value as the plain value it holds.
-        # str() of the type, not its name: a record's type then lists its
-        # field names, which the record's plain value does not carry.
-        _fingerprint_token(digest, "numpy", str(value.dtype))
+        if value.dtype.fields is not None:
+            # A record: its plain value is a tuple without the field names,
+            # and the text of its type depends on numpy's print settings.
+            raise TypeError("a numpy record has no exact encoding")
+        # The type's own code (such as <i8), which no setting changes.
+        _fingerprint_token(digest, "numpy", value.dtype.str)
         _fingerprint_value(digest, value.item())
     elif isinstance(value, pd.Timestamp):
         # The instant, counted in the timestamp's own unit (a count of
