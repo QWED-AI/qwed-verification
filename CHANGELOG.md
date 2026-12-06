@@ -16,8 +16,7 @@ cache now answers only for the exact text it stored. The release also has
 the fixes merged since 13.0.0. Read "Upgrading to 13.0.1" below: the cache
 is used less often, `MCPPoisonGuard` refuses a `$schema` address it used to
 skip, and code that patches the DSL verifier's translator patches another
-name. The soundness
-eval has 207 known-answer claims, 0 accepted wrongly.
+name. The soundness eval has 207 known-answer claims, 0 accepted wrongly.
 
 ### Security fixes (advisories)
 
