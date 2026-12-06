@@ -27,6 +27,11 @@ def _verifier(providers=("openai",)):
     return ReasoningVerifier(providers=list(providers), enable_cache=True)
 
 
+def _copy(text):
+    """An equal text that is another object, as a second caller would pass."""
+    return "".join(list(text))
+
+
 def _key(verifier, query, formula, cross=True, reasoning=None):
     return verifier._get_cache_key(query, formula, enable_cross_validation=cross, reasoning=reasoning)
 
@@ -89,7 +94,8 @@ def test_inputs_that_differ_have_different_keys(variant):
     verifier = _verifier()
 
     assert _key(verifier, *variant) != _key(verifier, QUERY, FORMULA)
-    assert _key(verifier, QUERY, FORMULA) == _key(verifier, QUERY, FORMULA)
+    # Equal inputs, built again, on another verifier: the same key.
+    assert _key(_verifier(), _copy(QUERY), _copy(FORMULA)) == _key(verifier, QUERY, FORMULA)
 
 
 def test_values_python_counts_as_equal_have_different_keys():
@@ -112,7 +118,7 @@ def test_a_long_query_is_matched_to_its_last_character():
     long = "what is 2 + 2? " * 4_000
     assert _MAX_CACHED_INPUT_CHARS - 10_000 < len(long) < _MAX_CACHED_INPUT_CHARS - 100
 
-    assert _key(verifier, long, "2 + 2") == _key(verifier, long, "2 + 2")
+    assert _key(_verifier(), _copy(long), "2 + 2") == _key(verifier, long, "2 + 2")
     assert _key(verifier, long, "2 + 2") != _key(verifier, long[:-1], "2 + 2")
     assert _key(verifier, long, "2 + 2") != _key(verifier, long.upper(), "2 + 2")
 
@@ -165,7 +171,8 @@ def test_other_reasoning_is_another_key(first, second):
     verifier = _verifier()
 
     assert _key(verifier, "q", "f", reasoning=first) != _key(verifier, "q", "f", reasoning=second)
-    assert _key(verifier, "q", "f", reasoning=first) == _key(verifier, "q", "f", reasoning=first)
+    again = _copy(first) if isinstance(first, str) else first
+    assert _key(_verifier(), "q", "f", reasoning=again) == _key(verifier, "q", "f", reasoning=first)
 
 
 @pytest.mark.parametrize("setting", [True, 1, "yes", [0]], ids=repr)
