@@ -24,10 +24,10 @@ spec:
       containers:
         - name: qwed-core
           # The API server image (#467). Before 8.0.0 this tag ran the GitHub
-          # Action, not the server, so no earlier tag works here. Until 13.0.1
+          # Action, not the server, so no earlier tag works here. Until 13.0.2
           # is published, this tag does not exist and the pod stays in
           # ImagePullBackOff.
-          image: docker.io/qwedai/qwed-verification:13.0.1
+          image: docker.io/qwedai/qwed-verification:13.0.2
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000

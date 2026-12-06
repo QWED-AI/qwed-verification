@@ -6,7 +6,24 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [13.0.2] - 2026-12-06
+
+The first release with the changes of 13.0.1 in its packages. 13.0.1 was
+published on GitHub without its soundness eval report, so the release gate
+(#705) published none of its packages: there is no `qwed` 13.0.1 on PyPI,
+no `@qwed-ai/sdk` 13.0.1 on npm, no `qwed` 13.0.1 on crates.io, no
+`qwedai/qwed-verification:13.0.1` image and no `sdk-go/v13.0.1` tag. A
+published release cannot be given its report afterwards, so the same code
+is released again as 13.0.2, with its report. Nothing but the version
+changes from 13.0.1: read "Upgrading to 13.0.1" below when upgrading from
+13.0.0. The advisory fixed in 13.0.1 (GHSA-44m4-j26j-rg3w) is fixed in
+packages from 13.0.2. The soundness eval has 207 known-answer claims, 0
+accepted wrongly.
+
 ## [13.0.1] - 2026-12-06
+
+Released on GitHub only, as the tag `v13.0.1`: none of its packages was
+published (see 13.0.2). Install 13.0.2.
 
 A patch release that fixes one advisory found in the project's own review.
 `QWEDLocal`'s result cache answered for a query after changing its case and
@@ -21,8 +38,8 @@ name. The soundness eval has 207 known-answer claims, 0 accepted wrongly.
 ### Security fixes (advisories)
 
 One advisory, found in the project's own review and published on the
-repository Security tab. It affects versions 2.1.0 to 13.0.0; upgrading is
-recommended. Its regression tests are in
+repository Security tab. It affects versions 2.1.0 to 13.0.0; upgrading to
+13.0.2 is recommended. Its regression tests are in
 `tests/test_ghsa_44m4_cache_exact_claim.py`.
 
 - **`QWEDLocal.verify_code` no longer answers for different code from one
