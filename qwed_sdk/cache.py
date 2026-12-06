@@ -2,12 +2,17 @@
 QWED Cache Module — Context-bound caching for verification results.
 
 Verification cache entries are context-bound: a cache hit requires an exact
-match of both the normalized query **and** all trust-bound context dimensions
+match of both the query **and** all trust-bound context dimensions
 (provider, model, policy version, tenant/session scope).  A mismatch on any
 dimension is a deterministic cache miss — the cache never returns a result
 across trust boundaries.
 
 This design prevents cross-context replay of verification artifacts (Issue #187).
+
+The query is matched as it was given, character for character
+(GHSA-44m4-j26j-rg3w). It is the claim a result was reached for, and a claim
+that differs in case or whitespace is another claim: in Python a newline
+ends a comment, so the text after it is a statement.
 """
 
 import os
@@ -105,12 +110,14 @@ class CacheStats:
 class VerificationCache:
     """Context-bound cache for verification results.
 
-    Cache hits require an exact match of both the normalized query **and**
-    the trust-bound :class:`CacheContext`.  A mismatch on any context
+    Cache hits require an exact match of both the query, as it was given,
+    **and** the trust-bound :class:`CacheContext`.  A mismatch on any context
     dimension is a deterministic cache miss.  This prevents cross-session,
     cross-provider, and cross-policy replay of verification artifacts.
 
-    Legacy entries stored without a context fingerprint are **never** returned.
+    Legacy entries stored without a context fingerprint are **never** returned,
+    and neither are entries stored under the key of the lower-cased,
+    whitespace-collapsed query (GHSA-44m4-j26j-rg3w): those are deleted.
 
     Example::
 
@@ -158,7 +165,8 @@ class VerificationCache:
     # ------------------------------------------------------------------
 
     def _init_db(self) -> None:
-        """Initialize SQLite database with the v2 context-bound schema.
+        """Initialize SQLite database with the v3 schema: context-bound, and
+        keyed by the exact claim.
 
         The DB file is pre-created with 0o600 permissions via os.open() before
         sqlite3.connect() is called, closing the TOCTOU window where the file
@@ -173,13 +181,15 @@ class VerificationCache:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
 
-        # v2 table: composite PRIMARY KEY (key, context_fingerprint) ensures
+        # v3 table: composite PRIMARY KEY (key, context_fingerprint) ensures
         # that identical queries stored under different contexts never collide.
+        # ``key`` is the hash of the claim's exact text, and ``claim`` that
+        # text as UTF-8 bytes, compared on every hit.
         cursor.execute("""
-            CREATE TABLE IF NOT EXISTS cache_v2 (
+            CREATE TABLE IF NOT EXISTS cache_v3 (
                 key                 TEXT NOT NULL,
                 context_fingerprint TEXT NOT NULL,
-                query               TEXT NOT NULL,
+                claim               BLOB NOT NULL,
                 context_json        TEXT NOT NULL,
                 result              TEXT NOT NULL,
                 created_at          INTEGER NOT NULL,
@@ -190,22 +200,38 @@ class VerificationCache:
         """)
 
         cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_v2_created_at
-            ON cache_v2(created_at)
+            CREATE INDEX IF NOT EXISTS idx_v3_created_at
+            ON cache_v3(created_at)
         """)
+
+        # The v2 table keyed an entry by its query in lower case with
+        # whitespace collapsed, so one entry answered for different claims
+        # (GHSA-44m4-j26j-rg3w). Its rows cannot be told apart from sound
+        # ones, so none is carried over or read, and they are deleted. The
+        # empty table is left: an older release using the same directory
+        # still finds it.
+        cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_v2'"
+        )
+        if cursor.fetchone():
+            cursor.execute("DELETE FROM cache_v2")
 
         conn.commit()
         conn.close()
         self._update_stats()
 
-    def _normalize_query(self, query: str) -> str:
-        """Normalize query for consistent caching."""
-        return " ".join(query.lower().strip().split())
-
-    def _hash_query(self, query: str) -> str:
-        """Generate SHA-256 hash for the normalized query."""
-        normalized = self._normalize_query(query)
-        return hashlib.sha256(normalized.encode()).hexdigest()
+    @staticmethod
+    def _claim_bytes(query: Any) -> Optional[bytes]:
+        """The claim as it is hashed, stored and compared: the query's exact
+        text as UTF-8, with no change of case or whitespace
+        (GHSA-44m4-j26j-rg3w). None for a query that has no such form (not
+        text, or text with an unpaired surrogate), which is never cached."""
+        if not isinstance(query, str):
+            return None
+        try:
+            return query.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
 
     def _hash_context(self, context: CacheContext) -> str:
         """Generate SHA-256 hash for the canonical context dict."""
@@ -225,23 +251,29 @@ class VerificationCache:
         - No entry exists for this (query, context) pair.
         - The entry has expired (TTL).
         - The stored context fingerprint does not match *context* (replay guard).
+        - The stored claim is not *query*, character for character.
+        - *query* cannot be cached (see ``_claim_bytes``).
 
         Args:
-            query:   The verification query string.
+            query:   The verification query string, matched as given.
             context: Trust-bound context that must match exactly.
 
         Returns:
             The cached result dict, or ``None`` on any miss.
         """
-        key = self._hash_query(query)
+        claim = self._claim_bytes(query)
+        if claim is None:
+            self.stats.misses += 1
+            return None
+        key = hashlib.sha256(claim).hexdigest()
         ctx_fp = self._hash_context(context)
 
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
 
         cursor.execute("""
-            SELECT result, created_at, access_count, context_json
-            FROM cache_v2
+            SELECT result, created_at, access_count, context_json, claim
+            FROM cache_v3
             WHERE key = ? AND context_fingerprint = ?
         """, (key, ctx_fp))
 
@@ -252,7 +284,16 @@ class VerificationCache:
             self.stats.misses += 1
             return None
 
-        result_json, created_at, access_count, stored_context_json = row
+        result_json, created_at, access_count, stored_context_json, stored_claim = row
+
+        # The key is a hash of the claim. The claim itself is compared too,
+        # so a row that holds another claim under this key (a changed
+        # database, or two claims with one hash) is not served
+        # (GHSA-44m4-j26j-rg3w).
+        if not isinstance(stored_claim, bytes) or stored_claim != claim:
+            conn.close()
+            self.stats.misses += 1
+            return None
 
         # Real replay guard: re-derive the fingerprint from the stored canonical
         # context JSON and compare it against the expected fingerprint.  The SQL
@@ -269,7 +310,7 @@ class VerificationCache:
         age = time.time() - created_at
         if age > self.ttl:
             cursor.execute(
-                "DELETE FROM cache_v2 WHERE key = ? AND context_fingerprint = ?",
+                "DELETE FROM cache_v3 WHERE key = ? AND context_fingerprint = ?",
                 (key, ctx_fp),
             )
             conn.commit()
@@ -278,7 +319,7 @@ class VerificationCache:
             return None
 
         cursor.execute("""
-            UPDATE cache_v2
+            UPDATE cache_v3
             SET accessed_at = ?, access_count = ?
             WHERE key = ? AND context_fingerprint = ?
         """, (int(time.time()), access_count + 1, key, ctx_fp))
@@ -292,14 +333,18 @@ class VerificationCache:
     def set(self, query: str, result: Dict[str, Any], context: CacheContext) -> None:
         """Store a verification result bound to (query, context).
 
+        A query that cannot be cached (see ``_claim_bytes``) is not stored.
+
         Args:
-            query:   The verification query string.
+            query:   The verification query string, stored as given.
             result:  Verification result dict to cache.
             context: Trust-bound context to bind this entry to.
         """
-        key = self._hash_query(query)
+        claim = self._claim_bytes(query)
+        if claim is None:
+            return
+        key = hashlib.sha256(claim).hexdigest()
         ctx_fp = self._hash_context(context)
-        normalized = self._normalize_query(query)
         result_json = json.dumps(result)
         context_json = json.dumps(context.canonical_dict(), sort_keys=True, separators=(",", ":"))
         now = int(time.time())
@@ -308,28 +353,29 @@ class VerificationCache:
         cursor = conn.cursor()
 
         cursor.execute("""
-            INSERT INTO cache_v2
-                (key, context_fingerprint, query, context_json, result,
+            INSERT INTO cache_v3
+                (key, context_fingerprint, claim, context_json, result,
                  created_at, accessed_at, access_count)
             VALUES (?, ?, ?, ?, ?, ?, ?, 1)
             ON CONFLICT(key, context_fingerprint) DO UPDATE SET
+                claim        = excluded.claim,
                 result       = excluded.result,
                 context_json = excluded.context_json,
                 accessed_at  = excluded.accessed_at,
                 access_count = access_count + 1
-        """, (key, ctx_fp, normalized, context_json, result_json, now, now))
+        """, (key, ctx_fp, claim, context_json, result_json, now, now))
 
         conn.commit()
 
-        cursor.execute("SELECT COUNT(*) FROM cache_v2")
+        cursor.execute("SELECT COUNT(*) FROM cache_v3")
         count = cursor.fetchone()[0]
 
         if count > self.MAX_ENTRIES:
             to_remove = count - self.MAX_ENTRIES
             cursor.execute("""
-                DELETE FROM cache_v2
+                DELETE FROM cache_v3
                 WHERE (key, context_fingerprint) IN (
-                    SELECT key, context_fingerprint FROM cache_v2
+                    SELECT key, context_fingerprint FROM cache_v3
                     ORDER BY accessed_at ASC
                     LIMIT ?
                 )
@@ -343,7 +389,7 @@ class VerificationCache:
         """Clear all cached entries."""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM cache_v2")
+        cursor.execute("DELETE FROM cache_v3")
         conn.commit()
         conn.close()
         self.stats = CacheStats()
@@ -357,9 +403,9 @@ class VerificationCache:
         """Update cache statistics from the database."""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM cache_v2")
+        cursor.execute("SELECT COUNT(*) FROM cache_v3")
         self.stats.total_entries = cursor.fetchone()[0]
-        cursor.execute("SELECT SUM(LENGTH(result)) FROM cache_v2")
+        cursor.execute("SELECT SUM(LENGTH(result)) FROM cache_v3")
         size = cursor.fetchone()[0]
         self.stats.cache_size_bytes = size or 0
         conn.close()

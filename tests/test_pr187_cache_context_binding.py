@@ -9,6 +9,7 @@ Acceptance criteria:
 - Tests cover provider switch, policy version change, session/tenant change.
 """
 
+import hashlib
 import sqlite3
 from pathlib import Path
 
@@ -113,15 +114,18 @@ class TestContextBinding:
         assert cache.get("2+2", ctx_a)["provider"] == "openai"
         assert cache.get("2+2", ctx_b)["provider"] == "claude"
 
-    def test_query_normalization_still_applies(self, tmp_path):
-        """Query normalization (case, whitespace) must still produce a hit within same context."""
+    def test_a_query_that_differs_in_case_or_whitespace_is_a_miss(self, tmp_path):
+        """The query is matched as given: case and whitespace are part of the
+        claim (GHSA-44m4-j26j-rg3w; see test_ghsa_44m4_cache_exact_claim.py)."""
         cache = cache_module.VerificationCache(cache_dir=str(tmp_path))
         ctx = _make_ctx()
 
         cache.set("  2 + 2  ", RESULT_A, ctx)
-        result = cache.get("2 + 2", ctx)
+        cache.set("Verify X", RESULT_A, ctx)
 
-        assert result is not None
+        assert cache.get("2 + 2", ctx) is None
+        assert cache.get("verify x", ctx) is None
+        assert cache.get("  2 + 2  ", ctx) is not None
 
     def test_legacy_v1_entry_is_never_returned(self, tmp_path):
         """Legacy query-only rows stored in the old 'cache' table must never be returned.
@@ -134,7 +138,7 @@ class TestContextBinding:
         ctx = _make_ctx()
 
         # Insert a legacy-style row directly into a hypothetical 'cache' v1 table
-        legacy_key = cache._hash_query("2+2")
+        legacy_key = hashlib.sha256(b"2+2").hexdigest()
         db_path = Path(tmp_path) / "verifications.db"
         with sqlite3.connect(str(db_path)) as conn:
             conn.execute(

@@ -41,17 +41,18 @@ assert result is not None, "Should be cache HIT"
 assert result["value"] == 4, "Value should be 4"
 print("  ✅ Cache HIT works")
 
-# Query normalization (case) — use a word query where case actually changes
+# The query is matched as given (GHSA-44m4-j26j-rg3w): another case is a miss
 cache.set("Verify Math Query", {"verified": True, "value": "ok"}, ctx)
 result = cache.get("verify math query", ctx)   # lowercase lookup
-assert result is not None, "Should normalize case"
-print("  ✅ Case normalization works")
+assert result is None, "A query in another case is another claim"
+assert cache.get("Verify Math Query", ctx) is not None, "The same query should HIT"
+print("  ✅ A query in another case is a MISS")
 
-# Whitespace normalization
+# So is other whitespace
 cache.set("   Test   Query   ", {"verified": True, "value": "test"}, ctx)
-result = cache.get("test query", ctx)
-assert result is not None, "Should normalize whitespace"
-print("  ✅ Whitespace normalization works")
+result = cache.get("Test Query", ctx)
+assert result is None, "A query with other whitespace is another claim"
+print("  ✅ A query with other whitespace is a MISS")
 
 # Context mismatch → miss
 ctx_b = CacheContext(provider="claude", model="claude-opus-4-5", policy_version="v1")

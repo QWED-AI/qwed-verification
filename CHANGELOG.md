@@ -6,6 +6,35 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security fixes (advisories)
+
+- **`QWEDLocal.verify_code` no longer answers for different code from one
+  cache entry**
+  ([GHSA-44m4-j26j-rg3w](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-44m4-j26j-rg3w),
+  high). The verification cache keyed an entry by its query in lower case
+  with every run of whitespace collapsed to one space. Python is
+  case-sensitive and a newline ends a comment, so a harmless snippet and an
+  unsafe one could share a key: with `x = 1 # c open('f','w')` verified
+  first, the same text with a newline after `# c`, where the call is a
+  statement, came back from the cache as `verified`, `SAFE` and `ADMIT`,
+  with the harmless snippet's `proof_ref`, and `CodeVerifier` never ran on
+  it. A tab, CRLF, a form feed, U+00A0 or upper case in the comment did the
+  same. The cache is on by default in `QWEDLocal`, on disk, for 24 hours.
+  - The key is now the SHA-256 of the query's exact text, and the stored
+    text is compared on every hit, so a result is served only for the claim
+    it was reached for. This holds for `verify_math` and `verify_logic`
+    too, which share the cache: they could return the value computed for a
+    query that differed only in case or whitespace.
+  - Entries an earlier release stored are never read: they are in another
+    table (`cache_v2`), whose rows are deleted when the cache is opened.
+    Nothing needs to be cleared by hand.
+  - **Behaviour change:** `VerificationCache.get` is a miss for a query
+    that differs from the stored one in case or whitespace, so such queries
+    are verified again instead of sharing a result. A query that is not
+    text, or has an unpaired surrogate, is never cached.
+  - Not affected: `QWEDClient`, the server's `/verify/code`, the GitHub
+    Action's `scan-code`, and `CodeVerifier` called directly.
+
 ### Changed
 
 - **A release's packages are published only after its soundness eval
