@@ -7,8 +7,10 @@ or swapped names had one fingerprint, and it was only as hard to collide as a
 shape, the row index, and each column's label, type and cells.
 """
 
+import datetime
 import enum
 import hashlib
+import zoneinfo
 from decimal import Decimal
 
 import numpy as np
@@ -148,6 +150,78 @@ def test_a_timestamps_zone_is_covered_by_name():
 
     assert _dataset_fingerprint(frame(london)) != _dataset_fingerprint(frame(utc))
     assert _dataset_fingerprint(frame(utc)) != _dataset_fingerprint(frame(pd.Timestamp("2026-01-15 12:00")))
+
+
+def _one_cell(cell):
+    return pd.DataFrame({"v": pd.Series([cell], dtype=object)})
+
+
+class _OwnZone(datetime.tzinfo):
+    """A zone of the caller's: its text holds a memory address."""
+
+    def utcoffset(self, moment):
+        return datetime.timedelta(hours=1)
+
+    def tzname(self, moment):
+        return "own"
+
+    def dst(self, moment):
+        return datetime.timedelta(0)
+
+
+def test_a_zone_is_written_by_its_identity_not_its_text():
+    hour = datetime.timedelta(hours=1)
+    noon = datetime.datetime(2026, 1, 15, 12, 0)  # noqa: DTZ001 - a time with no zone is one of the cases
+    cells = [
+        noon,
+        noon.replace(tzinfo=datetime.timezone.utc),
+        noon.replace(tzinfo=datetime.timezone(hour)),
+        noon.replace(tzinfo=datetime.timezone(hour, "X")),
+        noon.replace(tzinfo=datetime.timezone(2 * hour, "X")),
+        noon.replace(tzinfo=zoneinfo.ZoneInfo("Europe/London")),
+        noon.replace(tzinfo=zoneinfo.ZoneInfo("Europe/Lisbon")),
+    ]
+
+    assert len({_dataset_fingerprint(_one_cell(cell)) for cell in cells}) == len(cells)
+    again = noon.replace(tzinfo=zoneinfo.ZoneInfo("Europe/London"))
+    assert _dataset_fingerprint(_one_cell(again)) == _dataset_fingerprint(_one_cell(cells[5]))
+
+
+@pytest.mark.parametrize("make", [datetime.datetime, pd.Timestamp], ids=["datetime", "pandas timestamp"])
+def test_a_zone_with_no_identity_makes_the_dataset_unfingerprintable(make):
+    cell = make(2026, 1, 15, 12, 0, tzinfo=_OwnZone())
+    assert "0x" in repr(cell.tzinfo), "its text would differ from one run to the next"
+
+    with pytest.raises(DatasetFingerprintError):
+        _dataset_fingerprint(_one_cell(cell))
+
+
+def test_the_two_readings_of_a_repeated_hour_differ():
+    london = zoneinfo.ZoneInfo("Europe/London")
+    first = datetime.datetime(2026, 10, 25, 1, 30, tzinfo=london, fold=0)
+    second = datetime.datetime(2026, 10, 25, 1, 30, tzinfo=london, fold=1)
+
+    assert first.utcoffset() != second.utcoffset()
+    assert _dataset_fingerprint(_one_cell(first)) != _dataset_fingerprint(_one_cell(second))
+
+
+def test_dates_outside_the_nanosecond_range_are_fingerprinted():
+    early = pd.Timestamp("0001-01-01").as_unit("s")
+    late = pd.Timestamp("9999-12-31").as_unit("s")
+    span = pd.Timedelta(np.timedelta64(4_000_000 * 86_400, "s"))  # about 11,000 years
+    prints = {_dataset_fingerprint(_one_cell(cell)) for cell in (early, late, span, pd.Timestamp("2026-01-01"))}
+
+    assert len(prints) == 4
+    column = pd.DataFrame({"t": np.array(["0001-01-01", "9999-12-31"], dtype="datetime64[s]")})
+    assert len(_dataset_fingerprint(column)) == 64
+
+
+def test_a_numpy_scalar_in_an_object_column_is_fingerprinted_with_its_type():
+    cells = [np.int64(1), np.int32(1), np.float64(1.0), np.bool_(True), np.str_("1"), 1, 1.0, True, "1"]
+    prints = [_dataset_fingerprint(_one_cell(cell)) for cell in cells]
+
+    assert len(set(prints)) == len(cells)
+    assert _dataset_fingerprint(_one_cell(np.int64(1))) == prints[0]
 
 
 class _Level(enum.IntEnum):

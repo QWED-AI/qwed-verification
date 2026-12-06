@@ -14,7 +14,9 @@ Enhanced Features:
 import datetime
 import decimal
 import math
+import zoneinfo
 
+import numpy as np
 import pandas as pd
 import logging
 import time
@@ -148,6 +150,32 @@ def _fingerprint_type(digest: Any, value: Any) -> None:
     _fingerprint_token(digest, "type", f"{kind.__module__}.{kind.__qualname__}")
 
 
+def _zone_identity(zone: Any) -> str:
+    """A time zone by what identifies it: none, a fixed offset and its name,
+    or the key of a named zone. A zone of any other kind raises TypeError:
+    its text may hold a memory address or a file path, which differ between
+    runs and hosts, so the fingerprint could not be made again."""
+    if zone is None:
+        return "naive"
+    if isinstance(zone, datetime.timezone):
+        return f"fixed|{zone.utcoffset(None).total_seconds()!r}|{zone.tzname(None)}"
+    if isinstance(zone, zoneinfo.ZoneInfo) and zone.key:
+        return f"zoneinfo|{zone.key}"
+    if type(zone).__module__.split(".")[0] == "pytz":
+        name = getattr(zone, "zone", None)
+        if isinstance(name, str) and name:
+            return f"pytz|{name}"
+        offset = zone.utcoffset(None)
+        if offset is not None:
+            return f"pytz-fixed|{offset.total_seconds()!r}"
+    raise TypeError(f"a time zone of type {type(zone).__name__} has no exact identity")
+
+
+def _offset_seconds(value: Any) -> str:
+    offset = value.utcoffset()
+    return "none" if offset is None else repr(offset.total_seconds())
+
+
 def _fingerprint_value(digest: Any, value: Any) -> None:
     """Feed one label or cell to the digest, with its type: the number 1,
     the text "1", True and 1.0 are four different values.
@@ -155,7 +183,8 @@ def _fingerprint_value(digest: Any, value: Any) -> None:
     Only values with an exact encoding are taken: None, a boolean, a whole
     number, a float, a complex number, text, bytes, a tuple of these, a
     decimal, pandas' timestamp, time span, period and missing-value markers,
-    and the standard library's date, time and datetime. A value of a class
+    the standard library's date, time and datetime (with no zone, a fixed
+    offset or a named zone), and a numpy scalar of one of these. A value of a class
     derived from one of the plain types is written with its own class. Any
     other value (a list, an array, an object of the caller's) raises
     TypeError: its text need not tell two different values apart, so the
@@ -168,16 +197,30 @@ def _fingerprint_value(digest: Any, value: Any) -> None:
         _fingerprint_token(digest, "missing", "NA" if value is pd.NA else "NaT")
     elif isinstance(value, bool):
         _fingerprint_token(digest, "bool", "1" if value else "0")
+    elif isinstance(value, np.generic):
+        # A numpy scalar kept in an object column: its numpy type, then its
+        # value as the plain value it holds.
+        _fingerprint_token(digest, "numpy", value.dtype.name)
+        _fingerprint_value(digest, value.item())
     elif isinstance(value, pd.Timestamp):
-        # The instant, and the zone by name: two zones can share an offset.
-        _fingerprint_token(digest, "timestamp", f"{value.value}|{value.unit}|{value.tz}")
+        # The instant, counted in the timestamp's own unit (a count of
+        # nanoseconds overflows for early and late dates), the zone by its
+        # identity (two zones can share an offset) and the offset (a fixed
+        # zone's name does not give it).
+        count = int(value.asm8.astype("int64"))
+        _fingerprint_token(
+            digest, "timestamp", f"{count}|{value.unit}|{_zone_identity(value.tz)}|{_offset_seconds(value)}",
+        )
     elif isinstance(value, pd.Timedelta):
-        _fingerprint_token(digest, "timedelta", f"{value.value}|{value.unit}")
+        _fingerprint_token(digest, "timedelta", f"{int(value.asm8.astype('int64'))}|{value.unit}")
     elif isinstance(value, pd.Period):
         _fingerprint_token(digest, "period", f"{value.ordinal}|{value.freqstr}")
     elif isinstance(value, (datetime.datetime, datetime.time)):
         _fingerprint_type(digest, value)
-        _fingerprint_token(digest, "iso", f"{value.isoformat()}|{value.tzinfo!r}|{value.fold}")
+        _fingerprint_token(
+            digest, "iso",
+            f"{value.isoformat()}|{_zone_identity(value.tzinfo)}|{_offset_seconds(value)}|{value.fold}",
+        )
     elif isinstance(value, datetime.date):
         _fingerprint_type(digest, value)
         _fingerprint_token(digest, "iso", value.isoformat())
