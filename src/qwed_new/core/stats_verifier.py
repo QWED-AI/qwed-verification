@@ -131,12 +131,57 @@ def _cap_observed_result(value: Any) -> Any:
         return "<unserializable result>"
     return value
 
+def _fingerprint_token(digest: Any, kind: str, text: str) -> None:
+    """Feed one field to the digest as ``kind:length:bytes``. The length
+    comes first, so no field can imitate the start of the next one."""
+    data = text.encode("utf-8", "surrogatepass")
+    digest.update(f"{kind}:{len(data)}:".encode("ascii"))
+    digest.update(data)
+
+
+def _fingerprint_value(digest: Any, value: Any) -> None:
+    """Feed one label or cell to the digest, with its type: the number 1,
+    the text "1", True and 1.0 are four different values."""
+    if value is None:
+        _fingerprint_token(digest, "none", "")
+    elif isinstance(value, bool):
+        _fingerprint_token(digest, "bool", "1" if value else "0")
+    elif isinstance(value, int):
+        _fingerprint_token(digest, "int", str(value))
+    elif isinstance(value, float):
+        # float.hex() is exact, and tells -0.0 from 0.0; every NaN is "nan".
+        _fingerprint_token(digest, "float", "nan" if value != value else value.hex())
+    elif isinstance(value, str):
+        _fingerprint_token(digest, "str", value)
+    elif isinstance(value, bytes):
+        _fingerprint_token(digest, "bytes", value.hex())
+    elif isinstance(value, tuple):
+        # A label of a column or row with several levels.
+        _fingerprint_token(digest, "tuple", str(len(value)))
+        for item in value:
+            _fingerprint_value(digest, item)
+    else:
+        # A timestamp, a missing-value marker, a decimal: its type's full
+        # name, then its text.
+        kind = type(value)
+        _fingerprint_token(digest, "type", f"{kind.__module__}.{kind.__qualname__}")
+        _fingerprint_token(digest, "text", str(value))
+
+
 def _dataset_fingerprint(df: pd.DataFrame) -> str:
-    """Deterministic fingerprint of the input dataset.
+    """SHA-256 of the whole input dataset, in a fixed encoding.
 
     Binds the verification outcome to the specific data that was analyzed so the
-    result can be replayed/audited against the same dataset. Uses pandas'
-    canonical per-row hasher (dtype/NaN aware) and hashes the digest bytes.
+    result can be replayed/audited against the same dataset. It covers, in
+    order: the shape; the names, type and labels of the row index; and for
+    each column its label, its type and every cell. Each field goes to the
+    digest with its kind and its length, and each label and cell with its
+    type.
+
+    It was the SHA-256 of pandas' 64-bit hash of each row (#737). That left
+    the column labels out, so two datasets with the same cells under other
+    or swapped names had one fingerprint, and made the fingerprint only as
+    hard to collide as a 64-bit hash that is not built to resist it.
 
     Raises:
         DatasetFingerprintError: if the dataset cannot be fingerprinted. Callers
@@ -144,8 +189,26 @@ def _dataset_fingerprint(df: pd.DataFrame) -> str:
             binding — a missing binding is a failure state, not advisory.
     """
     try:
-        row_hashes = pd.util.hash_pandas_object(df, index=True)
-        return hashlib.sha256(row_hashes.values.tobytes()).hexdigest()
+        digest = hashlib.sha256()
+        rows, columns = df.shape
+        _fingerprint_token(digest, "rows", str(rows))
+        _fingerprint_token(digest, "columns", str(columns))
+
+        _fingerprint_token(digest, "index-names", str(len(df.index.names)))
+        for name in df.index.names:
+            _fingerprint_value(digest, name)
+        _fingerprint_token(digest, "index-dtype", str(df.index.dtype))
+        for label in df.index.tolist():
+            _fingerprint_value(digest, label)
+
+        for position in range(columns):
+            column = df.iloc[:, position]
+            _fingerprint_token(digest, "column", str(position))
+            _fingerprint_value(digest, df.columns[position])
+            _fingerprint_token(digest, "dtype", str(column.dtype))
+            for cell in column.tolist():
+                _fingerprint_value(digest, cell)
+        return digest.hexdigest()
     except Exception as exc:
         raise DatasetFingerprintError(
             f"dataset fingerprint failed: {type(exc).__name__}"

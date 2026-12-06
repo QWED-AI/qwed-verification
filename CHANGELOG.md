@@ -26,6 +26,21 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Changed
 
+- **The stats dataset fingerprint covers the whole dataset (#737).**
+  `dataset_sha256` in the evidence of `/verify/stats` was the SHA-256 of
+  pandas' 64-bit hash of each row. The column labels were not in it, so two
+  datasets with the same cells under other or swapped names had one
+  fingerprint (`revenue` and `cost` swapped, with sums of 300 and 30), and
+  it was only as hard to collide as a 64-bit hash that is not built to
+  resist it. It is now the SHA-256 of the shape, the names, type and labels
+  of the row index, and each column's label, type and cells, each field
+  with its kind and length and each label and cell with its type. A stats
+  result is `UNVERIFIABLE` with no `proof_ref`, and the evidence also lists
+  the columns, so nothing was admitted on the old value.
+  **Behaviour change:** the value of `dataset_sha256` for a given dataset
+  is not the one earlier releases gave; a stored value cannot be compared
+  with a new one.
+
 - **The core verification cache answers only for the claim it stored
   (#744).** `qwed_new.core.cache` (`VerificationCache`, `RedisCache`,
   `cached_verify`) keyed an entry by its DSL text with every run of
