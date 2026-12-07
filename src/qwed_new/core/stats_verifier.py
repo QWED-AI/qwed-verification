@@ -11,6 +11,11 @@ Enhanced Features:
 - Result validation
 """
 
+import datetime
+import decimal
+import zoneinfo
+
+import numpy as np
 import pandas as pd
 import logging
 import time
@@ -131,12 +136,276 @@ def _cap_observed_result(value: Any) -> Any:
         return "<unserializable result>"
     return value
 
+def _fingerprint_token(digest: Any, kind: str, text: str) -> None:
+    """Feed one field to the digest as ``kind:length:bytes``. The length
+    comes first, so no field can imitate the start of the next one."""
+    data = text.encode("utf-8", "surrogatepass")
+    digest.update(f"{kind}:{len(data)}:".encode("ascii"))
+    digest.update(data)
+
+
+def _fingerprint_type(digest: Any, value: Any) -> None:
+    kind = type(value)
+    _fingerprint_token(digest, "type", f"{kind.__module__}.{kind.__qualname__}")
+
+
+def _zone_name(zone: Any) -> str:
+    """A fixed zone's name as it goes into its identity: the repr of plain
+    text or of None, so no name and the name "None" differ. A name of a
+    type derived from text is refused: its repr can depend on a library's
+    print settings."""
+    name = zone.tzname(None)
+    if name is not None and type(name) is not str:
+        raise TypeError("a zone's name must be plain text or None")
+    return repr(name)
+
+
+def _zone_identity(zone: Any) -> str:
+    """A time zone by what identifies it: none, a fixed offset and its name,
+    or the key of a named zone. A zone of any other kind raises TypeError:
+    its text may hold a memory address or a file path, which differ between
+    runs and hosts, so the fingerprint could not be made again."""
+    if zone is None:
+        return "naive"
+    if isinstance(zone, datetime.timezone):
+        return f"fixed|{zone.utcoffset(None).total_seconds()!r}|{_zone_name(zone)}"
+    if isinstance(zone, zoneinfo.ZoneInfo) and zone.key:
+        return f"zoneinfo|{zone.key}"
+    if type(zone).__module__.split(".")[0] == "pytz":
+        name = getattr(zone, "zone", None)
+        if isinstance(name, str) and name:
+            return f"pytz|{name}"
+        offset = zone.utcoffset(None)
+        if offset is not None:
+            return f"pytz-fixed|{offset.total_seconds()!r}"
+    if type(zone).__module__.split(".")[0] == "dateutil":
+        # Its UTC and fixed-offset zones hold nothing of the host. Its zones
+        # read from a file or from the machine's setting do, and are refused.
+        if type(zone).__name__ == "tzutc":
+            return "dateutil-utc"
+        if type(zone).__name__ == "tzoffset":
+            return f"dateutil-fixed|{zone.utcoffset(None).total_seconds()!r}|{_zone_name(zone)}"
+    raise TypeError(f"a time zone of type {type(zone).__name__} has no exact identity")
+
+
+def _offset_text(offset: Any) -> str:
+    return "none" if offset is None else repr(offset.total_seconds())
+
+
+def _fingerprint_derived(digest: Any, value: Any, base: type) -> None:
+    """Write the class of a value whose class is derived from ``base``: 1
+    and an enum member equal to 1 are different cells."""
+    if type(value) is not base:
+        _fingerprint_type(digest, value)
+
+
+# The writers below read a value through its base type (``int.__repr__``,
+# ``float.hex``), never through a method the value's own class can replace:
+# a class derived from int whose ``__int__`` answers 0 would otherwise make
+# every one of its values the same cell.
+
+def _write_bool(digest: Any, value: Any) -> None:
+    _fingerprint_token(digest, "bool", "1" if value else "0")
+
+
+def _write_numpy(digest: Any, value: Any) -> None:
+    """A numpy scalar kept in an object column: its numpy type, then its
+    value as the plain value it holds."""
+    if value.dtype.fields is not None:
+        # A record: its plain value is a tuple without the field names,
+        # and the text of its type depends on numpy's print settings.
+        raise TypeError("a numpy record has no exact encoding")
+    plain = value.item()
+    if isinstance(plain, np.generic):
+        # numpy has no plain value for it (an extended-precision float).
+        raise TypeError(f"a numpy value of type {value.dtype.name} has no exact encoding")
+    # The type's own code (such as <i8), which no setting changes.
+    _fingerprint_token(digest, "numpy", value.dtype.str)
+    _fingerprint_value(digest, plain)
+
+
+def _refuse_derived(value: Any, base: type) -> None:
+    """pandas makes only values of these exact types. One of a class derived
+    from them could answer anything for its instant or its unit."""
+    if type(value) is not base:
+        raise TypeError(f"a value of a type derived from {base.__name__} has no exact encoding")
+
+
+def _write_timestamp(digest: Any, value: Any) -> None:
+    """The instant, counted in the timestamp's own unit (a count of
+    nanoseconds overflows for early and late dates), the zone by its
+    identity (two zones can share an offset) and the offset (a fixed zone's
+    name does not give it)."""
+    _refuse_derived(value, pd.Timestamp)
+    count = int(value.asm8.astype("int64"))
+    zone, offset = _zone_identity(value.tz), _offset_text(value.utcoffset())
+    _fingerprint_token(digest, "timestamp", f"{count}|{value.unit}|{zone}|{offset}")
+
+
+def _write_timedelta(digest: Any, value: Any) -> None:
+    _refuse_derived(value, pd.Timedelta)
+    _fingerprint_token(digest, "timedelta", f"{int(value.asm8.astype('int64'))}|{value.unit}")
+
+
+def _write_period(digest: Any, value: Any) -> None:
+    _refuse_derived(value, pd.Period)
+    _fingerprint_token(digest, "period", f"{value.ordinal}|{value.freqstr}")
+
+
+def _write_time(digest: Any, value: Any) -> None:
+    """A datetime or a time of day, with its zone and offset."""
+    base = datetime.datetime if isinstance(value, datetime.datetime) else datetime.time
+    _fingerprint_type(digest, value)
+    zone = _zone_identity(base.tzinfo.__get__(value))
+    offset = _offset_text(base.utcoffset(value))
+    _fingerprint_token(digest, "iso", f"{base.isoformat(value)}|{zone}|{offset}|{base.fold.__get__(value)}")
+
+
+def _write_date(digest: Any, value: Any) -> None:
+    _fingerprint_type(digest, value)
+    _fingerprint_token(digest, "iso", datetime.date.isoformat(value))
+
+
+def _write_decimal(digest: Any, value: Any) -> None:
+    """A decimal by its sign, digits and exponent. Its text depends on the
+    thread's decimal context (``capitals`` writes 1E+2 or 1e+2)."""
+    _fingerprint_type(digest, value)
+    sign, digits, exponent = decimal.Decimal.as_tuple(value)
+    _fingerprint_token(digest, "decimal", f"{sign}|{''.join(str(digit) for digit in digits)}|{exponent}")
+
+
+def _write_int(digest: Any, value: Any) -> None:
+    _fingerprint_derived(digest, value, int)
+    _fingerprint_token(digest, "int", int.__repr__(value))
+
+
+def _write_float(digest: Any, value: Any) -> None:
+    _fingerprint_derived(digest, value, float)
+    # float.hex() is exact, and tells -0.0 from 0.0; every NaN is "nan".
+    _fingerprint_token(digest, "float", float.hex(value))
+
+
+def _write_complex(digest: Any, value: Any) -> None:
+    _fingerprint_derived(digest, value, complex)
+    parts = (complex.real.__get__(value), complex.imag.__get__(value))
+    _fingerprint_token(digest, "complex", "|".join(float.hex(part) for part in parts))
+
+
+def _write_str(digest: Any, value: Any) -> None:
+    _fingerprint_derived(digest, value, str)
+    _fingerprint_token(digest, "str", str.__str__(value))
+
+
+def _write_bytes(digest: Any, value: Any) -> None:
+    _fingerprint_derived(digest, value, bytes)
+    _fingerprint_token(digest, "bytes", bytes.hex(value))
+
+
+def _write_tuple(digest: Any, value: Any) -> None:
+    """A label of a column or row with several levels."""
+    _fingerprint_derived(digest, value, tuple)
+    _fingerprint_token(digest, "tuple", str(tuple.__len__(value)))
+    for item in tuple.__iter__(value):
+        _fingerprint_value(digest, item)
+
+
+# In this order: the first kind a value is an instance of writes it. A
+# boolean is an int, a numpy float is a float, and pandas' timestamp is a
+# datetime, so each comes before the kind it is also an instance of.
+_VALUE_WRITERS: Tuple[Tuple[Any, Any], ...] = (
+    (bool, _write_bool),
+    (np.generic, _write_numpy),
+    (pd.Timestamp, _write_timestamp),
+    (pd.Timedelta, _write_timedelta),
+    (pd.Period, _write_period),
+    ((datetime.datetime, datetime.time), _write_time),
+    (datetime.date, _write_date),
+    (decimal.Decimal, _write_decimal),
+    (int, _write_int),
+    (float, _write_float),
+    (complex, _write_complex),
+    (str, _write_str),
+    (bytes, _write_bytes),
+    (tuple, _write_tuple),
+)
+
+
+def _fingerprint_value(digest: Any, value: Any) -> None:
+    """Feed one label or cell to the digest, with its type: the number 1,
+    the text "1", True and 1.0 are four different values.
+
+    Only values with an exact encoding are taken: None, a boolean, a whole
+    number, a float, a complex number, text, bytes, a tuple of these, a
+    decimal, pandas' timestamp, time span, period and missing-value markers,
+    the standard library's date, time and datetime (with no zone, a fixed
+    offset or a named zone), and a numpy scalar of one of these. A value of a class
+    derived from one of the plain types is written with its own class. Any
+    other value (a list, an array, an object of the caller's) raises
+    TypeError: its text need not tell two different values apart, so the
+    dataset has no fingerprint, and the caller blocks.
+    """
+    if value is None:
+        _fingerprint_token(digest, "none", "")
+        return
+    if value is pd.NA or value is pd.NaT:
+        _fingerprint_token(digest, "missing", "NA" if value is pd.NA else "NaT")
+        return
+    for kinds, write in _VALUE_WRITERS:
+        if isinstance(value, kinds):
+            write(digest, value)
+            return
+    raise TypeError(f"a value of type {type(value).__name__} has no exact encoding")
+
+
+def _fingerprint_dtype(digest: Any, dtype: Any) -> None:
+    """Feed a column's or level's type to the digest. A categorical type's
+    name is "category" whatever its categories, so those and their order go
+    in as well. The type goes in by its name (``int64``, ``category``), not
+    by its class, whose module differs between releases of numpy."""
+    _fingerprint_token(digest, "dtype", str(dtype))
+    if isinstance(dtype, pd.CategoricalDtype):
+        _fingerprint_token(digest, "ordered", "1" if dtype.ordered else "0")
+        _fingerprint_axis(digest, dtype.categories)
+
+
+def _fingerprint_axis(digest: Any, axis: Any) -> None:
+    """Feed the row index, the column index or a set of categories to the
+    digest: its names, the type of each level, and its labels. Its class is
+    left out: a range of numbers and a list of the same numbers are the same
+    labels."""
+    _fingerprint_token(digest, "levels", str(axis.nlevels))
+    for level in range(axis.nlevels):
+        _fingerprint_value(digest, axis.names[level])
+        _fingerprint_dtype(digest, axis.get_level_values(level).dtype)
+    _fingerprint_token(digest, "labels", str(len(axis)))
+    for label in axis.tolist():
+        _fingerprint_value(digest, label)
+
+
+def _snapshot(df: Any) -> Any:
+    """One copy of the frame for the whole verdict: the fingerprint is taken
+    from it and the code runs on it, so a caller that changes its frame
+    meanwhile cannot make the evidence name other data than the result was
+    computed from (#737)."""
+    return df.copy(deep=True) if isinstance(df, pd.DataFrame) else df
+
+
 def _dataset_fingerprint(df: pd.DataFrame) -> str:
-    """Deterministic fingerprint of the input dataset.
+    """SHA-256 of the whole input dataset, in a fixed encoding.
 
     Binds the verification outcome to the specific data that was analyzed so the
-    result can be replayed/audited against the same dataset. Uses pandas'
-    canonical per-row hasher (dtype/NaN aware) and hashes the digest bytes.
+    result can be replayed/audited against the same dataset. It covers, in
+    order: the shape; the row index and the column index, each with its
+    names, the type of each level and its labels; and for each
+    column its type (a categorical's categories and order included) and
+    every cell. Each field goes to the digest with its kind and its length,
+    and each label and cell with its type. A cell with no exact encoding
+    (see ``_fingerprint_value``) makes the dataset unfingerprintable.
+
+    It was the SHA-256 of pandas' 64-bit hash of each row (#737). That left
+    the column labels out, so two datasets with the same cells under other
+    or swapped names had one fingerprint, and made the fingerprint only as
+    hard to collide as a 64-bit hash that is not built to resist it.
 
     Raises:
         DatasetFingerprintError: if the dataset cannot be fingerprinted. Callers
@@ -144,8 +413,21 @@ def _dataset_fingerprint(df: pd.DataFrame) -> str:
             binding — a missing binding is a failure state, not advisory.
     """
     try:
-        row_hashes = pd.util.hash_pandas_object(df, index=True)
-        return hashlib.sha256(row_hashes.values.tobytes()).hexdigest()
+        digest = hashlib.sha256()
+        rows, columns = df.shape
+        _fingerprint_token(digest, "rows", str(rows))
+        _fingerprint_token(digest, "columns", str(columns))
+
+        _fingerprint_axis(digest, df.index)
+        _fingerprint_axis(digest, df.columns)
+
+        for position in range(columns):
+            column = df.iloc[:, position]
+            _fingerprint_token(digest, "column", str(position))
+            _fingerprint_dtype(digest, column.dtype)
+            for cell in column.tolist():
+                _fingerprint_value(digest, cell)
+        return digest.hexdigest()
     except Exception as exc:
         raise DatasetFingerprintError(
             f"dataset fingerprint failed: {type(exc).__name__}"
@@ -602,6 +884,7 @@ class StatsVerifier:
         """``verify_stats``'s verdict. The model's code is added to
         ``translations`` once it is written."""
         start_time = time.time()
+        df = _snapshot(df)
         columns = list(df.columns)
 
         def _elapsed() -> float:
@@ -698,7 +981,26 @@ class StatsVerifier:
                 },
             )
 
-        # 4. Execute the generated code in the secured Docker sandbox.
+        # 4. Bind the dataset deterministically, before any code runs on it. A
+        # fingerprint failure fails closed (BLOCKED) rather than emitting
+        # evidence with no dataset binding, and the code is not run at all.
+        try:
+            dataset_sha256 = _dataset_fingerprint(df)
+        except DatasetFingerprintError:
+            logger.warning("Blocked stats verification because the dataset could not be fingerprinted")
+            return DiagnosticResult.blocked(
+                agent_message="Statistical verification could not be completed because the dataset could not be deterministically fingerprinted.",
+                developer_fields={
+                    "constraint_id": CONSTRAINT_EVIDENCE_FAILURE,
+                    "is_valid": False,
+                    "is_error": True,
+                    "generated_code": code,
+                    "columns": columns,
+                    "execution_time_ms": _elapsed(),
+                },
+            )
+
+        # Execute the generated code in the secured Docker sandbox.
         context = {"df": df}
         exec_result = self._execute_docker(code, context)
         total_time = _elapsed()
@@ -736,26 +1038,6 @@ class StatsVerifier:
         # 5. Execution succeeded — but execution != verification (QWED #7/#15).
         # Without a deterministic claim-proof the result is UNVERIFIABLE and
         # carries no proof_ref; evidence is retained for review.
-        #
-        # Bind the dataset deterministically. A fingerprint failure fails closed
-        # (BLOCKED) rather than emitting evidence with no dataset binding.
-        try:
-            dataset_sha256 = _dataset_fingerprint(df)
-        except DatasetFingerprintError:
-            logger.warning("Blocked stats verification because the dataset could not be fingerprinted")
-            return DiagnosticResult.blocked(
-                agent_message="Statistical verification could not be completed because the dataset could not be deterministically fingerprinted.",
-                developer_fields={
-                    "constraint_id": CONSTRAINT_EVIDENCE_FAILURE,
-                    "is_valid": False,
-                    "is_error": True,
-                    "generated_code": code,
-                    "columns": columns,
-                    "execution_time_ms": exec_result.execution_time_ms,
-                    "total_time_ms": total_time,
-                },
-            )
-
         execution_evidence = {
             "observed_result": _cap_observed_result(_json_safe(exec_result.result)),
             "generated_code": code,
