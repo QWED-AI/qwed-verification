@@ -922,3 +922,108 @@ func TestVerifyAttestationChecksAnAdmissionGivenToIt(t *testing.T) {
 	}
 	mustReject(t, CheckAdmission(claims, ""), ErrAttestation, "another admission")
 }
+
+// #735: keys from the connection are the connection's.
+
+func TestPinnedKeysAreUsedAndNeverFetched(t *testing.T) {
+	genuine, attacker := newTestKey(t), newTestKey(t)
+	var requests int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		_ = json.NewEncoder(w).Encode(attacker.jwks)
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	real := answer(sign(t, genuine.private, defaultHeader(), testClaims(nil), false))
+	forged := answer(sign(t, attacker.private, defaultHeader(), testClaims(nil), false))
+
+	// Without pinned keys the connection says whose keys to trust.
+	fetching := NewClient("k", WithBaseURL(server.URL))
+	if _, err := fetching.VerifyAttestation(ctx, forged, AttestationOptions{}); err != nil {
+		t.Fatalf("the forged answer, with the keys its connection serves: %v", err)
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("requests before pinning: %d", got)
+	}
+
+	pinned := NewClient("k", WithBaseURL(server.URL), WithJWKS(genuine.jwks))
+	if _, err := pinned.VerifyAttestation(ctx, real, AttestationOptions{}); err != nil {
+		t.Fatalf("the real answer with pinned keys: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		_, err := pinned.VerifyAttestation(ctx, forged, AttestationOptions{})
+		mustReject(t, err, ErrAttestation, "")
+	}
+	held, err := pinned.GetJWKS(ctx, true)
+	if err != nil || len(held.Keys) != 1 || held.Keys[0].X != genuine.jwks.Keys[0].X {
+		t.Fatalf("GetJWKS with pinned keys: %v %+v", err, held)
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("pinned keys were fetched: %d requests", got)
+	}
+
+	// The pinned keys are a copy: changing the caller's JWKS changes nothing.
+	genuine.jwks.Keys[0] = attacker.jwks.Keys[0]
+	if _, err := pinned.VerifyAttestation(ctx, real, AttestationOptions{}); err != nil {
+		t.Fatalf("after the caller's JWKS changed: %v", err)
+	}
+
+	// Pinned to no key, every token is refused, and nothing is fetched.
+	for name, none := range map[string]*JWKS{"nil": nil, "empty": {}} {
+		empty := NewClient("k", WithBaseURL(server.URL), WithJWKS(none))
+		if _, err := empty.VerifyAttestation(ctx, real, AttestationOptions{}); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("pinned to %s: want a refusal, got %v", name, err)
+		}
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("a client pinned to no key fetched: %d requests", got)
+	}
+}
+
+func TestKeysAreNotFetchedInTheClearFromAnotherMachine(t *testing.T) {
+	key := newTestKey(t)
+	ctx := context.Background()
+	real := answer(sign(t, key.private, defaultHeader(), testClaims(nil), false))
+
+	for _, baseURL := range []string{"http://qwed.example.com", "http://qwed:8000", "http://10.0.0.5:8000"} {
+		client := NewClient("k", WithBaseURL(baseURL))
+		_, err := client.VerifyAttestation(ctx, real, AttestationOptions{})
+		mustReject(t, err, ErrInsecureKeyFetch, "plain http")
+		mustReject(t, err, ErrKeysUnavailable, "")
+		if _, err := client.GetJWKS(ctx, true); !errors.Is(err, ErrInsecureKeyFetch) {
+			t.Fatalf("%s: GetJWKS: %v", baseURL, err)
+		}
+		// With pinned keys nothing is fetched, so the same client verifies.
+		pinned := NewClient("k", WithBaseURL(baseURL), WithJWKS(key.jwks))
+		if _, err := pinned.VerifyAttestation(ctx, real, AttestationOptions{}); err != nil {
+			t.Fatalf("%s with pinned keys: %v", baseURL, err)
+		}
+	}
+}
+
+func TestKeyFetchRefusal(t *testing.T) {
+	fetched := []string{
+		"https://qwed.example.com", "https://qwed.example.com:8443/base/", "https://10.0.0.5", "HTTPS://QWED.EXAMPLE.COM",
+		"http://localhost:8000", "http://localhost", "http://LOCALHOST:8000", "HTTP://localhost:8000",
+		"http://127.0.0.1:8000", "http://127.5.5.5:9000", "http://[::1]:8000",
+	}
+	for _, baseURL := range fetched {
+		if err := KeyFetchRefusal(baseURL); err != nil {
+			t.Fatalf("%q: %v", baseURL, err)
+		}
+	}
+	notFetched := []string{
+		"http://qwed.example.com", "http://qwed:8000", "http://10.0.0.5:8000", "http://192.168.1.10",
+		"http://0.0.0.0:8000", "http://[fe80::1]:8000", "http://localhost.evil.example", "http://evil-localhost",
+		"http://127.0.0.1.evil.example", "http://localhost@evil.example", "http://localhost:8000@evil.example",
+		"http://evil.example/localhost", "http://evil.example#localhost", "http://evil.example?next=http://localhost",
+		"http://localhost.:8000", "http://l\u043ecalhost:8000", "http://127.1:8000", "http://2130706433",
+		"ftp://localhost", "ws://localhost:8000", "file:///etc/passwd", "localhost:8000", "//localhost:8000",
+		"https://", "http://", "", " ",
+	}
+	for _, baseURL := range notFetched {
+		if err := KeyFetchRefusal(baseURL); !errors.Is(err, ErrInsecureKeyFetch) {
+			t.Fatalf("%q: want a refusal, got %v", baseURL, err)
+		}
+	}
+}

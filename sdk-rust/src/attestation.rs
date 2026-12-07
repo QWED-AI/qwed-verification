@@ -551,10 +551,53 @@ impl KeyCache {
     }
 }
 
+/// Why attestation keys are not fetched from `base_url`, or `None` if they
+/// may be (#735). Keys fetched from a server are as good as the connection to
+/// it: over https that is the server's certificate; over plain http it is
+/// nothing, unless the server is this machine (`localhost` or a loopback
+/// address). The URL is read as the HTTP client reads it, so the host checked
+/// is the host asked. A URL that cannot be read, or of another scheme, is
+/// refused.
+pub fn key_fetch_refusal(base_url: &str) -> Option<&'static str> {
+    const REFUSAL: &str = "attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, use https, or allow it explicitly";
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return Some(REFUSAL);
+    };
+    let host = url.host_str().unwrap_or_default();
+    let allowed = match url.scheme() {
+        "https" => !host.is_empty(),
+        "http" => is_this_machine(host),
+        _ => false,
+    };
+    if allowed {
+        None
+    } else {
+        Some(REFUSAL)
+    }
+}
+
+/// Whether `host`, as the URL gives it, is `localhost` or a loopback address.
+fn is_this_machine(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    bare == "localhost"
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
 impl QWEDClient {
     async fn request_jwks(&self) -> Result<Jwks, AttestationError> {
         fn unavailable(error: impl std::fmt::Display) -> AttestationError {
             AttestationError::KeysUnavailable(error.to_string())
+        }
+        // Not over plain http from another machine (#735): no request is made.
+        if !self.insecure_key_fetch {
+            if let Some(refusal) = key_fetch_refusal(&self.base_url) {
+                return Err(unavailable(refusal));
+            }
         }
         let response = self
             .client
@@ -592,6 +635,10 @@ impl QWEDClient {
     /// age (or when `refresh`). Fresh keys are returned without waiting for a
     /// fetch in flight.
     async fn cached_jwks(&self, refresh: bool) -> Result<Arc<Jwks>, AttestationError> {
+        // Pinned keys are the keys: never fetched, refresh or not (#735).
+        if let Some(pinned) = &self.pinned_jwks {
+            return Ok(Arc::clone(pinned));
+        }
         if !refresh {
             if let Some(jwks) = self.jwks.state().fresh() {
                 return Ok(jwks);
@@ -631,6 +678,10 @@ impl QWEDClient {
         &self,
         used: &Arc<Jwks>,
     ) -> Result<Option<Arc<Jwks>>, AttestationError> {
+        // With pinned keys there are no others to try.
+        if self.pinned_jwks.is_some() {
+            return Ok(None);
+        }
         let _fetching = self.jwks.fetch.lock().await;
         {
             let cache = self.jwks.state();

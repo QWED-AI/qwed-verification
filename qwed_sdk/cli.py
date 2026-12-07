@@ -2454,12 +2454,23 @@ def _context_attestation_options(command):
     )(command)
     command = click.option(
         "--server", default=None,
-        help="QWED server URL whose keys (/.well-known/jwks.json) verify the attestation.",
+        help="QWED server URL whose keys (/.well-known/jwks.json) verify the attestation. "
+             "https, or http on this machine: keys are not fetched over plain http from another.",
     )(command)
     return click.option(
         "--jwks-file", default=None, type=click.Path(exists=True, dir_okay=False),
         help="JWKS file whose keys verify the attestation, for offline or pinned keys.",
     )(command)
+
+
+def _names_a_host(server: str) -> bool:
+    """Whether ``server`` can be read as a URL with a host."""
+    import httpx
+
+    try:
+        return bool(httpx.URL(server).host)
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return False
 
 
 def _context_attestation_refusal(
@@ -2475,6 +2486,7 @@ def _context_attestation_refusal(
         DEFAULT_ISSUER,
         JWKS_PATH,
         document_attestation,
+        key_fetch_refusal,
         verify_document_attestation,
     )
 
@@ -2483,6 +2495,12 @@ def _context_attestation_refusal(
     if not jwks_file and not server:
         # The document is signed, but nothing here can check whose key.
         return "attestation_keys_required"
+    if not jwks_file and _names_a_host(server) and key_fetch_refusal(server) is not None:
+        # Keys over plain http from another machine are whoever's controls
+        # the connection (#735). Nothing is requested: use https, or keys
+        # you hold (--jwks-file). (A URL that cannot be read is reported
+        # below, as keys that cannot be fetched.)
+        return "attestation_keys_insecure"
     try:
         if jwks_file:
             with open(jwks_file, encoding="utf-8") as handle:

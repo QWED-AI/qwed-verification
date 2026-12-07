@@ -34,11 +34,14 @@ other field of the document; ``verify_document_attestation`` checks it
 (#319).
 """
 
+import copy
 import hashlib
+import ipaddress
 import re
 from collections.abc import Mapping
 from typing import Any
 
+import httpx
 import jwt
 
 # The issuer a QWED server signs as.
@@ -77,6 +80,66 @@ class KeyMismatchError(AttestationError):
 class KeysUnavailableError(AttestationError):
     """The server's keys could not be fetched, so nothing can be verified;
     the clients ask again at most once every 30 seconds."""
+
+
+class InsecureKeyFetchError(KeysUnavailableError):
+    """The keys would be fetched over plain http from another machine, where
+    whoever controls the connection can serve their own (#735). Nothing is
+    requested. Pin the keys, use https, or allow it explicitly."""
+
+
+_INSECURE_KEY_FETCH = (
+    "attestation keys are not fetched over plain http from a host that is not this machine: "
+    "whoever controls the connection could serve their own. Pin the keys (jwks=...), use https, "
+    "or pass allow_insecure_key_fetch=True"
+)
+
+
+def key_fetch_refusal(base_url: Any) -> str | None:
+    """Why keys are not fetched from ``base_url``, or None if they may be.
+
+    Keys fetched from a server are as good as the connection to it. Over
+    https that is the server's certificate. Over plain http it is nothing,
+    unless the server is this machine: "localhost", or a loopback address.
+    The URL is read by httpx, which makes the request, so the host checked
+    is the host asked. A URL that cannot be read, or of any other scheme,
+    is refused.
+    """
+    try:
+        url = httpx.URL(base_url)
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return _INSECURE_KEY_FETCH
+    if url.scheme == "https" and url.host:
+        return None
+    if url.scheme == "http" and _is_this_machine(url.host):
+        return None
+    return _INSECURE_KEY_FETCH
+
+
+def _is_this_machine(host: str) -> bool:
+    """Whether ``host``, as httpx read it from a URL, is "localhost" or a
+    loopback address written out in full. A name that only resolves to one,
+    and an address in a short or numeric form, is not taken for it."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def pinned_keys(jwks: Any) -> dict[str, Any]:
+    """A copy of ``jwks`` to verify with in place of fetched keys (#735).
+    Raises ValueError unless it holds at least one usable ES256 key: a
+    client pinned to no key would refuse every token, which is better said
+    when it is made."""
+    try:
+        usable = isinstance(jwks, Mapping) and bool(_es256_keys(jwks))
+    except AttestationError:
+        usable = False
+    if not usable:
+        raise ValueError("the pinned jwks holds no usable ES256 P-256 key")
+    return copy.deepcopy(dict(jwks))
 
 
 def require_answer(token: Any, proof_ref: Any) -> None:

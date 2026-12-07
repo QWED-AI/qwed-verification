@@ -21,6 +21,7 @@ import {
 import {
     DEFAULT_ISSUER,
     JWKS_PATH,
+    keyFetchRefusal,
     Jwks,
     KeyMismatchError,
     checkAdmission,
@@ -83,8 +84,21 @@ export class QWEDClient {
     private jwksAttemptedAt = 0;
     private jwksError?: unknown;
     private jwksFetch?: Promise<Jwks>;
+    /** Keys the caller pinned (#735): used in place of fetched ones, always. */
+    private pinnedJwks?: Jwks;
+    private allowInsecureKeyFetch: boolean;
 
     constructor(options: QWEDClientOptions) {
+        if (options.jwks !== undefined) {
+            if (!options.jwks || !Array.isArray(options.jwks.keys) || options.jwks.keys.length === 0) {
+                // A client pinned to no key would refuse every token:
+                // better said when it is made.
+                throw new QWEDError('The pinned jwks holds no key', 'QWED-ATTEST-003');
+            }
+            // A copy: changing the caller's object does not change the keys trusted.
+            this.pinnedJwks = JSON.parse(JSON.stringify(options.jwks)) as Jwks;
+        }
+        this.allowInsecureKeyFetch = options.allowInsecureKeyFetch === true;
         this.apiKey = options.apiKey;
         this.baseUrl = (options.baseUrl || 'http://localhost:8000').replace(/\/$/, '');
         this.timeout = options.timeout || 30000;
@@ -106,6 +120,10 @@ export class QWEDClient {
      * without a request, unless `refresh`.
      */
     async getJwks(refresh = false): Promise<Jwks> {
+        // Pinned keys are the keys: never fetched, refresh or not (#735).
+        if (this.pinnedJwks) {
+            return this.pinnedJwks;
+        }
         const stale = Date.now() - this.jwksFetchedAt > JWKS_MAX_AGE_MS;
         if (this.jwks && !refresh && !stale) {
             return this.jwks;
@@ -131,6 +149,11 @@ export class QWEDClient {
     }
 
     private async fetchJwks(): Promise<Jwks> {
+        // Not over plain http from another machine (#735): no request is made.
+        const refusal = this.allowInsecureKeyFetch ? undefined : keyFetchRefusal(this.baseUrl);
+        if (refusal !== undefined) {
+            throw new QWEDError(refusal, 'QWED-ATTEST-002');
+        }
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), this.timeout);
         try {
@@ -215,6 +238,8 @@ export class QWEDClient {
      * none.
      */
     private async jwksAfterMismatch(used: Jwks): Promise<Jwks | undefined> {
+        // With pinned keys there are no others to try.
+        if (this.pinnedJwks) return undefined;
         if (this.jwksFetch) return this.jwksFetch;
         if (this.jwks && this.jwks !== used) return this.jwks;
         if (Date.now() - this.jwksAttemptedAt < JWKS_MIN_REFRESH_MS) {

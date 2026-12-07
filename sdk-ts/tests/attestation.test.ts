@@ -16,6 +16,7 @@ import {
     QWEDError,
     UnknownKeyError,
     checkAdmission,
+    keyFetchRefusal,
     parseVerificationResponse,
     statementHash,
     verifyAttestation,
@@ -243,7 +244,7 @@ describe('the response and the client', () => {
         });
         let now = Date.now();
         vi.spyOn(Date, 'now').mockImplementation(() => now);
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         const answer = { attestation: token, proof_ref: PROOF };
 
         // Just fetched: an unknown kid is refused without another request, so
@@ -257,7 +258,7 @@ describe('the response and the client', () => {
         const verified = await client.verifyAttestation(answer, QUERY);
 
         expect(verified.qwed.proof_hash).toBe(PROOF);
-        expect(fetched).toEqual(['http://qwed.test/.well-known/jwks.json', 'http://qwed.test/.well-known/jwks.json']);
+        expect(fetched).toEqual(['https://qwed.test/.well-known/jwks.json', 'https://qwed.test/.well-known/jwks.json']);
     });
 
     it('fetches the JWKS again when the kid now names another key, but not within 30 s', async () => {
@@ -273,7 +274,7 @@ describe('the response and the client', () => {
         });
         let now = Date.now();
         vi.spyOn(Date, 'now').mockImplementation(() => now);
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         const answer = { attestation: token, proof_ref: PROOF };
 
         await expect(client.verifyAttestation(answer)).rejects.toBeInstanceOf(KeyMismatchError);
@@ -297,7 +298,7 @@ describe('the response and the client', () => {
             fetches += 1;
             return new Response(JSON.stringify(jwks), { status: 200 });
         });
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         await client.getJwks();
         vi.spyOn(client, 'getJwks').mockResolvedValueOnce(before.jwks);
 
@@ -322,7 +323,7 @@ describe('the response and the client', () => {
         });
         let now = Date.now();
         vi.spyOn(Date, 'now').mockImplementation(() => now);
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         await client.getJwks();
         now += 60_000;
         const answer = { attestation: token, proof_ref: PROOF };
@@ -347,7 +348,7 @@ describe('the response and the client', () => {
             return new Response('', { status: 503 });
         });
         vi.spyOn(Date, 'now').mockImplementation(() => now);
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         const answer = { attestation: token, proof_ref: PROOF };
 
         await expect(client.verifyAttestation(answer)).rejects.toThrow(/keys unavailable/);
@@ -364,7 +365,7 @@ describe('the response and the client', () => {
             fetches += 1;
             return new Response('', { status: 503 });
         });
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
 
         await expect(client.verifyAttestation(answer)).rejects.toThrow(message);
         expect(fetches).toBe(0);
@@ -379,7 +380,7 @@ describe('the response and the client', () => {
             await new Promise(resolve => setTimeout(resolve, 10));
             return new Response(JSON.stringify(jwks), { status: 200 });
         });
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         const answer = { attestation: token, proof_ref: PROOF };
 
         const verified = await Promise.all([1, 2, 3].map(() => client.verifyAttestation(answer)));
@@ -401,7 +402,7 @@ describe('the response and the client', () => {
             fetches += 1;
             return respond();
         });
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         const answer = { attestation: token, proof_ref: PROOF };
 
         for (let call = 0; call < 2; call++) {
@@ -419,7 +420,7 @@ describe('the response and the client', () => {
         vi.stubGlobal('fetch', (_url: string, init: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
             init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
         }));
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test', timeout: 10 });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test', timeout: 10 });
 
         const failed = client.verifyAttestation({ attestation: token, proof_ref: PROOF });
 
@@ -441,7 +442,7 @@ describe('the response and the client', () => {
         });
         let now = Date.now();
         vi.spyOn(Date, 'now').mockImplementation(() => now);
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
         const answer = { attestation: token, proof_ref: PROOF };
 
         const first = await Promise.allSettled([1, 2, 3].map(() => client.verifyAttestation(answer)));
@@ -462,7 +463,7 @@ describe('the response and the client', () => {
             fetches += 1;
             return new Response(JSON.stringify(jwks), { status: 200 });
         });
-        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        const client = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
 
         await client.verifyAttestation({ attestation: token, proof_ref: PROOF });
         await client.verifyAttestation({ attestation: token, proof_ref: PROOF });
@@ -486,7 +487,7 @@ describe('the attested admission (#321)', () => {
 
     function serving(jwks: Jwks): QWEDClient {
         vi.stubGlobal('fetch', async () => new Response(JSON.stringify(jwks), { status: 200 }));
-        return new QWEDClient({ apiKey: 'k', baseUrl: 'http://qwed.test' });
+        return new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
     }
 
     it.each([Admission.Admit, Admission.Blocked, undefined])(
@@ -641,6 +642,105 @@ describe('the attested admission (#321)', () => {
             await expect(verifyAttestation(token, jwks, { proofRef: PROOF })).rejects.toThrow(/audience that is not text/);
         },
     );
+
+    // #735: keys from the connection are the connection's.
+    describe('pinned keys and plain http', () => {
+        /** A fetch that serves `jwks` and counts the requests made. */
+        function countingFetch(jwks: Jwks) {
+            const requests: string[] = [];
+            vi.stubGlobal('fetch', async (url: string) => {
+                requests.push(String(url));
+                return new Response(JSON.stringify(jwks), { status: 200 });
+            });
+            return requests;
+        }
+
+        async function answerOf(privateKey: PrivateKey) {
+            return { attestation: await sign(privateKey, await claims()), proof_ref: PROOF };
+        }
+
+        it('refuses a forged answer with pinned keys, and fetches none', async () => {
+            const genuine = await keyPair();
+            const attacker = await keyPair();
+            const requests = countingFetch(attacker.jwks);
+            const forged = await answerOf(attacker.privateKey);
+
+            // Without pinned keys the connection says whose keys to trust.
+            const fetching = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test' });
+            await expect(fetching.verifyAttestation(forged)).resolves.toBeTruthy();
+            expect(requests).toEqual(['https://qwed.test/.well-known/jwks.json']);
+
+            const pinned = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test', jwks: genuine.jwks });
+            await expect(pinned.verifyAttestation(await answerOf(genuine.privateKey))).resolves.toBeTruthy();
+            for (let i = 0; i < 3; i += 1) {
+                await expect(pinned.verifyAttestation(forged)).rejects.toBeInstanceOf(AttestationError);
+            }
+            expect(await pinned.getJwks(true)).toEqual(genuine.jwks);
+            expect(requests).toHaveLength(1);
+        });
+
+        it('keeps a copy of the pinned keys', async () => {
+            const genuine = await keyPair();
+            const attacker = await keyPair();
+            const held: Jwks = { keys: [...genuine.jwks.keys] };
+            const pinned = new QWEDClient({ apiKey: 'k', baseUrl: 'https://qwed.test', jwks: held });
+
+            held.keys.splice(0, held.keys.length, ...attacker.jwks.keys);
+
+            await expect(pinned.verifyAttestation(await answerOf(genuine.privateKey))).resolves.toBeTruthy();
+            await expect(pinned.verifyAttestation(await answerOf(attacker.privateKey))).rejects.toBeInstanceOf(AttestationError);
+        });
+
+        it.each([[{}], [{ keys: [] }], [{ keys: 'x' }], [null], ['jwks'], [7]])(
+            'cannot be pinned to no key: %j', (jwks) => {
+                expect(() => new QWEDClient({ apiKey: 'k', jwks: jwks as unknown as Jwks })).toThrow(/no key/);
+            },
+        );
+
+        it.each(['http://qwed.example.com', 'http://qwed:8000', 'http://10.0.0.5:8000'])(
+            'makes no request for keys in the clear from another machine: %s', async (baseUrl) => {
+                const genuine = await keyPair();
+                const requests = countingFetch(genuine.jwks);
+                const answer = await answerOf(genuine.privateKey);
+
+                const client = new QWEDClient({ apiKey: 'k', baseUrl });
+                await expect(client.verifyAttestation(answer)).rejects.toThrow(/plain http/);
+                await expect(client.getJwks(true)).rejects.toThrow(/plain http/);
+                expect(requests).toEqual([]);
+
+                // With pinned keys nothing is fetched, so the same client verifies.
+                const pinned = new QWEDClient({ apiKey: 'k', baseUrl, jwks: genuine.jwks });
+                await expect(pinned.verifyAttestation(answer)).resolves.toBeTruthy();
+                expect(requests).toEqual([]);
+
+                // And it can be allowed, explicitly.
+                const allowed = new QWEDClient({ apiKey: 'k', baseUrl, allowInsecureKeyFetch: true });
+                await expect(allowed.verifyAttestation(answer)).resolves.toBeTruthy();
+                expect(requests).toEqual([`${baseUrl}/.well-known/jwks.json`]);
+            },
+        );
+
+        it.each([
+            'https://qwed.example.com', 'https://qwed.example.com:8443/base/', 'https://10.0.0.5', 'HTTPS://QWED.EXAMPLE.COM',
+            'http://localhost:8000', 'http://localhost', 'http://LOCALHOST:8000', 'HTTP://localhost:8000',
+            'http://127.0.0.1:8000', 'http://127.5.5.5:9000', 'http://[::1]:8000',
+            // URL reads these as 127.0.0.1, and that is where fetch goes.
+            'http://127.1:8000', 'http://2130706433',
+        ])('fetches keys over https and from this machine: %s', (baseUrl) => {
+            expect(keyFetchRefusal(baseUrl)).toBeUndefined();
+        });
+
+        it.each([
+            'http://qwed.example.com', 'http://qwed:8000', 'http://10.0.0.5:8000', 'http://192.168.1.10',
+            'http://0.0.0.0:8000', 'http://[fe80::1]:8000', 'http://localhost.evil.example', 'http://evil-localhost',
+            'http://127.0.0.1.evil.example', 'http://localhost@evil.example', 'http://localhost:8000@evil.example',
+            'http://evil.example/localhost', 'http://evil.example#localhost', 'http://evil.example?next=http://localhost',
+            'http://localhost.:8000', 'http://l\u043ecalhost:8000', 'ftp://localhost', 'ws://localhost:8000',
+            'file:///etc/passwd', 'localhost:8000', '//localhost:8000', 'https://', 'http://', '', ' ', null, undefined, 8000,
+        ])('does not fetch keys in the clear from anywhere else: %s', (baseUrl) => {
+            expect(keyFetchRefusal(baseUrl)).toMatch(/plain http/);
+        });
+    });
 
     it('checks an admission given to verifyAttestation', async () => {
         const { privateKey, jwks } = await keyPair();
