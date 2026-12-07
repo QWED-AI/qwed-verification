@@ -73,6 +73,39 @@ attestation was recorded); it does **not** co-sign the payload. A **co-signature
 (a second signature over the same canonical payload by an independent key) is a
 distinct, stronger guarantee. The two must not be conflated.
 
+## Changing the signature algorithm ([#736](https://github.com/QWED-AI/qwed-verification/issues/736))
+
+The engines use no key or signature to decide, so nothing about a verdict or its
+`proof_ref` depends on the signing algorithm. The attestation does. It is signed
+with ES256 today, and nothing public says ES256 or SHA-256 is unsafe; this section
+is about being able to change, not about changing.
+
+**Decision.** An attestation's format is named by its header `typ` and its
+`qwed.version` claim, and **a format names exactly one signature algorithm, one
+kind of key and one hash**. The formats are listed in one place
+(`qwed_new.core.attestation_formats`).
+
+- **No negotiation.** A verifier accepts, for a token type, only the algorithms of
+  that type's known formats; it reads the version from the verified token, refuses
+  a format it does not know, and holds the token to its format's one algorithm. A
+  token cannot be talked down to a weaker algorithm than its format names.
+- **A new algorithm is a new format version.** It is added beside the old one, with
+  its own key in the JWKS, whose `alg` says the one algorithm it verifies. Old and
+  new tokens are both issued and accepted for as long as a migration takes, and the
+  old format is then removed from the list.
+- **Hash references** keep their tag (`sha256:`). Another hash is another tag.
+- **Not decided here:** which algorithm would come next, a post-quantum one
+  included. No algorithm of our own, ever.
+- **Not built yet.** The server has one signing key, a P-256 one, so it can issue
+  only formats that use it. Issuing a format with another kind of key needs a key
+  for each format: chosen by the format when signing and checking, and each
+  published in the JWKS. The SDKs do not read the format yet either. Both are
+  tracked in #736.
+
+This follows the constraint above: the payload is versioned, so a second signature
+scheme, or a co-signature by an external witness, is a new version and not a
+reinterpretation of an old token.
+
 ## Consequences
 
 - Self-attestation is explicitly a stage, not the end state.

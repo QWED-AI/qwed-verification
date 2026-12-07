@@ -368,10 +368,33 @@ def is_admission_claim(value: Any) -> bool:
 
 
 # The header typ of a verdict's token, and of a token that signs a
-# Verification Context document (#319).
-TOKEN_TYPE = "qwed-attestation+jwt"
-CONTEXT_TOKEN_TYPE = "qwed-context+jwt"
+# Verification Context document (#319). Each, with a qwed.version, names a
+# format, and a format names its one algorithm (attestation_formats, #736).
+from qwed_new.core.attestation_formats import (  # noqa: E402
+    CONTEXT_TOKEN_TYPE,
+    CONTEXT_V1_1,
+    TOKEN_TYPE,
+    VERDICT_V1_0,
+    UnknownAttestationFormat,
+    algorithms_of,
+    format_of,
+)
 _CONTEXT_VERDICTS = frozenset({"VERIFIED", "UNVERIFIABLE", "BLOCKED"})
+
+
+def _is_of_a_known_format(header: Dict[str, Any], claims: Dict[str, Any], token_type: str) -> bool:
+    """Whether a verified token is of type ``token_type`` (its header's typ),
+    its typ and ``qwed.version`` name a format this release knows, and its
+    header's algorithm is that format's one (#319, #736)."""
+    if header.get("typ") != token_type:
+        return False
+    qwed_claims = claims.get("qwed")
+    version = qwed_claims.get("version") if isinstance(qwed_claims, dict) else None
+    try:
+        token_format = format_of(token_type, version)
+    except UnknownAttestationFormat:
+        return False
+    return header.get("alg") == token_format.algorithm
 _CONTEXT_ADMISSIONS = frozenset({"ADMIT", "DENY"})
 
 
@@ -601,7 +624,7 @@ class AttestationService:
 
         # Build QWED-specific claims
         qwed_claims = {
-            "version": "1.0",
+            "version": VERDICT_V1_0.version,
             "result": {
                 "status": verification_result.status,
                 "verified": verification_result.verified,
@@ -671,11 +694,20 @@ class AttestationService:
                 f"must fit within 4096-byte verify-side limit"
             )
 
+        # The token's format names its one algorithm (#736). A payload with
+        # no known format is not signed.
+        qwed_claims = payload.get("qwed")
+        version = qwed_claims.get("version") if isinstance(qwed_claims, dict) else None
+        try:
+            algorithm = format_of(token_type, version).algorithm
+        except UnknownAttestationFormat:
+            raise ValueError("attestation payload names no known format") from None
+
         key_pair = self._ensure_key_pair()
 
         # Build header
         header = {
-            "alg": "ES256",
+            "alg": algorithm,
             "typ": token_type,
             "kid": key_pair.key_id,
         }
@@ -684,7 +716,7 @@ class AttestationService:
         token = jwt.encode(
             payload,
             key_pair.private_key_pem,
-            algorithm="ES256",
+            algorithm=algorithm,
             headers=header,
         )
         return token, header
@@ -720,7 +752,7 @@ class AttestationService:
             "exp": expiry,
             "jti": attestation_id,
             "qwed": {
-                "version": "1.1",
+                "version": CONTEXT_V1_1.version,
                 "document_hash": document_hash,
                 "verdict": verdict,
                 "admission": admission,
@@ -782,18 +814,23 @@ class AttestationService:
             # Verify signature and claims. PyJWT exports decode_complete at
             # module level only from 2.10; the PyJWT class has it from 2.0,
             # and the floor is 2.8 (#517 review).
+            # Only the algorithms of this type's known formats: the version,
+            # and so the one algorithm, can be read only after this check.
             decoded = jwt.PyJWT().decode_complete(
                 jwt_token,
                 public_key,
-                algorithms=["ES256"],
+                algorithms=algorithms_of(token_type),
                 options={"verify_signature": True, "verify_exp": True, "require": ["iss", "sub", "iat", "exp", "jti"]},
             )
             claims = decoded["payload"]
 
             # The verified header says which kind of token this is: a
             # document's token is not a verdict's, nor the reverse (#319).
-            if decoded["header"].get("typ") != token_type:
-                logger.debug("Attestation of another type rejected (verified)")
+            # Its typ and qwed.version name the token's format: a format
+            # this release does not know is refused, and the token is held
+            # to the one algorithm its format names (#736).
+            if not _is_of_a_known_format(decoded["header"], claims, token_type):
+                logger.debug("Attestation of another type or format rejected (verified)")
                 return False, None, _GENERIC_REJECTION_MSG
 
             # No token this service signs names a critical extension, and

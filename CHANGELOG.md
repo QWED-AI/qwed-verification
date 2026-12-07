@@ -6,6 +6,29 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **An attestation's format names its one algorithm (#736).** The signature
+  algorithm and the hash were written as literals wherever the server makes
+  or checks a token, with no planned way to add a second. A format is now
+  named by a token's `typ` and `qwed.version`, each format names exactly
+  one algorithm, one kind of key and one hash, and they are listed in one
+  place (`qwed_new.core.attestation_formats`). Both formats issued today
+  are ES256 with SHA-256, so no token changes.
+  - The server signs with its format's algorithm, accepts only the
+    algorithms of the token type's known formats, and holds a verified
+    token to its format's one algorithm. A new algorithm is a new format
+    version beside the old one, never a negotiation.
+  - **Behaviour change:** a token with a good signature whose
+    `qwed.version` is missing or is not one this release knows is refused,
+    where it was accepted. The server has never issued such a token.
+  - Each key in `/.well-known/jwks.json` says the algorithm of its kind,
+    and a key no format uses is not published (503).
+  - ADR-005 has the decision, and spec v1.1 a section on formats (7).
+  - Not built yet: the SDKs still check ES256 by a literal and do not read
+    the format, and the server has one signing key, so a format with
+    another kind of key cannot be issued until each format has its own.
+
 ### Removed
 
 - **The unused `qwed/` directory, with its HS256 `AttestationGuard` (#740).**
