@@ -6,7 +6,7 @@ and it was never in a package, but by its name it could be taken for QWED's
 attestation. QWED attests with ES256 only (``qwed_new.core.attestation``).
 """
 
-import importlib
+import importlib.util
 import re
 from pathlib import Path
 
@@ -28,9 +28,13 @@ def test_there_is_no_source_left_in_the_unpackaged_qwed_directory():
     "module",
     ["qwed.guards.attestation_guard", "qwed.guards.disclaimer_guard", "qwed.retrieval.sac_chunker"],
 )
-def test_the_removed_modules_cannot_be_imported(module):
-    with pytest.raises(ImportError):
-        importlib.import_module(module)
+def test_the_removed_modules_are_not_found(module):
+    try:
+        found = importlib.util.find_spec(module)
+    except ModuleNotFoundError:  # no "qwed" package at all
+        found = None
+
+    assert found is None
 
 
 @pytest.mark.parametrize("name", ["AttestationGuard", "QWED_ATTESTATION_SECRET", "qwed-attestation-service"])
