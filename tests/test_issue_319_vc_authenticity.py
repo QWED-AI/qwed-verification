@@ -113,14 +113,16 @@ def _document(diagnostic=None, attestation_token=None):
 SAFE_CODE = "x = 1" + chr(10)
 
 
-def _admitted():
-    """An admitted document. Since #733 a token alone admits nothing: the
-    engine is run again, so this is a real verdict of the code engine."""
+def _real_document(admission=None):
+    """A document for a real verdict of the code engine. Since #733 a VERIFIED
+    diagnostic stands only if the engine reproduces it, so a token made by
+    hand for an engine that cannot be run again gives a BLOCKED document.
+    ``admission``: what the verdict's token signs."""
     from qwed_new.core.code_verifier import CodeVerifier
 
     verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
     issued = create_verification_attestation(
-        status="VERIFIED", verified=True, engine="code", query=SAFE_CODE, proof_hash=verdict.proof_ref, admission="ADMIT",
+        status="VERIFIED", verified=True, engine="code", query=SAFE_CODE, proof_hash=verdict.proof_ref, admission=admission,
     )
     assert issued.is_issued, issued.error
     payload = DiagnosticVerificationContextRequest(
@@ -130,8 +132,13 @@ def _admitted():
         attestation_token=issued.token,
     )
     document = create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
-    assert document["context"]["decision"]["admission"] == "ADMIT"
+    assert document["verdict"] == "VERIFIED"
+    assert document["context"]["decision"]["admission"] == ("ADMIT" if admission == "ADMIT" else "DENY")
     return document
+
+
+def _admitted():
+    return _real_document("ADMIT")
 
 
 def _unsigned(document):
@@ -514,7 +521,7 @@ def test_the_sdk_refuses_another_documents_attestation(jwks):
 def test_the_sdk_refuses_a_forged_admit_with_a_resolving_proof_ref(jwks):
     # The forgery #319 is about: take a signed DENY document, make it ADMIT,
     # and recompute its proof_ref, which anyone can. It still resolves.
-    document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF}, _verdict_token())
+    document = _real_document()
     assert document["context"]["decision"]["admission"] == "DENY"
 
     document["context"]["decision"]["admission"] = "ADMIT"

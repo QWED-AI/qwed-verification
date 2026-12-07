@@ -238,12 +238,13 @@ client.validate_verification_context(local_v1_0)     # {"valid": False, "error":
 client.validate_verification_context(local_v1_0, require_attestation=False)  # the schema alone
 ```
 
-The document is `ADMIT` only if the token signs `ADMIT` and the server,
-running the engine again on the query, reproduces the result: a token
-records a decision and does not take the place of the check. Maths, code and
-SQL answers can be run again (`engine_inputs`: `schema_ddl` and `dialect`
-for SQL, `language` for code, `context` for maths); any other answer is
-recorded and stays `DENY`.
+A token records a decision and does not take the place of the check: the
+server runs the engine again on the query. If it reproduces the verdict, the
+document is `VERIFIED`, and `ADMIT` if the token also signs `ADMIT` and the
+fresh result is admitted. If it does not, or cannot be run again, the
+document is `BLOCKED`. Maths, code and SQL answers can be run again
+(`engine_inputs`: `schema_ddl` and `dialect` for SQL, `language` for code,
+`context` for maths); any other answer cannot.
 
 The server's routes and the CLI check it too, by default:
 

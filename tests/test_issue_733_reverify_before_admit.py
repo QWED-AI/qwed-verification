@@ -1,22 +1,27 @@
-"""from-diagnostic admits only what the engine reproduces (#733).
+"""from-diagnostic restates only what the engine reproduces (#733).
 
-``/verification-context/from-diagnostic`` admitted a document on the
-attestation alone: a token that verified and signed ADMIT was enough, and the
-engine was not asked. So whoever could make such a token (a stolen signing
-key, a forged signature) could turn any statement into a server-signed
-VERIFIED / ADMIT document. The attestation records a decision; it does not
-take the place of the check.
+``/verification-context/from-diagnostic`` took a verdict on the attestation
+alone: a token that verified was enough for VERIFIED, one that also signed
+ADMIT was enough for ADMIT, and the engine was not asked. So whoever could
+make such a token (a stolen signing key, a forged signature) could turn any
+statement into a server-signed VERIFIED / ADMIT document. The attestation
+records a decision; it does not take the place of the check.
 
-Now the engine the token names is run again on the statement, and the
-document is admitted only if it reproduces the result: VERIFIED, admitted,
-with the ``proof_ref`` the token binds. Maths, code and SQL can be run again.
-A verdict of any other engine is recorded with the admission its token signs,
-and stays DENY.
+Now the engine the token names is run again on the statement:
+
+- it reproduces the verdict (VERIFIED, the ``proof_ref`` the token binds):
+  the document is VERIFIED, and ADMIT if the token signs ADMIT and the
+  admission rule admits the fresh result;
+- it does not, or cannot be run again: the document is BLOCKED.
+
+Maths, code and SQL can be run again.
 
 The stand-in for "an attacker who can sign" is the service's own signer,
 asked to sign a claim no engine verified. No algorithm is attacked.
 """
 
+import dataclasses
+import threading
 from unittest.mock import MagicMock, patch
 
 import jwt
@@ -30,16 +35,19 @@ from pydantic import ValidationError
 from qwed_new.api import main as api_main
 from qwed_new.api.verification_context_routes import (
     ATTESTED_NOT_REVERIFIED,
+    REVERIFIED,
     REVERIFIED_ADMIT,
     DiagnosticVerificationContextRequest,
     create_verification_context_from_diagnostic,
 )
 from qwed_new.core import attestation, reverification
 from qwed_new.core.attestation import (
+    CONTEXT_TOKEN_TYPE,
     SIGNING_KEY_ENV,
     SIGNING_KEY_FILE_ENV,
     TTL_ENV,
     create_verification_attestation,
+    get_attestation_service,
 )
 from qwed_new.core.code_verifier import CodeVerifier
 from qwed_new.core.diagnostics import (
@@ -49,12 +57,15 @@ from qwed_new.core.diagnostics import (
 )
 from qwed_new.core.math_worker import capacity_result, verify_math_request
 from qwed_new.core.reverification import (
+    ENGINE_BUSY,
     ENGINE_FAILED,
     ENGINE_NOT_RERUNNABLE,
     INPUTS_INVALID,
+    MAX_ENGINE_REQUEST_CHARS,
     NOT_REPRODUCED,
     REPRODUCED,
     RERUNNABLE_ENGINES,
+    SLOTS_PER_ENGINE,
     reverify,
 )
 from qwed_new.core.sql_verifier import SQLVerifier
@@ -78,10 +89,14 @@ def fresh_service(monkeypatch):
     return monkeypatch
 
 
+def _mock_session():
+    return MagicMock()
+
+
 @pytest.fixture
 def client(isolated_audit_chain, fresh_service):
     api_main.app.dependency_overrides[api_main.get_current_tenant] = lambda: TENANT
-    api_main.app.dependency_overrides[api_main.get_session] = lambda: MagicMock()
+    api_main.app.dependency_overrides[api_main.get_session] = _mock_session
     try:
         with patch("qwed_new.api.main.check_rate_limit"):
             yield TestClient(api_main.app)
@@ -109,13 +124,14 @@ def _document(query, proof_ref, token, engine_inputs=None):
     return create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
 
 
-def _decision(document):
-    fields = document["context"]["evidence"]["evidence"]["developer_fields"]
-    return document["verdict"], document["context"]["decision"]["admission"], fields.get("reverification", {}).get("outcome")
-
-
 def _fields(document):
     return document["context"]["evidence"]["evidence"]["developer_fields"]
+
+
+def _decision(document):
+    """(verdict, admission, what came of running the engine again)."""
+    outcome = _fields(document).get("reverification", {}).get("outcome")
+    return document["verdict"], document["context"]["decision"]["admission"], outcome
 
 
 # What each engine verified, as (engine, statement, inputs, its real verdict).
@@ -146,12 +162,19 @@ VERDICTS = {
     "SQL with its dialect": lambda: _sql(dialect="postgres"),
 }
 
+# Verdicts that are VERIFIED and not admitted: the engine proved the claim
+# false, or the code unsafe.
+NOT_ADMITTED = {
+    "a false identity": lambda: _math("2 + 2 = 5"),
+    "unsafe code": lambda: _code(UNSAFE_CODE),
+}
+
 
 # ---------------------------------------------------------------------------
-# The issue: a signature alone admits nothing
+# The issue: a signature alone vouches for nothing
 # ---------------------------------------------------------------------------
 
-def test_a_signed_admit_for_a_claim_the_engine_proves_false_is_not_admitted(fresh_service):
+def test_a_signed_admit_for_a_claim_the_engine_proves_false_is_blocked(fresh_service):
     """The reproduction in #733: "2 + 2 = 5", a made-up proof_ref, a valid
     signature over ADMIT. It was VERIFIED / ADMIT, naming the math engine."""
     claim = "2 + 2 = 5"
@@ -159,23 +182,31 @@ def test_a_signed_admit_for_a_claim_the_engine_proves_false_is_not_admitted(fres
     assert (real.status.value, real.developer_fields["is_valid"], admission_decision(real).value) == ("VERIFIED", False, "BLOCKED")
 
     document = _document(claim, FAKE_PROOF, _sign("math", claim, FAKE_PROOF))
+    fields = _fields(document)
 
-    assert _decision(document) == ("VERIFIED", "DENY", NOT_REPRODUCED)
-    assert _fields(document)["constraint_id"] == ATTESTED_NOT_REVERIFIED
-    assert _fields(document)["attested_admission"] == "ADMIT"
-    assert "is_valid" not in _fields(document)
+    assert _decision(document) == ("BLOCKED", "DENY", NOT_REPRODUCED)
+    assert fields["constraint_id"] == ATTESTED_NOT_REVERIFIED
+    assert fields["attested_admission"] == "ADMIT"
+    assert fields["attested_proof_ref"] == FAKE_PROOF
+    assert "is_valid" not in fields
     assert document["context"]["proof"]["verifier"] == "TestVerifier", "it names no engine as its verifier"
 
 
-def test_a_signed_admit_with_the_false_claims_own_proof_ref_is_not_admitted(fresh_service):
+def test_a_signed_admit_with_the_false_claims_own_proof_ref_is_verified_and_denied(fresh_service):
     """The signer knows the proof_ref the engine gives the false claim, and
-    signs ADMIT over that: the proof_ref matches, the admission does not."""
+    signs ADMIT over that. The engine reproduces the verdict, which is that
+    the claim is false: VERIFIED, and not admitted, whatever the token says."""
     claim = "2 + 2 = 5"
     real = verify_math_request(claim, {})
 
     document = _document(claim, real.proof_ref, _sign("math", claim, real.proof_ref))
+    fields = _fields(document)
 
-    assert _decision(document) == ("VERIFIED", "DENY", NOT_REPRODUCED)
+    assert _decision(document) == ("VERIFIED", "DENY", REPRODUCED)
+    assert fields["constraint_id"] == REVERIFIED
+    assert fields["attested_admission"] == "ADMIT"
+    assert "is_valid" not in fields
+    assert document["context"]["proof"]["verifier"] == "math"
 
 
 @pytest.mark.parametrize(
@@ -191,23 +222,23 @@ def test_a_signed_admit_with_the_false_claims_own_proof_ref_is_not_admitted(fres
     ],
     ids=["unsafe code", "eval", "DROP", "a table not in the schema", "two statements", "1 = 2", "x = x + 1"],
 )
-def test_a_signed_admit_for_a_statement_the_engine_does_not_admit_is_denied(fresh_service, engine, query, inputs):
+def test_a_signed_admit_for_a_statement_the_engine_does_not_admit_is_blocked(fresh_service, engine, query, inputs):
     document = _document(query, FAKE_PROOF, _sign(engine, query, FAKE_PROOF), inputs)
 
-    assert document["context"]["decision"]["admission"] == "DENY"
-    assert _decision(document)[2] in (NOT_REPRODUCED, ENGINE_FAILED)
+    assert _decision(document) == ("BLOCKED", "DENY", NOT_REPRODUCED)
 
 
 def _reencoded(token, key, algorithm):
-    """The same claims under another key or algorithm."""
+    """The claims of a token this server issued, under another key or algorithm."""
+    is_valid, claims, error = get_attestation_service().verify_attestation(token)
+    assert is_valid, error
     header = jwt.get_unverified_header(token)
-    claims = jwt.decode(token, options={"verify_signature": False})
     headers = {name: value for name, value in header.items() if name not in ("alg", "typ")}
     return jwt.encode(claims, key, algorithm=algorithm, headers=headers)
 
 
-def test_the_issues_controls_are_still_blocked(fresh_service):
-    """A token that does not verify never reaches the engine: BLOCKED."""
+def test_the_issues_controls_are_still_blocked_before_any_engine_runs(fresh_service):
+    """A token that does not verify never reaches the engine."""
     engine, query, inputs, verdict = _math()
     good = _sign(engine, query, verdict.proof_ref)
     other_key = ec.generate_private_key(ec.SECP256R1())
@@ -219,33 +250,68 @@ def test_the_issues_controls_are_still_blocked(fresh_service):
         "the signature cut": good.rsplit(".", 1)[0] + ".",
     }
 
-    with patch.object(reverification, "_ENGINES", {}) as engines:
+    with patch("qwed_new.api.verification_context_routes.reverify", side_effect=AssertionError("an engine was asked")):
         for name, token in controls.items():
             document = _document(query, verdict.proof_ref, token, inputs)
             assert (document["verdict"], document["context"]["decision"]["admission"]) == ("BLOCKED", "DENY"), name
             assert "reverification" not in _fields(document), name
-        assert engines == {}
 
 
 # ---------------------------------------------------------------------------
-# A real verdict is still admitted, by the engine
+# A real verdict stands, and is admitted, by the engine
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("make", VERDICTS.values(), ids=VERDICTS.keys())
-def test_a_verdict_the_engine_reproduces_is_admitted(fresh_service, make):
+def test_a_verdict_the_engine_reproduces_and_admits_is_admitted(fresh_service, make):
     engine, query, inputs, verdict = make()
     assert admission_decision(verdict) is AdmissionDecision.ADMIT
 
     document = _document(query, verdict.proof_ref, _sign(engine, query, verdict.proof_ref), inputs)
+    fields = _fields(document)
 
     assert _decision(document) == ("VERIFIED", "ADMIT", REPRODUCED)
-    assert _fields(document)["constraint_id"] == REVERIFIED_ADMIT
-    assert _fields(document)["is_valid"] is True
-    assert _fields(document)["reverification"] == {"engine": engine, "outcome": REPRODUCED}
+    assert fields["constraint_id"] == REVERIFIED_ADMIT
+    assert fields["is_valid"] is True
+    assert fields["reverification"] == {"engine": engine, "outcome": REPRODUCED}
     assert document["context"]["proof"]["verifier"] == engine
 
 
-def test_the_engine_is_run_once_and_only_for_a_token_that_signs_admit(fresh_service):
+@pytest.mark.parametrize("make", NOT_ADMITTED.values(), ids=NOT_ADMITTED.keys())
+@pytest.mark.parametrize("signed", ["BLOCKED", None, "ADMIT"], ids=["signs BLOCKED", "signs none", "signs ADMIT"])
+def test_a_verdict_the_engine_reproduces_and_does_not_admit_is_verified_and_denied(fresh_service, make, signed):
+    engine, query, inputs, verdict = make()
+    assert (verdict.status.value, admission_decision(verdict).value) == ("VERIFIED", "BLOCKED")
+
+    document = _document(query, verdict.proof_ref, _sign(engine, query, verdict.proof_ref, signed), inputs)
+    fields = _fields(document)
+
+    assert _decision(document) == ("VERIFIED", "DENY", REPRODUCED)
+    assert fields["constraint_id"] == REVERIFIED
+    assert "is_valid" not in fields
+    assert ("attested_admission" in fields) == (signed == "ADMIT")
+    assert document["context"]["proof"]["verifier"] == engine
+
+
+@pytest.mark.parametrize("signed", ["BLOCKED", None], ids=["signs BLOCKED", "signs none"])
+def test_the_engines_admission_without_the_tokens_is_not_enough(fresh_service, signed):
+    """Both are needed: the record of the decision, and the check."""
+    engine, query, inputs, verdict = _code()
+    assert admission_decision(verdict) is AdmissionDecision.ADMIT
+
+    document = _document(query, verdict.proof_ref, _sign(engine, query, verdict.proof_ref, signed), inputs)
+
+    assert _decision(document) == ("VERIFIED", "DENY", REPRODUCED)
+    assert _fields(document)["constraint_id"] == REVERIFIED
+    assert "is_valid" not in _fields(document)
+
+
+def _with_engine(name, run):
+    """``run(statement, inputs)`` in place of the engine ``name``."""
+    engine = dataclasses.replace(reverification._ENGINES[name], run=reverification._run_inline(run))
+    return patch.dict(reverification._ENGINES, {name: engine})
+
+
+def test_the_engine_is_run_once_for_each_verified_document(fresh_service):
     engine, query, inputs, verdict = _code()
     calls = []
 
@@ -253,19 +319,27 @@ def test_the_engine_is_run_once_and_only_for_a_token_that_signs_admit(fresh_serv
         calls.append((statement, dict(given)))
         return CodeVerifier().verify_code(statement, language="python")
 
-    with patch.dict(reverification._ENGINES, {"code": (counted, reverification._ENGINES["code"][1])}):
-        for admission in ("BLOCKED", None):
-            document = _document(query, verdict.proof_ref, _sign(engine, query, verdict.proof_ref, admission), inputs)
-            assert document["context"]["decision"]["admission"] == "DENY"
-            assert "reverification" not in _fields(document)
-        assert calls == []
+    with _with_engine("code", counted):
+        for admission in ("ADMIT", "BLOCKED", None):
+            _document(query, verdict.proof_ref, _sign(engine, query, verdict.proof_ref, admission), inputs)
 
-        _document(query, verdict.proof_ref, _sign(engine, query, verdict.proof_ref), inputs)
-        assert calls == [(query, {})]
+    assert calls == [(query, {})] * 3
+
+
+def test_a_diagnostic_that_is_not_verified_runs_no_engine(fresh_service):
+    token = _sign("code", SAFE_CODE, FAKE_PROOF)
+
+    with patch("qwed_new.api.verification_context_routes.reverify", side_effect=AssertionError("an engine was asked")):
+        for status in ("UNVERIFIABLE", "BLOCKED"):
+            payload = DiagnosticVerificationContextRequest(
+                query=SAFE_CODE, verifier="v", diagnostic={"status": status, "agent_message": "m"}, attestation_token=token,
+            )
+            document = create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
+            assert (document["verdict"], document["context"]["decision"]["admission"]) == (status, "DENY")
 
 
 # ---------------------------------------------------------------------------
-# The inputs: the wrong ones, missing ones and unknown ones admit nothing
+# The inputs: the wrong ones, missing ones and unknown ones reproduce nothing
 # ---------------------------------------------------------------------------
 
 def _wrong_inputs():
@@ -312,12 +386,12 @@ WRONG_INPUT_NAMES = [
 
 
 @pytest.mark.parametrize("name", WRONG_INPUT_NAMES)
-def test_inputs_other_than_the_attested_runs_admit_nothing(fresh_service, name):
+def test_inputs_other_than_the_attested_runs_are_blocked(fresh_service, name):
     (engine, query, _inputs, verdict), inputs, outcome = _wrong_inputs()[name]
 
     document = _document(query, verdict.proof_ref, _sign(engine, query, verdict.proof_ref), inputs)
 
-    assert _decision(document) == ("VERIFIED", "DENY", outcome)
+    assert _decision(document) == ("BLOCKED", "DENY", outcome)
 
 
 def test_the_names_of_the_wrong_inputs_are_all_tested():
@@ -328,6 +402,32 @@ def test_the_names_of_the_wrong_inputs_are_all_tested():
 def test_inputs_that_are_not_an_object_are_refused_by_the_request(inputs):
     with pytest.raises(ValidationError):
         DiagnosticVerificationContextRequest(query="q", verifier="v", diagnostic={}, engine_inputs=inputs)
+
+
+@pytest.mark.parametrize("inputs", [["language"], "language=python", 7, ("language", "python")], ids=repr)
+def test_reverify_itself_refuses_inputs_that_are_not_an_object(inputs):
+    verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
+
+    assert reverify("code", SAFE_CODE, inputs, verdict.proof_ref).outcome == INPUTS_INVALID
+
+
+@pytest.mark.parametrize("query", [None, 7, b"x = 1", ["x = 1"]], ids=repr)
+def test_reverify_itself_refuses_a_statement_that_is_not_text(query):
+    assert reverify("code", query, {}, FAKE_PROOF).outcome == INPUTS_INVALID
+
+
+def test_a_statement_and_inputs_larger_than_a_verify_route_takes_are_refused_unrun():
+    schema = "x" * MAX_ENGINE_REQUEST_CHARS
+    ran = []
+
+    with _with_engine("sql", lambda statement, given: ran.append(statement)):
+        too_large = reverify("sql", SQL, {"schema_ddl": schema}, FAKE_PROOF)
+        long_statement = reverify("sql", "x" * (MAX_ENGINE_REQUEST_CHARS + 1), {"schema_ddl": DDL}, FAKE_PROOF)
+        within = reverify("sql", SQL, {"schema_ddl": "x" * 1000}, FAKE_PROOF)
+
+    assert (too_large.outcome, long_statement.outcome) == (INPUTS_INVALID, INPUTS_INVALID)
+    assert within.outcome == NOT_REPRODUCED
+    assert ran == [SQL], "only the one within the bound reached the engine"
 
 
 # ---------------------------------------------------------------------------
@@ -352,13 +452,14 @@ def test_a_statement_that_differs_from_the_signed_one_is_blocked(fresh_service, 
     changed = change(query)
     assert changed != query
 
-    document = _document(changed, verdict.proof_ref, token, inputs)
+    with patch("qwed_new.api.verification_context_routes.reverify", side_effect=AssertionError("an engine was asked")):
+        document = _document(changed, verdict.proof_ref, token, inputs)
 
     assert (document["verdict"], document["context"]["decision"]["admission"]) == ("BLOCKED", "DENY")
 
 
 # ---------------------------------------------------------------------------
-# Engines that cannot be run again: recorded, not admitted
+# Engines that cannot be run again: recorded, and blocked
 # ---------------------------------------------------------------------------
 
 NOT_RERUNNABLE = [
@@ -373,12 +474,16 @@ NOT_RERUNNABLE = [
 
 
 @pytest.mark.parametrize("engine", NOT_RERUNNABLE, ids=repr)
-def test_a_verdict_of_an_engine_that_cannot_run_again_is_recorded_and_denied(fresh_service, engine):
+def test_a_verdict_of_an_engine_that_cannot_run_again_is_recorded_and_blocked(fresh_service, engine):
     document = _document("2 + 2 = 4", FAKE_PROOF, _sign(engine, "2 + 2 = 4", FAKE_PROOF), {})
+    fields = _fields(document)
 
-    assert _decision(document) == ("VERIFIED", "DENY", ENGINE_NOT_RERUNNABLE)
-    assert _fields(document)["attested_admission"] == "ADMIT"
-    assert _fields(document)["reverification"]["engine"] == engine
+    assert _decision(document) == ("BLOCKED", "DENY", ENGINE_NOT_RERUNNABLE)
+    assert fields["constraint_id"] == ATTESTED_NOT_REVERIFIED
+    assert fields["attested_admission"] == "ADMIT"
+    assert fields["attested_proof_ref"] == FAKE_PROOF
+    assert fields["reverification"]["engine"] == engine
+    assert fields["caller_supplied"]["developer_fields"] == {"is_valid": True}, "the caller's record is kept"
     assert document["context"]["proof"]["verifier"] == "TestVerifier"
 
 
@@ -392,20 +497,20 @@ def test_only_maths_code_and_sql_can_be_run_again():
 
 
 # ---------------------------------------------------------------------------
-# State: an engine that fails, is busy or answers something else denies
+# State: an engine that fails, is busy or answers something else blocks
 # ---------------------------------------------------------------------------
-
-def _with_engine(run):
-    return patch.dict(reverification._ENGINES, {"code": (run, reverification._ENGINES["code"][1])})
-
 
 def _raises(statement, given):
     raise RuntimeError("engine down")
 
 
+def _times_out(statement, given):
+    raise TimeoutError
+
+
 ENGINE_ANSWERS = {
     "it raises": (_raises, ENGINE_FAILED),
-    "it times out": (lambda statement, given: (_ for _ in ()).throw(TimeoutError()), ENGINE_FAILED),
+    "it times out": (_times_out, ENGINE_FAILED),
     "it is at capacity": (lambda statement, given: capacity_result(), NOT_REPRODUCED),
     "it answers None": (lambda statement, given: None, NOT_REPRODUCED),
     "it answers a dict that says VERIFIED": (
@@ -420,54 +525,127 @@ ENGINE_ANSWERS = {
 
 
 @pytest.mark.parametrize("run, outcome", ENGINE_ANSWERS.values(), ids=ENGINE_ANSWERS.keys())
-def test_an_engine_that_does_not_reproduce_the_result_denies(fresh_service, run, outcome):
+def test_an_engine_that_does_not_reproduce_the_result_blocks(fresh_service, run, outcome):
     engine, query, inputs, verdict = _code()
     token = _sign(engine, query, verdict.proof_ref)
 
-    with _with_engine(run):
+    with _with_engine("code", run):
         document = _document(query, verdict.proof_ref, token, inputs)
 
-    assert _decision(document) == ("VERIFIED", "DENY", outcome)
+    assert _decision(document) == ("BLOCKED", "DENY", outcome)
 
 
-def test_a_fresh_result_must_be_verified_admitted_and_have_the_attested_proof_ref():
+def test_a_fresh_result_reproduces_only_as_verified_with_the_attested_proof_ref():
     verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
     unsafe = CodeVerifier().verify_code(UNSAFE_CODE, language="python")
 
     assert reverification._reproduces(verdict, verdict.proof_ref)
+    assert reverification._reproduces(unsafe, unsafe.proof_ref), "VERIFIED as unsafe is a verdict the engine reproduces"
     assert not reverification._reproduces(verdict, FAKE_PROOF)
+    assert not reverification._reproduces(verdict, unsafe.proof_ref)
     assert not reverification._reproduces(verdict, verdict.proof_ref.upper())
     assert not reverification._reproduces(verdict, verdict.proof_ref + " ")
     assert not reverification._reproduces(verdict, None)
     assert not reverification._reproduces(verdict, "")
-    assert not reverification._reproduces(unsafe, unsafe.proof_ref), "VERIFIED as unsafe is not admitted"
     assert not reverification._reproduces(DiagnosticResult.blocked("no", {"constraint_id": "t"}), None)
 
 
-def test_code_that_does_not_finish_in_time_denies(fresh_service, monkeypatch):
-    import threading
+def test_reproduced_and_admitted_are_two_things():
+    safe = CodeVerifier().verify_code(SAFE_CODE, language="python")
+    unsafe = CodeVerifier().verify_code(UNSAFE_CODE, language="python")
 
+    reproduced_safe = reverify("code", SAFE_CODE, {}, safe.proof_ref)
+    reproduced_unsafe = reverify("code", UNSAFE_CODE, {}, unsafe.proof_ref)
+    another = reverify("code", UNSAFE_CODE, {}, safe.proof_ref)
+
+    assert (reproduced_safe.outcome, reproduced_safe.admitted) == (REPRODUCED, True)
+    assert (reproduced_unsafe.outcome, reproduced_unsafe.admitted) == (REPRODUCED, False)
+    assert (another.outcome, another.admitted) == (NOT_REPRODUCED, False)
+
+
+def test_code_that_does_not_finish_in_time_blocks_and_keeps_its_slot_until_it_ends(fresh_service, monkeypatch):
     # The real engine's verdict, and a token for it: with time, it is admitted.
     verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
     token = _sign("code", SAFE_CODE, verdict.proof_ref)
     assert _decision(_document(SAFE_CODE, verdict.proof_ref, token))[1] == "ADMIT"
-    release = threading.Event()
+    real, release, ended = reverification._verify_code, threading.Event(), threading.Event()
 
-    class Slow(CodeVerifier):
+    def held(statement, language):
         """The real engine, held until the test lets it go."""
+        try:
+            release.wait(10)
+            return real(statement, language)
+        finally:
+            ended.set()
 
-        def verify_code(self, code, language="python"):
-            release.wait(5)
-            return super().verify_code(code, language=language)
-
+    monkeypatch.setattr(reverification, "_verify_code", held)
     monkeypatch.setattr(reverification, "CODE_VERIFY_TIMEOUT_SECONDS", 0.05)
+    slots = reverification._ENGINES["code"].slots
     try:
-        with patch("qwed_new.core.code_verifier.CodeVerifier", Slow):
-            document = _document(SAFE_CODE, verdict.proof_ref, token)
+        document = _document(SAFE_CODE, verdict.proof_ref, token)
+        assert _decision(document) == ("BLOCKED", "DENY", ENGINE_FAILED)
+        # The run is still going, so its slot is still taken.
+        taken = [slots.acquire(blocking=False) for _ in range(SLOTS_PER_ENGINE)]
+        assert taken.count(True) == SLOTS_PER_ENGINE - 1
+        for _ in range(taken.count(True)):
+            slots.release()
     finally:
         release.set()
+    assert ended.wait(10)
 
-    assert _decision(document) == ("VERIFIED", "DENY", ENGINE_FAILED)
+    # Once it has ended, every slot is free again.
+    monkeypatch.setattr(reverification, "_verify_code", real)
+    monkeypatch.setattr(reverification, "CODE_VERIFY_TIMEOUT_SECONDS", 10.0)
+    for _ in range(50):
+        if all(slots.acquire(blocking=False) for _ in range(SLOTS_PER_ENGINE)):
+            for _ in range(SLOTS_PER_ENGINE):
+                slots.release()
+            break
+        threading.Event().wait(0.05)
+    assert _decision(_document(SAFE_CODE, verdict.proof_ref, token)) == ("VERIFIED", "ADMIT", REPRODUCED)
+
+
+@pytest.mark.parametrize("make", [_math, _code, _sql], ids=["maths", "code", "SQL"])
+def test_an_engine_with_every_slot_taken_refuses_at_once(fresh_service, make):
+    engine, query, inputs, verdict = make()
+    token = _sign(engine, query, verdict.proof_ref)
+    slots = reverification._ENGINES[engine].slots
+    ran = []
+
+    for _ in range(SLOTS_PER_ENGINE):
+        assert slots.acquire(blocking=False)
+    try:
+        with _with_engine(engine, lambda statement, given: ran.append(statement)):
+            busy = reverify(engine, query, inputs, verdict.proof_ref)
+        document = _document(query, verdict.proof_ref, token, inputs)
+    finally:
+        for _ in range(SLOTS_PER_ENGINE):
+            slots.release()
+
+    assert busy.outcome == ENGINE_BUSY
+    assert ran == [], "nothing was queued or run"
+    assert _decision(document) == ("BLOCKED", "DENY", ENGINE_BUSY)
+
+
+@pytest.mark.parametrize("make", [_math, _code, _sql], ids=["maths", "code", "SQL"])
+def test_a_run_gives_its_slot_back(fresh_service, make):
+    engine, query, inputs, verdict = make()
+
+    for _ in range(SLOTS_PER_ENGINE + 2):
+        assert reverify(engine, query, inputs, verdict.proof_ref).outcome == REPRODUCED
+    with _with_engine(engine, _raises):
+        for _ in range(SLOTS_PER_ENGINE + 2):
+            assert reverify(engine, query, inputs, verdict.proof_ref).outcome == ENGINE_FAILED
+
+    slots = reverification._ENGINES[engine].slots
+    for _ in range(50):  # a code run frees its slot on its own thread, just after it answers
+        taken = [slots.acquire(blocking=False) for _ in range(SLOTS_PER_ENGINE)]
+        for _ in range(taken.count(True)):
+            slots.release()
+        if all(taken):
+            break
+        threading.Event().wait(0.05)
+    assert all(taken)
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +666,7 @@ def _from_diagnostic(client, query, answer, engine_inputs=None):
     return response.json()
 
 
-def test_live_answers_are_admitted_with_their_inputs_and_denied_without(client):
+def test_live_answers_are_admitted_with_their_inputs_and_blocked_without(client):
     math = client.post("/verify/math", json={"expression": "2+2=4"}).json()
     code = client.post("/verify/code", json={"code": SAFE_CODE}).json()
     sql = client.post("/verify/sql", json={"query": SQL, "schema_ddl": DDL}).json()
@@ -503,44 +681,67 @@ def test_live_answers_are_admitted_with_their_inputs_and_denied_without(client):
         "VERIFIED", "ADMIT", REPRODUCED,
     )
 
-    assert _decision(_from_diagnostic(client, SQL, sql)) == ("VERIFIED", "DENY", INPUTS_INVALID)
-    assert _decision(_from_diagnostic(client, SQL, postgres, {"schema_ddl": DDL})) == ("VERIFIED", "DENY", NOT_REPRODUCED)
+    assert _decision(_from_diagnostic(client, SQL, sql)) == ("BLOCKED", "DENY", INPUTS_INVALID)
+    assert _decision(_from_diagnostic(client, SQL, postgres, {"schema_ddl": DDL})) == ("BLOCKED", "DENY", NOT_REPRODUCED)
     assert _decision(_from_diagnostic(client, SAFE_CODE, code, {"language": "javascript"})) == (
-        "VERIFIED", "DENY", NOT_REPRODUCED,
+        "BLOCKED", "DENY", NOT_REPRODUCED,
     )
 
 
-def test_a_live_answer_that_is_not_admitted_stays_denied_and_runs_nothing(client):
+def test_a_live_answer_that_is_not_admitted_is_verified_and_denied(client):
     false = client.post("/verify/math", json={"expression": "2+2=5"}).json()
     unsafe = client.post("/verify/code", json={"code": UNSAFE_CODE}).json()
 
-    for query, answer in (("2+2=5", false), (UNSAFE_CODE, unsafe)):
+    for query, answer, engine in (("2+2=5", false, "math"), (UNSAFE_CODE, unsafe, "code")):
         assert (answer["status"], answer["admission"]) == ("VERIFIED", "BLOCKED")
         document = _from_diagnostic(client, query, answer)
-        assert (document["verdict"], document["context"]["decision"]["admission"]) == ("VERIFIED", "DENY")
-        assert "reverification" not in _fields(document)
+        assert _decision(document) == ("VERIFIED", "DENY", REPRODUCED)
+        assert _fields(document)["constraint_id"] == REVERIFIED
+        assert document["context"]["proof"]["verifier"] == engine
+
+
+def test_a_live_batch_items_answer_is_admitted(client):
+    body = client.post("/verify/batch", json={"items": [{"type": "math", "query": "2+2=4"}]}).json()
+    job = client.get("/verify/batch/" + body["job_id"]).json() if "items" not in body else body
+    [item] = job["items"]
+    answer = item["result"]
+    assert (answer["status"], answer["admission"]) == ("VERIFIED", "ADMIT")
+
+    assert _decision(_from_diagnostic(client, "2+2=4", answer)) == ("VERIFIED", "ADMIT", REPRODUCED)
+
+
+def _document_claims(document):
+    """The claims of a document's own attestation, checked against this server's key."""
+    is_valid, claims, error = get_attestation_service().verify_attestation(
+        document["attestation"], token_type=CONTEXT_TOKEN_TYPE,
+    )
+    assert is_valid, error
+    return claims["qwed"]
 
 
 def test_the_signed_document_carries_the_decision_the_engine_reached(client):
     code = client.post("/verify/code", json={"code": SAFE_CODE}).json()
     admitted = _from_diagnostic(client, SAFE_CODE, code)
-    denied = _from_diagnostic(client, SAFE_CODE, code, {"language": "javascript"})
+    blocked = _from_diagnostic(client, SAFE_CODE, code, {"language": "javascript"})
 
-    for document, admission in ((admitted, "ADMIT"), (denied, "DENY")):
-        claims = jwt.decode(document["attestation"], options={"verify_signature": False})["qwed"]
-        assert claims["admission"] == admission
+    for document, verdict, admission in ((admitted, "VERIFIED", "ADMIT"), (blocked, "BLOCKED", "DENY")):
+        claims = _document_claims(document)
+        assert (claims["verdict"], claims["admission"]) == (verdict, admission)
         assert client.post("/verification-context/validate", json={"document": document}).json() == {"valid": True}
 
 
-def test_the_route_has_the_body_cap_of_the_routes_that_run_the_engines(client):
-    body = {"query": "x" * 1_100_000, "verifier": "v", "diagnostic": {"status": "UNVERIFIABLE", "agent_message": "m"}}
+def test_the_routes_body_is_capped_with_room_for_the_diagnostic_and_its_token(client):
+    cap = api_main._BODY_LIMITS["/verification-context/from-diagnostic"]
+    verify_cap = api_main._BODY_LIMITS["/verify/sql"]
+    over = {"query": "x" * (cap + 1), "verifier": "v", "diagnostic": {"status": "UNVERIFIABLE", "agent_message": "m"}}
 
-    assert client.post("/verification-context/from-diagnostic", json=body).status_code == 413
-    assert api_main._BODY_LIMITS["/verification-context/from-diagnostic"] == api_main._BODY_LIMITS["/verify/code"]
+    assert verify_cap < cap <= verify_cap + 65_536
+    assert MAX_ENGINE_REQUEST_CHARS == verify_cap
+    assert client.post("/verification-context/from-diagnostic", json=over).status_code == 413
 
 
 # ---------------------------------------------------------------------------
-# Property: admitted only if the engine, asked directly, admits that result
+# Property: VERIFIED and ADMIT only as the engine, asked directly, says
 # ---------------------------------------------------------------------------
 
 _SCHEMAS = st.sampled_from([DDL, DDL.lower(), "CREATE TABLE users (id INT);", "CREATE TABLE t (id INT);", "", " "])
@@ -551,6 +752,7 @@ _INPUTS = st.dictionaries(
     max_size=3,
 )
 _STATEMENTS = st.sampled_from([SQL, "SELECT name FROM users", "SELECT id FROM secrets", "DROP TABLE users", SQL + ";"])
+_SIGNED = st.sampled_from(["ADMIT", "BLOCKED", None])
 
 
 def _direct(query, inputs):
@@ -562,27 +764,23 @@ def _direct(query, inputs):
         return None
     try:
         return SQLVerifier().verify_sql(query, schema, dialect=dialect)
-    except Exception:  # noqa: BLE001 - an engine that raises admits nothing
+    except Exception:  # noqa: BLE001 - an engine that raises reproduces nothing
         return None
 
 
-@settings(max_examples=120, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(query=_STATEMENTS, inputs=_INPUTS)
-def test_property_a_document_is_admitted_only_if_the_engine_admits_that_result(fresh_service, query, inputs):
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(query=_STATEMENTS, inputs=_INPUTS, signed=_SIGNED)
+def test_property_a_document_is_verified_and_admitted_only_as_the_engine_says(fresh_service, query, inputs, signed):
     attested = SQLVerifier().verify_sql(SQL, DDL, dialect="sqlite").proof_ref
-    token = _sign("sql", query, attested)
+    token = _sign("sql", query, attested, signed)
 
     document = _document(query, attested, token, inputs)
     direct = _direct(query, inputs)
-    engine_admits = (
-        direct is not None
-        and direct.status.value == "VERIFIED"
-        and direct.proof_ref == attested
-        and admission_decision(direct) is AdmissionDecision.ADMIT
-    )
+    reproduces = direct is not None and direct.status.value == "VERIFIED" and direct.proof_ref == attested
+    admits = reproduces and signed == "ADMIT" and admission_decision(direct) is AdmissionDecision.ADMIT
 
-    assert (document["context"]["decision"]["admission"] == "ADMIT") == engine_admits
-    assert document["verdict"] == "VERIFIED"
+    assert document["verdict"] == ("VERIFIED" if reproduces else "BLOCKED")
+    assert document["context"]["decision"]["admission"] == ("ADMIT" if admits else "DENY")
 
 
 # ---------------------------------------------------------------------------
@@ -621,13 +819,30 @@ def test_the_clients_send_engine_inputs_only_when_given(monkeypatch):
     assert sent[3]["engine_inputs"] == {"schema_ddl": DDL, "dialect": "sqlite"}
 
 
-@pytest.mark.parametrize("inputs", [["language"], "language=python", 7, ("language", "python")], ids=repr)
-def test_reverify_itself_refuses_inputs_that_are_not_an_object(inputs):
+# ---------------------------------------------------------------------------
+# Failures on the way to the engine still free its slot
+# ---------------------------------------------------------------------------
+
+def test_a_code_run_that_cannot_be_started_fails_and_frees_its_slot(monkeypatch):
     verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
 
-    assert reverify("code", SAFE_CODE, inputs, verdict.proof_ref).outcome == INPUTS_INVALID
+    class NoThreads:
+        def submit(self, *args, **kwargs):
+            raise RuntimeError("cannot start a thread")
+
+    monkeypatch.setattr(reverification, "_code_threads", NoThreads)
+    for _ in range(SLOTS_PER_ENGINE + 2):
+        assert reverify("code", SAFE_CODE, {}, verdict.proof_ref).outcome == ENGINE_FAILED
+    monkeypatch.undo()
+
+    assert reverify("code", SAFE_CODE, {}, verdict.proof_ref).outcome == REPRODUCED
 
 
-@pytest.mark.parametrize("query", [None, 7, b"x = 1", ["x = 1"]], ids=repr)
-def test_reverify_itself_refuses_a_statement_that_is_not_text(query):
-    assert reverify("code", query, {}, FAKE_PROOF).outcome == INPUTS_INVALID
+def test_inputs_json_cannot_write_are_refused_unrun():
+    ran = []
+
+    with _with_engine("math", lambda statement, given: ran.append(statement)):
+        outcome = reverify("math", "2 + 2 = 4", {"context": {"x": {1, 2}}}, FAKE_PROOF).outcome
+
+    assert outcome == INPUTS_INVALID
+    assert ran == []

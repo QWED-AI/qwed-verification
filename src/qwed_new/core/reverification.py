@@ -1,26 +1,27 @@
 """Deciding an attested statement again (#733).
 
 An attestation records a decision this server made; it does not take the
-place of the check. Where a verdict is turned into an admission away from
-the engine that reached it (``/verification-context/from-diagnostic``), the
-engine is run again on the statement, and the admission is given only if it
-reaches the same result: ``VERIFIED``, admitted by the admission rule, with
-the same ``proof_ref`` the attestation binds. A signature alone, however it
-was obtained, then admits nothing.
+place of the check. Where a verdict is restated away from the engine that
+reached it (``/verification-context/from-diagnostic``), the engine is run
+again on the statement. The verdict stands only if the engine reproduces
+it: ``VERIFIED``, with the same ``proof_ref`` the attestation binds. It is
+admitted only if the admission rule also admits the fresh result. A
+signature alone, however it was obtained, then vouches for nothing.
 
 Only an engine that decides a statement from the statement and its declared
 inputs, with no model in the path, can be run again: maths, code and SQL.
 The inputs are those of the engine's ``/verify`` route besides the
 statement, with the same defaults. They are not signed, and need not be:
-the ``proof_ref`` covers them, so the wrong ones give another ``proof_ref``
-and no admission.
+the ``proof_ref`` covers them, so the wrong ones give another ``proof_ref``.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -35,33 +36,50 @@ from qwed_new.core.diagnostics import (
 
 logger = logging.getLogger(__name__)
 
-# The outcomes of running an engine again. Only the first admits.
+# The outcomes of running an engine again. Only the first lets a verdict stand.
 REPRODUCED = "reproduced"
-# The engine ran and reached another result: not VERIFIED, not admitted, or
-# another proof_ref (so also: other inputs than the attested run had).
+# The engine ran and reached another result: not VERIFIED, or another
+# proof_ref (so also: other inputs than the attested run had).
 NOT_REPRODUCED = "not_reproduced"
 # The engine cannot decide a statement again from the statement alone: a
 # model translated the question, or the evidence is not in the request.
 ENGINE_NOT_RERUNNABLE = "engine_not_rerunnable"
-# An input the engine does not take, one of the wrong type, or a missing one.
+# An input the engine does not take, one of the wrong type, a missing one,
+# or a statement and inputs larger than a /verify route takes.
 INPUTS_INVALID = "inputs_invalid"
+# Every slot for running this engine again is taken. Refused at once.
+ENGINE_BUSY = "engine_busy"
 # The engine raised or did not finish in time.
 ENGINE_FAILED = "engine_failed"
 
 # Wall-clock bound for one code verification (#445); /verify/code uses it too.
 CODE_VERIFY_TIMEOUT_SECONDS = float(os.environ.get("QWED_CODE_VERIFY_TIMEOUT", "10"))
 
-_CODE_THREADS = 2
+# The statement and its inputs together, as JSON text: what the body cap of
+# a /verify route allows (api.main._JSON_BODY_LIMIT_BYTES).
+MAX_ENGINE_REQUEST_CHARS = 1_000_000
+
+# Runs of one engine at a time. A run past this is refused at once, not
+# queued: a queue would hold a request thread for each waiting run, and for
+# code, whose runs cannot be stopped, would grow without bound.
+SLOTS_PER_ENGINE = 4
+
 _code_executor: ThreadPoolExecutor | None = None
 _code_executor_lock = threading.Lock()
 
 
+class _Busy(Exception):
+    """Every slot of the engine is taken."""
+
+
 @dataclass(frozen=True)
 class Reverification:
-    """What running ``engine`` again on a statement came to."""
+    """What running ``engine`` again on a statement came to. ``admitted``:
+    the result was reproduced and the admission rule admits it."""
 
     engine: str
     outcome: str
+    admitted: bool = False
 
     @property
     def reproduced(self) -> bool:
@@ -72,32 +90,22 @@ class Reverification:
 
 
 def _code_threads() -> ThreadPoolExecutor:
-    """The threads code is verified again on. A fixed, small number: a
-    snippet that does not finish keeps its thread, and once they are all
-    kept every later run times out, which denies and does not queue work
-    without bound."""
+    """One thread for each slot of the code engine, so a run that has a slot
+    starts at once and nothing waits in the executor's queue."""
     global _code_executor
     with _code_executor_lock:
         if _code_executor is None:
-            _code_executor = ThreadPoolExecutor(max_workers=_CODE_THREADS, thread_name_prefix="qwed-reverify-code")
+            _code_executor = ThreadPoolExecutor(max_workers=SLOTS_PER_ENGINE, thread_name_prefix="qwed-reverify-code")
         return _code_executor
 
 
 def _run_math(query: str, inputs: Mapping[str, Any]) -> Any:
-    # In the math worker, under its limits, as /verify/math runs it (GHSA-qgjc).
-    from qwed_new.core.math_worker import run_math
+    # In the math worker, under its limits, as /verify/math runs it
+    # (GHSA-qgjc). The deadline bounds the wait for a worker and the run
+    # together, so the request's thread is held for one time limit, not two.
+    from qwed_new.core.math_worker import TIMEOUT_SECONDS, run_math
 
-    return run_math("request", (query, inputs.get("context", {})))
-
-
-def _run_code(query: str, inputs: Mapping[str, Any]) -> Any:
-    from qwed_new.core.code_verifier import CodeVerifier
-
-    future = _code_threads().submit(CodeVerifier().verify_code, query, language=inputs.get("language", "python"))
-    try:
-        return future.result(timeout=CODE_VERIFY_TIMEOUT_SECONDS)
-    finally:
-        future.cancel()  # a run that has not started is dropped
+    return run_math("request", (query, inputs.get("context", {})), deadline=time.monotonic() + TIMEOUT_SECONDS)
 
 
 def _run_sql(query: str, inputs: Mapping[str, Any]) -> Any:
@@ -106,19 +114,68 @@ def _run_sql(query: str, inputs: Mapping[str, Any]) -> Any:
     return SQLVerifier().verify_sql(query, inputs["schema_ddl"], dialect=inputs.get("dialect", "sqlite"))
 
 
-# For each engine that can be run again: how, and the inputs it takes as
-# name -> (type, required). The defaults are those of its /verify route.
-_ENGINES: dict[str, tuple[Callable[[str, Mapping[str, Any]], Any], dict[str, tuple[type, bool]]]] = {
-    "math": (_run_math, {"context": (dict, False)}),
-    "code": (_run_code, {"language": (str, False)}),
-    "sql": (_run_sql, {"schema_ddl": (str, True), "dialect": (str, False)}),
+def _verify_code(query: str, language: str) -> Any:
+    from qwed_new.core.code_verifier import CodeVerifier
+
+    return CodeVerifier().verify_code(query, language=language)
+
+
+def _run_code(query: str, inputs: Mapping[str, Any], slot: threading.Semaphore) -> Any:
+    """On a thread, under the code timeout. The run cannot be stopped, so it
+    keeps its slot until it ends, however long after the timeout that is:
+    runs that hang use up the slots, and later runs are refused."""
+
+    def run() -> Any:
+        try:
+            return _verify_code(query, inputs.get("language", "python"))
+        finally:
+            slot.release()
+
+    try:
+        future = _code_threads().submit(run)
+    except BaseException:
+        slot.release()
+        raise
+    return future.result(timeout=CODE_VERIFY_TIMEOUT_SECONDS)
+
+
+def _run_inline(run: Callable[[str, Mapping[str, Any]], Any]) -> Callable[[str, Mapping[str, Any], threading.Semaphore], Any]:
+    """An engine that runs on the caller's thread: its slot is free when it returns."""
+
+    def with_slot(query: str, inputs: Mapping[str, Any], slot: threading.Semaphore) -> Any:
+        try:
+            return run(query, inputs)
+        finally:
+            slot.release()
+
+    return with_slot
+
+
+@dataclass(frozen=True)
+class _Engine:
+    # Runs the engine and releases the slot it was given, when the run ends.
+    run: Callable[[str, Mapping[str, Any], threading.Semaphore], Any]
+    # The inputs it takes, as name -> (type, required), with the defaults of
+    # its /verify route.
+    inputs: Mapping[str, tuple[type, bool]]
+    slots: threading.Semaphore
+
+
+def _engine(run: Callable[..., Any], inputs: Mapping[str, tuple[type, bool]]) -> _Engine:
+    return _Engine(run, inputs, threading.BoundedSemaphore(SLOTS_PER_ENGINE))
+
+
+_ENGINES: dict[str, _Engine] = {
+    "math": _engine(_run_inline(_run_math), {"context": (dict, False)}),
+    "code": _engine(_run_code, {"language": (str, False)}),
+    "sql": _engine(_run_inline(_run_sql), {"schema_ddl": (str, True), "dialect": (str, False)}),
 }
 
 RERUNNABLE_ENGINES = frozenset(_ENGINES)
 
 
-def _inputs_valid(inputs: Any, taken: Mapping[str, tuple[type, bool]]) -> bool:
-    if not isinstance(inputs, dict):
+def _inputs_valid(query: Any, inputs: Any, taken: Mapping[str, tuple[type, bool]]) -> bool:
+    if not isinstance(query, str) or not isinstance(inputs, dict):
         return False
     for name, value in inputs.items():
         if name not in taken:
@@ -126,41 +183,57 @@ def _inputs_valid(inputs: Any, taken: Mapping[str, tuple[type, bool]]) -> bool:
         kind = taken[name][0]
         if type(value) is not kind or (kind is str and value == ""):
             return False
-    return all(name in inputs for name, (_kind, required) in taken.items() if required)
+    if not all(name in inputs for name, (_kind, required) in taken.items() if required):
+        return False
+    try:
+        size = len(query) + len(json.dumps(inputs))
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return size <= MAX_ENGINE_REQUEST_CHARS
 
 
 def _reproduces(result: Any, proof_ref: Any) -> bool:
-    """Whether a fresh result is the attested one, and admitted: VERIFIED,
-    with the attested ``proof_ref``, and ADMIT by the admission rule."""
+    """Whether a fresh result is the attested one: VERIFIED, with the
+    attested ``proof_ref``."""
     return (
         isinstance(result, DiagnosticResult)
         and result.status is DiagnosticStatus.VERIFIED
         and isinstance(proof_ref, str)
         and proof_ref != ""
         and result.proof_ref == proof_ref
-        and admission_decision(result) is AdmissionDecision.ADMIT
     )
 
 
-def reverify(engine: Any, query: str, inputs: Any, proof_ref: Any) -> Reverification:
-    """Run ``engine`` again on ``query`` with ``inputs`` (None for none) and
-    say whether it reproduces the admitted result that ``proof_ref`` names.
+def _run(engine: _Engine, query: str, inputs: Mapping[str, Any]) -> Any:
+    if not engine.slots.acquire(blocking=False):
+        raise _Busy
+    return engine.run(query, inputs, engine.slots)
 
-    Never raises: an engine that fails is an outcome that does not admit.
+
+def reverify(engine: Any, query: Any, inputs: Any, proof_ref: Any) -> Reverification:
+    """Run ``engine`` again on ``query`` with ``inputs`` (None for none) and
+    say whether it reproduces the result that ``proof_ref`` names, and
+    whether that result is admitted.
+
+    Never raises: an engine that fails is an outcome, and the verdict does
+    not stand.
     """
     name = engine if isinstance(engine, str) else ""
     entry = _ENGINES.get(name)
     if entry is None:
         return Reverification(name, ENGINE_NOT_RERUNNABLE)
-    run, taken = entry
     inputs = {} if inputs is None else inputs
-    if not isinstance(query, str) or not _inputs_valid(inputs, taken):
+    if not _inputs_valid(query, inputs, entry.inputs):
         return Reverification(name, INPUTS_INVALID)
     try:
-        result = run(query, inputs)
+        result = _run(entry, query, inputs)
+    except _Busy:
+        return Reverification(name, ENGINE_BUSY)
     # Whatever the engine raised, the statement was not decided again: that
-    # is recorded as an outcome that does not admit, not passed over.
+    # is recorded as an outcome, and the verdict does not stand.
     except Exception as error:  # noqa: BLE001
         logger.warning("Re-verification by the %s engine failed: %s", name, type(error).__name__)
         return Reverification(name, ENGINE_FAILED)
-    return Reverification(name, REPRODUCED if _reproduces(result, proof_ref) else NOT_REPRODUCED)
+    if not _reproduces(result, proof_ref):
+        return Reverification(name, NOT_REPRODUCED)
+    return Reverification(name, REPRODUCED, admitted=admission_decision(result) is AdmissionDecision.ADMIT)

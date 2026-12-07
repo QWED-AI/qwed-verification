@@ -282,8 +282,13 @@ _VERIFY_JSON_PATHS = (
 )
 _BODY_LIMITS = dict.fromkeys(_VERIFY_JSON_PATHS, _JSON_BODY_LIMIT_BYTES)
 # from-diagnostic runs the maths, code or SQL engine again on its statement
-# (#733), so its body has the cap of the routes that run them.
-_BODY_LIMITS["/verification-context/from-diagnostic"] = _JSON_BODY_LIMIT_BYTES
+# (#733), so its body is capped too. It carries what a /verify request does
+# and, beside it, the diagnostic and its token: headroom for those, so an
+# answer to a request at the /verify cap can still be sent here. The
+# statement and the engine's inputs are held to the /verify cap themselves
+# (core.reverification.MAX_ENGINE_REQUEST_CHARS).
+_FROM_DIAGNOSTIC_BODY_LIMIT_BYTES = _JSON_BODY_LIMIT_BYTES + 65_536
+_BODY_LIMITS["/verification-context/from-diagnostic"] = _FROM_DIAGNOSTIC_BODY_LIMIT_BYTES
 _BODY_LIMITS["/verify/stats"] = _STATS_BODY_LIMIT_BYTES
 _BODY_LIMITS["/verify/image"] = _IMAGE_BODY_LIMIT_BYTES
 

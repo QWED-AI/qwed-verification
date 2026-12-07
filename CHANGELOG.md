@@ -8,39 +8,46 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Security
 
-- **`/verification-context/from-diagnostic` admits only what the engine
-  reproduces (#733).** The route admitted a document on the attestation
-  alone: a token that verified and signed `ADMIT` was enough, and the
-  engine was not asked. Nothing was wrong with a token the server issued,
-  but whoever could make one (a stolen signing key, a forged signature)
-  could turn any statement, `2 + 2 = 5` included, into a server-signed
-  `VERIFIED` / `ADMIT` document naming the engine as its verifier. A token
-  records a decision; it does not take the place of the check.
-  - The engine the token names is run again on the statement, and the
-    document is admitted only if it reproduces the result: `VERIFIED`,
-    admitted by the admission rule, with the `proof_ref` the token binds.
-    Such a document has `constraint_id`
-    `verification_context.reverified_admit` (it was
-    `verification_context.attested_admit`).
+- **`/verification-context/from-diagnostic` restates only what the engine
+  reproduces (#733).** The route took a verdict on the attestation alone: a
+  token that verified was enough for `VERIFIED`, one that also signed
+  `ADMIT` was enough for `ADMIT`, and the engine was not asked. Nothing was
+  wrong with a token the server issued, but whoever could make one (a
+  stolen signing key, a forged signature) could turn any statement,
+  `2 + 2 = 5` included, into a server-signed `VERIFIED` / `ADMIT` document
+  naming the engine as its verifier. A token records a decision; it does
+  not take the place of the check.
+  - For a `VERIFIED` diagnostic whose token checks out, the engine the
+    token names is run again on the statement.
+    - It reproduces the verdict (`VERIFIED`, the `proof_ref` the token
+      binds): the document is `VERIFIED` and names the engine as its
+      verifier. It is `ADMIT` if the token also signs `ADMIT` and the
+      admission rule admits the fresh result (`constraint_id`
+      `verification_context.reverified_admit`; it was
+      `verification_context.attested_admit`), and `DENY` otherwise
+      (`verification_context.reverified`).
+    - It does not, or cannot be run again: the document is `BLOCKED`
+      (`verification_context.attested_not_reverified`), and records what
+      the token attests under `attested_proof_ref` and
+      `attested_admission`.
+    - Both record the engine and the outcome under `reverification`.
   - Maths, code and SQL can be run again, under the limits of their
-    `/verify` routes. The request takes `engine_inputs`, what the engine
-    had besides the statement: `schema_ddl` (required) and `dialect` for
-    SQL, `language` for code, `context` for maths. They are not signed and
-    need not be: the `proof_ref` covers them, so other inputs give another
-    `proof_ref` and `DENY`.
-  - A verdict of any other engine, a statement the engine does not
-    reproduce, wrong or unknown inputs and an engine that fails are
-    recorded and not admitted: the document is `VERIFIED` / `DENY`, with
-    `constraint_id` `verification_context.attested_not_reverified`, the
-    signed admission under `attested_admission`, and the engine and the
-    outcome under `reverification`.
-  - The route's body is capped at 1 MB, as the `/verify` routes are.
+    `/verify` routes, four runs of each engine at a time; a run past that
+    is refused at once (`engine_busy`), not queued. The request takes
+    `engine_inputs`, what the engine had besides the statement:
+    `schema_ddl` (required) and `dialect` for SQL, `language` for code,
+    `context` for maths. They are not signed and need not be: the
+    `proof_ref` covers them, so other inputs give another `proof_ref`.
+  - The route's body is capped at 1 MB plus room for the diagnostic and
+    its token; the statement and the engine's inputs are held to 1 MB.
   - `QWEDClient` and `QWEDAsyncClient`:
     `create_verification_context_from_diagnostic(..., engine_inputs=...)`.
-  - **Behaviour change:** a document built from a natural-language, agent
-    or other token that signs `ADMIT` is now `DENY`, and so is one for a
-    SQL answer sent without its schema. Send `engine_inputs` for SQL; for
-    the others, use the answer's own `admission`.
+  - **Behaviour change:** a `VERIFIED` diagnostic from a natural-language,
+    agent, stats or other answer whose engine cannot be run again now
+    gives a `BLOCKED` document, where it gave `VERIFIED`; so does a SQL
+    answer sent without its schema. Send `engine_inputs` for SQL; for the
+    others, use the answer itself, with its own `admission` and
+    attestation.
 
 ### Fixed
 
