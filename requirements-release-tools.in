@@ -1,0 +1,3 @@
+# What builds and checks the PyPI package in publish.yml (#739).
+build
+twine

@@ -286,7 +286,7 @@ jobs:
       - name: Verify Go module
         run: |
           cd sdk-go
-          go mod verify || true
+          go mod verify
 
       - name: Tag the Go SDK for the module proxy
         if: github.event_name == 'release'

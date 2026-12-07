@@ -62,6 +62,33 @@ Thanks also to **Sebastian Höpfl** ([@Sebastion](https://github.com/Sebastion),
 
 The full list of published advisories, with affected and fixed versions, is on the [Security tab](https://github.com/QWED-AI/qwed-verification/security/advisories).
 
+## Verifying the server image
+
+From the release after 14.0.0, each `qwedai/qwed-verification` image is signed
+when it is pushed, with a short-lived certificate that names the workflow that
+built it and the ref it ran on. No signing key is stored anywhere. Check a
+release's image with [cosign](https://docs.sigstore.dev/cosign/):
+
+```bash
+cosign verify docker.io/qwedai/qwed-verification:<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/QWED-AI/qwed-verification/\.github/workflows/docker-publish\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
+```
+
+It prints the digest it verified. Run, or pin, the image by that digest
+(`...qwed-verification:<version>@sha256:<digest>`): a tag can be moved, a
+digest cannot. An image whose signature does not verify with this identity was
+not built by this repository's release workflow.
+
+- **`latest` and `sha-` tags** are built from `main`; their identity ends in
+  `@refs/heads/main`.
+- **The SBOM** is attached to the image as a signed attestation:
+  `cosign verify-attestation --type spdxjson` with the same two
+  `--certificate` options.
+- **The build provenance:**
+  `gh attestation verify oci://docker.io/qwedai/qwed-verification:<version> --repo QWED-AI/qwed-verification`.
+- Images of 14.0.0 and earlier are not signed.
+
 ## Security Issue vs. Bug
 
 To help us triage issues effectively, please distinguish between security issues and bugs:

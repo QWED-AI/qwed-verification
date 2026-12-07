@@ -9,6 +9,7 @@ on:
       - 'LICENSE'
       - 'NOTICE'
       - 'requirements-server.txt'
+      - 'requirements-image-tools.txt'
       - 'pyproject.toml'
       - 'src/**'
       - 'qwed_sdk/**'
@@ -46,6 +47,13 @@ jobs:
     if: ${{ !cancelled() && (needs.eval-gate.result == 'success' || (needs.eval-gate.result == 'skipped' && github.event_name != 'release')) }}
     runs-on: ubuntu-latest
     environment: dockerhub
+    permissions:
+      contents: read
+      # Keyless signing (#739): the signing certificate names this workflow
+      # and the ref it ran on, which is what a user checks.
+      id-token: write
+      # The build provenance attestation.
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -110,6 +118,31 @@ jobs:
           name: sbom
           path: sbom.spdx.json
           retention-days: 90
+
+      # The image had nothing a user could check (#739): whoever held the
+      # Docker Hub token could put another image behind a tag. The pushed
+      # digest is signed here with a certificate that names this workflow
+      # and ref, and the SBOM and the build provenance are attached to it
+      # as signed attestations. SECURITY.md says how to verify them.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the image
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
+
+      - name: Attest the SBOM
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
+
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
       - name: Run Docker Scout vulnerability scan
         uses: docker/scout-action@b265cd48f8a1451d2680815b3e8dc4ed65ee16e7 # v1

@@ -27,6 +27,11 @@ spec:
           # Action, not the server, so no earlier tag works here. Until 14.0.0
           # is published, this tag does not exist and the pod stays in
           # ImagePullBackOff.
+          #
+          # A tag can be moved; a digest cannot. For production, verify the
+          # image's signature (SECURITY.md, "Verifying the server image") and
+          # pin the digest it prints: ...qwed-verification:<tag>@sha256:<digest>.
+          # Images are signed from the release after 14.0.0.
           image: docker.io/qwedai/qwed-verification:14.0.0
           imagePullPolicy: IfNotPresent
           ports:

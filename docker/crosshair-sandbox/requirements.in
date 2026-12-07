@@ -1,0 +1,3 @@
+# The CrossHair sandbox image (#431, #739). The version is in the image tag
+# too: DEFAULT_CROSSHAIR_IMAGE in src/qwed_new/core/symbolic_verifier.py.
+crosshair-tool==0.0.114

@@ -122,7 +122,7 @@ def test_the_build_context_leaves_out_tests_and_other_sdks_but_not_what_images_c
         copied.update(sources)
     assert copied == {
         "requirements-server.txt", "src/qwed_new", "qwed_sdk", "requirements.txt", "action_entrypoint.py",
-        "LICENSE", "NOTICE",
+        "LICENSE", "NOTICE", "requirements-image-tools.txt",
     }
     for source in copied:
         top = source.split("/")[0]
