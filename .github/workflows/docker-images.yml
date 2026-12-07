@@ -13,6 +13,7 @@ on:
       - 'requirements.txt'
       - 'requirements.in'
       - 'requirements-server.txt'
+      - 'requirements-image-tools.txt'
       - 'pyproject.toml'
       - 'src/**'
       - 'qwed_sdk/**'

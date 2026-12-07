@@ -27,13 +27,16 @@ jobs:
         with:
           python-version: '3.11'
       
+      # build, twine, the build backend and everything they install, by
+      # version and hash (#739). pip is the runner's: upgrading it would
+      # install the one package here that is not pinned.
       - name: Install build dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install build twine
+        run: python -m pip install --require-hashes -r requirements-release-tools.txt
       
+      # --no-isolation: build with the backend installed above from the
+      # lock. An isolated build downloads its own, unpinned by hash.
       - name: Build package
-        run: python -m build
+        run: python -m build --no-isolation
       
       - name: Check package
         run: twine check dist/*

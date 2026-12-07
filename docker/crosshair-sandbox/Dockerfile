@@ -23,7 +23,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-RUN pip install --no-cache-dir "crosshair-tool==0.0.114"
+# crosshair-tool 0.0.114 and everything it installs, by version and hash
+# (#739; requirements.txt says how it is generated).
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
 WORKDIR /workspace
 USER 65534:65534

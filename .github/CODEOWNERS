@@ -39,6 +39,10 @@
 /requirements.in @rahuldass19
 /requirements.txt @rahuldass19
 /requirements-server.txt @rahuldass19
+/requirements-image-tools.in @rahuldass19
+/requirements-image-tools.txt @rahuldass19
+/requirements-release-tools.in @rahuldass19
+/requirements-release-tools.txt @rahuldass19
 /sdk-ts/package.json @rahuldass19
 /sdk-ts/package-lock.json @rahuldass19
 /sdk-go/go.mod @rahuldass19
