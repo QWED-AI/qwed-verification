@@ -6,7 +6,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
-### Security
+## [14.0.0] - 2026-12-07
+
+A major release. It fixes one advisory found in the project's own review:
+`redact_pii` took time quadratic in its input, so one request to
+`/verification-context/from-diagnostic` with a long query held a server
+thread for minutes. It also changes what that route returns: a verdict is
+restated in a document only if the engine, run again, reproduces it, where
+a valid attestation was enough before. The stats dataset fingerprint covers
+the whole dataset, and two caches answer only for the inputs they stored.
+The Go module path ends in `/v14`. Read "Upgrading to 14.0.0" below. The
+soundness eval has 207 known-answer claims, 0 accepted wrongly.
+
+### Security fixes (advisories)
+
+One advisory, found in the project's own review. It is published on the
+repository Security tab once 14.0.0 is on PyPI, so its link opens from
+then. It affects versions 7.1.0 to 13.0.2; upgrading is recommended.
 
 - **`redact_pii` reads a long text in linear time
   ([GHSA-5pvf-gp6r-x9px](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-5pvf-gp6r-x9px),
@@ -24,6 +40,41 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     the end of the run. It redacts exactly what it redacted before;
     `PII_PATTERNS` is unchanged. 10,000,000 characters take under a second.
   - Regression tests: `tests/test_ghsa_5pvf_redact_pii_linear.py`.
+
+### Upgrading to 14.0.0
+
+- **`/verification-context/from-diagnostic`** (#733). A `VERIFIED`
+  diagnostic is now decided again by its engine.
+  - For a SQL answer, send what the engine had besides the query:
+    `engine_inputs={"schema_ddl": ..., "dialect": ...}`. Without the
+    schema the document is `BLOCKED`. Code and maths answers need nothing
+    more, unless the code was verified as another language than Python
+    (`{"language": ...}`).
+  - A natural-language, agent, stats or other answer whose engine cannot
+    be run again gives a `BLOCKED` document, where it gave `VERIFIED`.
+    Use the answer itself, with its own `admission` and attestation.
+  - A `VERIFIED` document names the engine as its verifier whether or not
+    it is admitted, and the `constraint_id` of an admitted one is
+    `verification_context.reverified_admit`
+    (`verification_context.attested_admit` before).
+  - The request body is capped at about 1 MB.
+- **Stats `dataset_sha256`** (#737). The value for a given dataset is not
+  the one earlier releases gave, so a stored value cannot be compared with
+  a new one. A dataset with a cell that has no exact encoding (a list, an
+  array, an object of the caller's) is `BLOCKED`; one read from CSV has
+  none.
+- **`qwed_new.core.cache`** (#744). Two texts that differ only in
+  whitespace are separate entries; with the cache enabled, a `dsl_code`
+  that is not text, or variables with a tuple or a key that is not text,
+  raise `TypeError` (a disabled cache does no work on `get` and `set`,
+  and raises for nothing). Redis entries an earlier release stored are not
+  read.
+- **Go:** import `github.com/QWED-AI/qwed-verification/sdk-go/v14`. The
+  Go, TypeScript and Rust SDKs have no API changes.
+- **Python SDK:** `create_verification_context_from_diagnostic` takes
+  `engine_inputs`.
+
+### Security hardening
 
 - **`/verification-context/from-diagnostic` restates only what the engine
   reproduces (#733).** The route took a verdict on the attestation alone: a
@@ -133,10 +184,12 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     prefix of the key. A tenant whose id is the text `global`, and a tenant
     id of `0` or the empty text, used the prefix of calls with no tenant,
     and so shared their entries.
-  - A `dsl_code` that is not text raises `TypeError`. So do variable
-    declarations with an object key that is not text, which JSON wrote as
-    text (`{1: ...}` and `{"1": ...}` gave one key), and a tuple, which
-    JSON wrote as a list; a NaN raises `ValueError`.
+  - With the cache enabled, a `dsl_code` that is not text raises
+    `TypeError`. So do variable declarations with an object key that is
+    not text, which JSON wrote as text (`{1: ...}` and `{"1": ...}` gave
+    one key), and a tuple, which JSON wrote as a list; a NaN raises
+    `ValueError`. A disabled cache does no work on `get` and `set`, and
+    raises for nothing.
   - A claim longer than 64,000 characters is not cached: a miss on `get`,
     nothing stored on `set`.
   - **Behaviour change:** two texts that differ only in whitespace are

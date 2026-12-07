@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 13.0.x (latest release) | :white_check_mark: |
-| < 13.0  | :x: |
+| 14.0.x (latest release) | :white_check_mark: |
+| < 14.0  | :x: |
 
 Security fixes are released for the latest version only.
 
