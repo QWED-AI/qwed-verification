@@ -92,8 +92,7 @@ def test_the_two_formats_issued_today():
 def test_a_format_names_exactly_one_algorithm_and_cannot_be_changed():
     assert format_of(TOKEN_TYPE, "1.0") is VERDICT_V1_0
     assert format_of(CONTEXT_TOKEN_TYPE, "1.1") is CONTEXT_V1_1
-    with pytest.raises(AttributeError):
-        VERDICT_V1_0.algorithm = "HS256"
+    assert AttestationFormat.__dataclass_params__.frozen, "a format's fields cannot be assigned"
 
 
 UNKNOWN_FORMATS = {
