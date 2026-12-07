@@ -10,7 +10,7 @@ import itertools
 import logging
 import unicodedata
 from functools import lru_cache
-from typing import Tuple, Optional
+from typing import Any, Tuple, Optional
 from difflib import SequenceMatcher
 
 logger = logging.getLogger(__name__)
@@ -1278,17 +1278,72 @@ PII_PATTERNS = {
     "IP": r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"
 }
 
+# The EMAIL pattern as published above, and the characters of its local part.
+_PUBLISHED_EMAIL_PATTERN = PII_PATTERNS["EMAIL"]
+_EMAIL_LOCAL_PART = "[a-zA-Z0-9._%+-]"
+
+
+@lru_cache(maxsize=1)
+def _email_search() -> Any:
+    """The published EMAIL pattern, searched without repeating a failed
+    attempt along a run.
+
+    ``re`` tries the pattern at every position of a text. On a long run of
+    local-part characters with no "@" after it, each attempt reads to the
+    end of the run and fails, in time quadratic in the run's length
+    (GHSA-5pvf-gp6r-x9px). ``RunSearch`` finds the same matches in the same
+    order, and after a failed attempt goes on from the end of the run. Its
+    three conditions hold for this pattern: an attempt starts at a
+    local-part character, the "@" that follows the run is not one, and the
+    pattern asks for at least one such character, never at most. The guards
+    search their e-mail patterns this way too (GHSA-v3m4).
+    """
+    # Imported here: qwed_new.guards imports this module.
+    from qwed_new.guards.run_search import RunSearch
+
+    return RunSearch(
+        re.compile(_PUBLISHED_EMAIL_PATTERN), f"(?={_EMAIL_LOCAL_PART})", f"{_EMAIL_LOCAL_PART}*",
+    )
+
+
+def _redact(pattern: str, replacement: str, text: str) -> str:
+    """``re.sub(pattern, replacement, text)``, in linear time for the
+    published EMAIL pattern.
+
+    Only that exact pattern is searched with ``RunSearch``, whose conditions
+    were checked for it. Any other pattern, one a deployment put under
+    "EMAIL" in ``PII_PATTERNS`` included, goes to ``re.sub`` as before: the
+    conditions need not hold for it, and a search that skipped ahead could
+    then miss a match and leave an address in the text.
+    """
+    if pattern != _PUBLISHED_EMAIL_PATTERN:
+        return re.sub(pattern, replacement, text)
+    pieces = []
+    position = 0
+    for found in _email_search().finditer(text):
+        pieces.append(text[position:found.start()])
+        pieces.append(replacement)
+        position = found.end()
+    if not pieces:
+        return text
+    pieces.append(text[position:])
+    return "".join(pieces)
+
+
 def redact_pii(text: str) -> str:
     """
     Redacts PII from text using module-level patterns.
     Functions as a standalone utility.
+
+    Linear in the length of ``text`` with the published patterns (see
+    ``_redact``).
     """
     if not isinstance(text, str):
         return str(text)
-        
+
     redacted = text
     for p_type, pattern in PII_PATTERNS.items():
-        redacted = re.sub(pattern, f"[{p_type}_REDACTED]", redacted)
+        redacted = _redact(pattern, f"[{p_type}_REDACTED]", redacted)
     return redacted
 
 

@@ -8,6 +8,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Security
 
+- **`redact_pii` reads a long text in linear time
+  ([GHSA-5pvf-gp6r-x9px](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-5pvf-gp6r-x9px),
+  medium).** Its e-mail pattern had no anchor on the left, so on a long run
+  of letters, digits or dots with no `@` the regex engine began a match at
+  every character and read to the end of the run each time: 80,000
+  characters took 9 seconds, and twice the text four times as long.
+  `/verification-context/from-diagnostic` passes the caller's `query` to it
+  before writing the audit row, and until #733 the route had no limit on
+  its body, so one authenticated request with a long query held a server
+  thread for minutes, and a few dozen held every thread of the pool. It
+  affects 7.1.0 to 13.0.2.
+  - `redact_pii` searches the e-mail pattern as the guards search theirs
+    since GHSA-v3m4 (`RunSearch`): after a failed attempt it goes on from
+    the end of the run. It redacts exactly what it redacted before;
+    `PII_PATTERNS` is unchanged. 10,000,000 characters take under a second.
+  - Regression tests: `tests/test_ghsa_5pvf_redact_pii_linear.py`.
+
 - **`/verification-context/from-diagnostic` restates only what the engine
   reproduces (#733).** The route took a verdict on the attestation alone: a
   token that verified was enough for `VERIFIED`, one that also signed
