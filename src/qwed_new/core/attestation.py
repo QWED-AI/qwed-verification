@@ -383,8 +383,11 @@ _CONTEXT_VERDICTS = frozenset({"VERIFIED", "UNVERIFIABLE", "BLOCKED"})
 
 
 def _is_of_a_known_format(header: Dict[str, Any], claims: Dict[str, Any], token_type: str) -> bool:
-    """Whether a verified token's typ and ``qwed.version`` name a format this
-    release knows, and its header's algorithm is that format's one (#736)."""
+    """Whether a verified token is of type ``token_type`` (its header's typ),
+    its typ and ``qwed.version`` name a format this release knows, and its
+    header's algorithm is that format's one (#319, #736)."""
+    if header.get("typ") != token_type:
+        return False
     qwed_claims = claims.get("qwed")
     version = qwed_claims.get("version") if isinstance(qwed_claims, dict) else None
     try:
@@ -823,15 +826,11 @@ class AttestationService:
 
             # The verified header says which kind of token this is: a
             # document's token is not a verdict's, nor the reverse (#319).
-            if decoded["header"].get("typ") != token_type:
-                logger.debug("Attestation of another type rejected (verified)")
-                return False, None, _GENERIC_REJECTION_MSG
-
-            # The verified typ and qwed.version name the token's format. A
-            # format this release does not know is refused, and the token is
-            # held to the one algorithm its format names (#736).
+            # Its typ and qwed.version name the token's format: a format
+            # this release does not know is refused, and the token is held
+            # to the one algorithm its format names (#736).
             if not _is_of_a_known_format(decoded["header"], claims, token_type):
-                logger.debug("Attestation of an unknown format, or not of its format's algorithm, rejected (verified)")
+                logger.debug("Attestation of another type or format rejected (verified)")
                 return False, None, _GENERIC_REJECTION_MSG
 
             # No token this service signs names a critical extension, and
