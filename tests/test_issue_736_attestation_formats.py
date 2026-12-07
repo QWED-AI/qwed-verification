@@ -324,15 +324,17 @@ def test_the_sdk_refuses_a_verdicts_token_of_another_format(service, version):
     qwed = {name: value for name, value in {**claims["qwed"], "version": version}.items() if value is not None}
     forged = _signed_by_the_service(service, {**claims, "qwed": qwed}, TOKEN_TYPE)
 
-    assert verify_attestation(token, _jwks(service), proof_ref=PROOF)["qwed"]["version"] == "1.0"
+    jwks = _jwks(service)
+    assert verify_attestation(token, jwks, proof_ref=PROOF)["qwed"]["version"] == "1.0"
     with pytest.raises(AttestationError, match="format this client does not know"):
-        verify_attestation(forged, _jwks(service), proof_ref=PROOF)
+        verify_attestation(forged, jwks, proof_ref=PROOF)
 
 
 def test_the_sdk_holds_a_token_to_its_formats_algorithm(service):
     from qwed_sdk import attestation as sdk
 
     token = _verdict_token()
+    jwks = _jwks(service)
     other = patch.dict(sdk._FORMAT_ALGORITHMS, {(TOKEN_TYPE, "1.0"): "ES512"})
     with other, pytest.raises(sdk.AttestationError, match="format's algorithm"):
-        sdk.verify_attestation(token, _jwks(service), proof_ref=PROOF)
+        sdk.verify_attestation(token, jwks, proof_ref=PROOF)
