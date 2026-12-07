@@ -447,19 +447,23 @@ def test_a_fresh_result_must_be_verified_admitted_and_have_the_attested_proof_re
 def test_code_that_does_not_finish_in_time_denies(fresh_service, monkeypatch):
     import threading
 
-    engine, query, inputs, verdict = _code()
-    token = _sign(engine, query, verdict.proof_ref)
+    # The real engine's verdict, and a token for it: with time, it is admitted.
+    verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
+    token = _sign("code", SAFE_CODE, verdict.proof_ref)
+    assert _decision(_document(SAFE_CODE, verdict.proof_ref, token))[1] == "ADMIT"
     release = threading.Event()
 
-    class Slow:
+    class Slow(CodeVerifier):
+        """The real engine, held until the test lets it go."""
+
         def verify_code(self, code, language="python"):
             release.wait(5)
-            return verdict
+            return super().verify_code(code, language=language)
 
     monkeypatch.setattr(reverification, "CODE_VERIFY_TIMEOUT_SECONDS", 0.05)
     try:
         with patch("qwed_new.core.code_verifier.CodeVerifier", Slow):
-            document = _document(query, verdict.proof_ref, token, inputs)
+            document = _document(SAFE_CODE, verdict.proof_ref, token)
     finally:
         release.set()
 
