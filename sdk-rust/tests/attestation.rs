@@ -714,6 +714,12 @@ fn a_token_is_accepted_only_for_the_audience_asked() {
         let shown = format!("{signed:?} asked {asked:?}");
         assert!(verify(signed, Some(asked)).is_err(), "{shown}");
     }
+    // An audience is text. A token that carries any other kind is refused,
+    // asked for or not: no server issues one.
+    for signed in [json!(7), json!(["org:7"]), json!({"org": 7}), json!(true)] {
+        let shown = format!("{signed}");
+        assert!(verify(Some(signed), None).is_err(), "{shown}, none asked");
+    }
 }
 
 #[test]

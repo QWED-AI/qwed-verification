@@ -887,6 +887,15 @@ func TestVerifyAttestationChecksTheAudienceAsked(t *testing.T) {
 		}
 	}
 	mustReject(t, verify(nil, "org:7"), ErrAttestation, "another audience")
+	// An audience is text. A token that carries any other kind is refused,
+	// asked for or not: no server issues one.
+	for name, signed := range map[string]interface{}{
+		"a number": 7, "a list": []string{"org:7"}, "an object": map[string]int{"org": 7}, "true": true,
+	} {
+		if err := verify(signed, ""); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("%s, none asked: want a refusal, got %v", name, err)
+		}
+	}
 	mustReject(t, CheckAudience(nil, "org:7"), ErrAttestation, "another audience")
 	mustReject(t, CheckAudience(&AttestationClaims{}, ""), ErrAttestation, "another audience")
 }

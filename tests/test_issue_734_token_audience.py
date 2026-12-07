@@ -205,7 +205,13 @@ def test_a_result_for_an_organisation_that_cannot_be_named_is_blocked_not_signed
     )
 
     assert blocked.status.value == "BLOCKED"
-    assert blocked.developer_fields["constraint_id"] == "api.attestation.signing_error"
+    assert blocked.developer_fields["constraint_id"] == "api.attestation.audience_unnameable"
+    # The verdict that was not admitted is kept beside the block, whole.
+    assert blocked.developer_fields["verdict_status"] == "VERIFIED"
+    assert blocked.developer_fields["verdict_proof_ref"] == verdict.proof_ref
+    assert blocked.developer_fields["verdict_agent_message"] == verdict.agent_message
+    assert blocked.developer_fields["verdict_developer_fields"] == verdict.developer_fields
+    assert blocked.proof_ref is None
 
 
 # ---------------------------------------------------------------------------
@@ -246,10 +252,11 @@ def test_a_live_answers_token_names_the_callers_organisation(client_of, service,
     answer = response.json()
     mine = f"org:{organization_id}"
 
-    claims = verify_attestation(answer["attestation"], _jwks(service), proof_ref=answer["proof_ref"], audience=mine)
+    jwks = _jwks(service)
+    claims = verify_attestation(answer["attestation"], jwks, proof_ref=answer["proof_ref"], audience=mine)
     assert claims["qwed"]["audience"] == mine
     with pytest.raises(AttestationError, match="another audience"):
-        verify_attestation(answer["attestation"], _jwks(service), proof_ref=answer["proof_ref"], audience="org:2")
+        verify_attestation(answer["attestation"], jwks, proof_ref=answer["proof_ref"], audience="org:2")
 
 
 def test_a_live_batch_items_token_names_the_callers_organisation(client_of, service):
@@ -318,6 +325,18 @@ def test_property_a_token_is_accepted_only_for_the_audience_written_the_same(sig
         accepted = False
 
     assert accepted == (isinstance(signed, str) and signed == asked and asked != "")
+
+
+@pytest.mark.parametrize("audience", [7, ["org:7"], {"org": 7}, True], ids=repr)
+def test_the_sdk_refuses_a_token_whose_audience_is_not_text_asked_for_or_not(service, audience):
+    """As the Go and Rust SDKs do, which cannot read any other kind. A 1.0
+    token, which the server accepts whatever it carries there."""
+    old = _resigned(service, _token("org:7"), version="1.0", verifier_version=..., audience=audience)
+    jwks = _jwks(service)
+    assert service.verify_attestation(old)[0] is True
+
+    with pytest.raises(AttestationError, match="audience that is not text"):
+        verify_attestation(old, jwks, proof_ref=PROOF)
 
 
 def test_the_audience_through_verify_attestation_and_the_clients(service, monkeypatch):

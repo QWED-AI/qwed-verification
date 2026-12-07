@@ -342,6 +342,11 @@ export async function verifyAttestation(
     if (options.audience !== undefined) {
         requireAudience(qwed.audience, options.audience);
     }
+    // An audience is text (#734). The Go and Rust SDKs cannot read any other
+    // kind, and no server issues one: refused here too, asked for or not.
+    if (qwed.audience !== undefined && qwed.audience !== null && typeof qwed.audience !== 'string') {
+        throw new AttestationError('attestation names an audience that is not text');
+    }
     if (qwed.result?.status !== 'VERIFIED') {
         throw new AttestationError('attestation does not attest a VERIFIED result');
     }

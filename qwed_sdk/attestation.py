@@ -215,6 +215,10 @@ def _require_known_format(header: Mapping[str, Any], claims: Mapping[str, Any], 
         raise AttestationError("attestation is not signed with its format's algorithm")
     if (token_type, version) == _SIGNS_VERIFIER_VERSION and verifier_version(claims) is None:
         raise AttestationError("attestation does not say which QWED version decided it")
+    # An audience is text (#734). The Go and Rust SDKs cannot read any other
+    # kind, and no server issues one: refused here too, asked for or not.
+    if qwed.get("audience") is not None and not isinstance(qwed["audience"], str):
+        raise AttestationError("attestation names an audience that is not text")
 
 
 def _version_parts(value: Any) -> tuple[int, int, int] | None:

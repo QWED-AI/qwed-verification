@@ -633,6 +633,15 @@ describe('the attested admission (#321)', () => {
             .rejects.toThrow(/another audience/);
     });
 
+    it.each([['a number', 7], ['a list', ['org:7']], ['an object', { org: 7 }], ['true', true]])(
+        'refuses a token whose audience is not text, asked for or not: %s', async (_name, audience) => {
+            const { privateKey, jwks } = await keyPair();
+            const token = await sign(privateKey, await withAudience(audience));
+
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF })).rejects.toThrow(/audience that is not text/);
+        },
+    );
+
     it('checks an admission given to verifyAttestation', async () => {
         const { privateKey, jwks } = await keyPair();
         const token = await signed(privateKey, 'BLOCKED');
