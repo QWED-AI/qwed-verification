@@ -784,6 +784,75 @@ func TestVerifyAttestationRefusesATokenOfAnotherFormat(t *testing.T) {
 	mustReject(t, err, ErrAttestation, "format this client does not know")
 }
 
+// withVerifierVersion is a 1.1 token's claims, signing version (none when nil).
+func withVerifierVersion(version interface{}) map[string]interface{} {
+	claims := testClaims(nil)
+	qwed := claims["qwed"].(map[string]interface{})
+	qwed["version"] = "1.1"
+	if version != nil {
+		qwed["verifier_version"] = version
+	}
+	return claims
+}
+
+func TestVerifyAttestationReadsTheVerifierVersion(t *testing.T) {
+	// #734: a 1.1 token signs the QWED version that decided the result.
+	key := newTestKey(t)
+	verify := func(claims map[string]interface{}, minimum string) error {
+		token := sign(t, key.private, defaultHeader(), claims, false)
+		_, err := VerifyAttestation(token, key.jwks, testProof, AttestationOptions{MinVerifierVersion: minimum})
+		return err
+	}
+
+	token := sign(t, key.private, defaultHeader(), withVerifierVersion("14.1.0"), false)
+	claims, err := VerifyAttestation(token, key.jwks, testProof, AttestationOptions{})
+	if err != nil || claims.QWED.VerifierVersion != "14.1.0" {
+		t.Fatalf("a 1.1 token with its version: %v %+v", err, claims)
+	}
+
+	notVersions := map[string]interface{}{
+		"two parts": "14.1", "four parts": "14.1.0.0", "a v": "v14.1.0", "a trailing space": "14.1.0 ",
+		"a leading space": " 14.1.0", "a newline": "14.1.0\n", "a release candidate": "14.1.0rc1",
+		"a pre-release": "14.1.0-rc.1", "a leading zero": "014.1.0", "a sign": "+14.1.0", "an empty part": "14..0",
+		"seven digits": "1000000.0.0", "fullwidth digits": "\uff11\uff14.1.0", "a zero-width space": "14.1.0\u200b",
+		"empty": "", "a number": 14.1, "a list": []string{"14.1.0"}, "none": nil,
+	}
+	for name, version := range notVersions {
+		if err := verify(withVerifierVersion(version), ""); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("%s: want a refusal, got %v", name, err)
+		}
+	}
+
+	minimums := []struct {
+		signed, minimum string
+		accepted        bool
+	}{
+		{"14.1.0", "14.1.0", true}, {"14.1.1", "14.1.0", true}, {"15.0.0", "14.9.9", true},
+		{"14.0.10", "14.0.9", true}, {"14.0.9", "14.0.10", false}, {"9.0.0", "14.0.0", false},
+		{"14.0.0", "9.0.0", true}, {"13.9.9", "14.0.0", false}, {"14.0.0", "14.0.1", false},
+	}
+	for _, c := range minimums {
+		err := verify(withVerifierVersion(c.signed), c.minimum)
+		if c.accepted && err != nil {
+			t.Fatalf("%s with minimum %s: %v", c.signed, c.minimum, err)
+		}
+		if !c.accepted {
+			mustReject(t, err, ErrAttestation, "below the minimum")
+		}
+	}
+
+	// A 1.0 token signs no version: accepted with no minimum, refused with one.
+	if err := verify(testClaims(nil), ""); err != nil {
+		t.Fatalf("a 1.0 token: %v", err)
+	}
+	mustReject(t, verify(testClaims(nil), "0.0.0"), ErrAttestation, "does not say which QWED version")
+	// A minimum that is not a version refuses every token.
+	for _, minimum := range []string{"14", "14.0", "v14.0.0", "14.0.0 ", "latest"} {
+		mustReject(t, verify(withVerifierVersion("999999.0.0"), minimum), ErrAttestation, "not of the form X.Y.Z")
+	}
+	mustReject(t, CheckVerifierVersion(nil, "0.0.0"), ErrAttestation, "does not say which QWED version")
+}
+
 func TestVerifyAttestationChecksAnAdmissionGivenToIt(t *testing.T) {
 	key := newTestKey(t)
 	token := sign(t, key.private, defaultHeader(), withAdmission("BLOCKED"), false)

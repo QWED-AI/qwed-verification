@@ -39,6 +39,7 @@ export {
     UnknownKeyError,
     verifyAttestation,
     checkAdmission,
+    checkVerifierVersion,
     statementHash,
     DEFAULT_ISSUER,
     JWKS_PATH,

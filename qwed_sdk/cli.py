@@ -2448,6 +2448,11 @@ def _context_attestation_options(command):
              "--no-require-attestation checks the schema or proof_ref alone.",
     )(command)
     command = click.option(
+        "--issuer", default=None,
+        help="The issuer the attestation must name: the server's QWED_ISSUER_DID where it sets one. "
+             "Default: did:qwed:node:local.",
+    )(command)
+    command = click.option(
         "--server", default=None,
         help="QWED server URL whose keys (/.well-known/jwks.json) verify the attestation.",
     )(command)
@@ -2457,13 +2462,17 @@ def _context_attestation_options(command):
     )(command)
 
 
-def _context_attestation_refusal(document: Any, jwks_file: Optional[str], server: Optional[str]) -> Optional[str]:
+def _context_attestation_refusal(
+    document: Any, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str] = None,
+) -> Optional[str]:
     """Why ``document``'s attestation is refused, or None if it verifies
-    with the keys given and signs this document (spec v1.1 section 4)."""
+    with the keys given, names ``issuer`` (the default one when None) and
+    signs this document (spec v1.1 section 4)."""
     import httpx
 
     from qwed_sdk.attestation import (
         AttestationError,
+        DEFAULT_ISSUER,
         JWKS_PATH,
         document_attestation,
         verify_document_attestation,
@@ -2488,7 +2497,7 @@ def _context_attestation_refusal(document: Any, jwks_file: Optional[str], server
     except (OSError, ValueError, httpx.HTTPError, httpx.InvalidURL, RecursionError):
         return "attestation_keys_unavailable"
     try:
-        verify_document_attestation(document, jwks)
+        verify_document_attestation(document, jwks, issuer=DEFAULT_ISSUER if issuer is None else issuer)
     except AttestationError:
         return "attestation_invalid"
     return None
@@ -2516,7 +2525,9 @@ def _load_context_document(path: str, failure: Dict[str, Any]) -> Any:
 @context.command(name="validate")
 @click.argument("path", type=click.Path(exists=True, dir_okay=False))
 @_context_attestation_options
-def context_validate(path: str, jwks_file: Optional[str], server: Optional[str], require_attestation: bool):
+def context_validate(
+    path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
+):
     """Validate a Verification Context document.
 
     By default its attestation must verify, with the keys of --jwks-file or
@@ -2529,7 +2540,7 @@ def context_validate(path: str, jwks_file: Optional[str], server: Optional[str],
 
     _check_key_options(jwks_file, server)
     document = _load_context_document(path, {"valid": False})
-    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server)):
+    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server, issuer)):
         click.echo(json.dumps({"valid": False, "error": refusal}, indent=2))
         raise SystemExit(1)
     try:
@@ -2543,7 +2554,9 @@ def context_validate(path: str, jwks_file: Optional[str], server: Optional[str],
 @context.command(name="resolve")
 @click.argument("path", type=click.Path(exists=True, dir_okay=False))
 @_context_attestation_options
-def context_resolve(path: str, jwks_file: Optional[str], server: Optional[str], require_attestation: bool):
+def context_resolve(
+    path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
+):
     """Resolve the proof_ref commitment for a Verification Context document.
 
     A proof_ref is a commitment anyone can compute; by default the
@@ -2553,7 +2566,7 @@ def context_resolve(path: str, jwks_file: Optional[str], server: Optional[str], 
 
     _check_key_options(jwks_file, server)
     document = _load_context_document(path, {"resolved": False})
-    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server)):
+    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server, issuer)):
         click.echo(json.dumps({"resolved": False, "error": refusal}, indent=2))
         raise SystemExit(1)
     click.echo(json.dumps({"resolved": resolve_document_proof_ref(document)}, indent=2))

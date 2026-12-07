@@ -6,6 +6,36 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Added
+
+- **A verdict's attestation says which QWED version decided it, and which
+  deployment issued it (#734).** A token said "a QWED server reached this
+  verdict", and no more: one issued before a verifier fix was as good as
+  one issued after it until it expired (up to 30 days), and every
+  deployment named the same issuer.
+  - **`qwed.verifier_version`.** A verdict's token is now format 1.1,
+    which signs the QWED version that decided the result, written as
+    `X.Y.Z`. A 1.1 token without a well-formed version is refused by the
+    server and the SDKs; the server does not sign a version it cannot
+    write so, and the result is then `BLOCKED`. Format 1.0 tokens, which
+    sign no version, are still accepted until they expire.
+  - **A minimum, in the four SDKs.** `min_verifier_version` (Python),
+    `minVerifierVersion` (TypeScript), `MinVerifierVersion` (Go) and
+    `min_verifier_version` (Rust) refuse a token decided by an older
+    version. Versions are compared as numbers. A token that signs no
+    version is refused where a minimum is asked, and so is every token
+    where the minimum is not a version.
+  - **`QWED_ISSUER_DID`.** The issuer a deployment's tokens name; the
+    default is `did:qwed:node:local` as before. A value that is not a DID
+    stops the server at startup. A consumer says which deployment it
+    expects: `QWEDClient(..., issuer=...)` and `QWEDAsyncClient`, for every
+    check of a token or a signed document, and `--issuer` on
+    `qwed context validate` and `resolve`. The TypeScript, Go and Rust
+    SDKs already take an issuer when they verify.
+  - A released SDK (14.0.0 or earlier) accepts the new tokens: it reads no
+    `qwed.version`.
+  - Not in this change: an audience (`aud`) for a token.
+
 ### Changed
 
 - **An attestation's format names its one algorithm (#736).** The signature

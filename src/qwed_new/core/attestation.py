@@ -11,18 +11,21 @@ Security contract (Issue #188):
 - Key lifecycle events are auditable via structured log entries.
 """
 
-import hashlib
-import os
-import json
 import base64
+import hashlib
+import json
 import logging
+import os
+import re
 import stat
 import threading
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, List, Tuple
 from enum import Enum
+from typing import Any, Dict, List, Optional, Tuple
+
+from qwed_new import __version__ as QWED_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +33,9 @@ logger = logging.getLogger(__name__)
 try:
     import jwt
     from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.backends import default_backend
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.backends import default_backend
     HAS_CRYPTO = True
 except ImportError:
     HAS_CRYPTO = False
@@ -71,6 +74,21 @@ _MIN_TTL_SECONDS = 60
 _MAX_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
+# The issuer every token names (``iss``), and the first part of its key ID
+# (#734). Each deployment sets its own, so a consumer of two deployments can
+# tell from a token which one issued it; the default is the same everywhere.
+ISSUER_DID_ENV = "QWED_ISSUER_DID"
+DEFAULT_ISSUER_DID = "did:qwed:node:local"
+# A DID as DID Core writes one: "did:", a method name, and an identifier of
+# parts joined by ":", the last not empty, each of letters, digits, ".", "-",
+# "_" and percent escapes of two hex digits. No "#", "?" or "/": the key ID
+# is the DID, "#" and the key's name, and a DID with one of those would name
+# something else. ASCII only, so no look-alike of another deployment's DID.
+_DID_CHARACTER = r"(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})"
+_ISSUER_DID = re.compile(rf"did:[a-z0-9]+:(?:{_DID_CHARACTER}*:)*{_DID_CHARACTER}+")
+_MAX_ISSUER_DID_CHARS = 200
+
+
 class AttestationConfigError(RuntimeError):
     """The server's attestation settings cannot be used."""
 
@@ -81,6 +99,25 @@ class SigningKeyError(AttestationConfigError):
     Its message never includes key material: it can reach a log line and a
     BLOCKED result's developer fields.
     """
+
+
+def configured_issuer_did() -> str:
+    """The issuer from ``QWED_ISSUER_DID``: ``did:qwed:node:local`` when
+    unset, otherwise a DID of at most 200 characters.
+
+    Anything else raises AttestationConfigError rather than falling back to
+    the default: tokens issued under a name the operator did not set would
+    be refused by every consumer that checks the one they did.
+    """
+    raw = os.environ.get(ISSUER_DID_ENV, "")
+    if not raw.strip():
+        return DEFAULT_ISSUER_DID
+    if len(raw) > _MAX_ISSUER_DID_CHARS or _ISSUER_DID.fullmatch(raw) is None:
+        raise AttestationConfigError(
+            f"{ISSUER_DID_ENV} must be a DID (did:<method>:<identifier>) of at most "
+            f"{_MAX_ISSUER_DID_CHARS} characters, with no '#', '?', '/' or whitespace"
+        )
+    return raw
 
 
 def configured_ttl_seconds() -> int:
@@ -375,13 +412,15 @@ from qwed_new.core.attestation_formats import (  # noqa: E402
     CONTEXT_V1_1,
     TOKEN_TYPE,
     VERDICT_V1_0,
+    VERDICT_V1_1,
     UnknownAttestationFormat,
     algorithms_of,
     format_of,
     hash_reference_pattern,
+    verifier_version_of,
 )
 
-_PROOF_HASH = hash_reference_pattern(VERDICT_V1_0, CONTEXT_V1_1)
+_PROOF_HASH = hash_reference_pattern(VERDICT_V1_0, VERDICT_V1_1, CONTEXT_V1_1)
 _CONTEXT_VERDICTS = frozenset({"VERIFIED", "UNVERIFIABLE", "BLOCKED"})
 
 
@@ -396,6 +435,9 @@ def _is_of_a_known_format(header: Dict[str, Any], claims: Dict[str, Any], token_
     try:
         token_format = format_of(token_type, version)
     except UnknownAttestationFormat:
+        return False
+    # A verdict's 1.1 token says which QWED version decided it (#734).
+    if token_format is VERDICT_V1_1 and verifier_version_of(qwed_claims.get("verifier_version")) is None:
         return False
     return header.get("alg") == token_format.algorithm
 _CONTEXT_ADMISSIONS = frozenset({"ADMIT", "DENY"})
@@ -468,6 +510,8 @@ class AttestationService:
         self.issuer_did = issuer_did
         self.validity_days = validity_days
         self.validity_seconds = validity_seconds
+        # Signed into every verdict's token as qwed.verifier_version (#734).
+        self.verifier_version = QWED_VERSION
 
         if key_continuity_policy not in ALLOWED_KEY_CONTINUITY_POLICIES:
             raise ValueError(
@@ -525,9 +569,12 @@ class AttestationService:
         it is never replaced by a generated key, because that would issue
         tokens no other replica, and no restart, could verify (#188, #319).
         Its tokens last ``QWED_ATTESTATION_TTL_SECONDS`` (24 hours by
-        default); an unusable value raises AttestationConfigError.
+        default) and name ``QWED_ISSUER_DID`` as their issuer
+        (``did:qwed:node:local`` by default); an unusable value of either
+        raises AttestationConfigError.
         """
         ttl = configured_ttl_seconds()
+        issuer = configured_issuer_did()
         pem = configured_signing_key_pem()
         if pem is None:
             logger.warning(
@@ -537,8 +584,10 @@ class AttestationService:
                 SIGNING_KEY_ENV,
                 SIGNING_KEY_FILE_ENV,
             )
-            return cls(validity_seconds=ttl)
-        return cls(key_continuity_policy="configured", private_key_pem=pem, validity_seconds=ttl)
+            return cls(issuer_did=issuer, validity_seconds=ttl)
+        return cls(
+            issuer_did=issuer, key_continuity_policy="configured", private_key_pem=pem, validity_seconds=ttl,
+        )
 
     def _hash_content(self, content: str) -> str:
         """Create SHA-256 hash of content."""
@@ -627,7 +676,9 @@ class AttestationService:
 
         # Build QWED-specific claims
         qwed_claims = {
-            "version": VERDICT_V1_0.version,
+            "version": VERDICT_V1_1.version,
+            # The QWED version that decided this result (#734).
+            "verifier_version": self.verifier_version,
             "result": {
                 "status": verification_result.status,
                 "verified": verification_result.verified,
@@ -702,9 +753,12 @@ class AttestationService:
         qwed_claims = payload.get("qwed")
         version = qwed_claims.get("version") if isinstance(qwed_claims, dict) else None
         try:
-            algorithm = format_of(token_type, version).algorithm
+            token_format = format_of(token_type, version)
         except UnknownAttestationFormat:
             raise ValueError("attestation payload names no known format") from None
+        if token_format is VERDICT_V1_1 and verifier_version_of(qwed_claims.get("verifier_version")) is None:
+            raise ValueError("attestation payload names no verifier version")
+        algorithm = token_format.algorithm
 
         key_pair = self._ensure_key_pair()
 

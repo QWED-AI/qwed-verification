@@ -515,7 +515,7 @@ describe('the attested admission (#321)', () => {
     });
 
     it.each([
-        ['a later version', '2.0'], ['a document\'s version', '1.1'], ['without its minor part', '1'],
+        ['a later version', '2.0'], ['the version after its last', '1.2'], ['without its minor part', '1'],
         ['with a zero more', '1.00'], ['with a v', 'v1.0'], ['with a trailing space', '1.0 '], ['empty', ''],
         ['a number', 1.0], ['a list', ['1.0']], ['null', null], ['none', undefined],
     ])('refuses a token of another format though its signature is good: version %s', async (_name, version) => {
@@ -530,6 +530,74 @@ describe('the attested admission (#321)', () => {
         await expect(verifyAttestation(await sign(privateKey, { ...base, qwed }), jwks, { proofRef: PROOF }))
             .rejects.toThrow(/format this client does not know/);
     });
+
+    /** A 1.1 token's claims, signing `version` as the verifier's (none when undefined). */
+    async function withVerifierVersion(version?: unknown) {
+        const base = await claims();
+        const qwed: Record<string, unknown> = { ...base.qwed, version: '1.1' };
+        if (version !== undefined) {
+            qwed.verifier_version = version;
+        }
+        return { ...base, qwed };
+    }
+
+    it('reads the verifier version a 1.1 token signs', async () => {
+        const { privateKey, jwks } = await keyPair();
+        const token = await sign(privateKey, await withVerifierVersion('14.1.0'));
+
+        const verified = await verifyAttestation(token, jwks, { proofRef: PROOF });
+        expect(verified.qwed.verifier_version).toBe('14.1.0');
+    });
+
+    it.each([
+        ['two parts', '14.1'], ['four parts', '14.1.0.0'], ['a v', 'v14.1.0'], ['a trailing space', '14.1.0 '],
+        ['a leading space', ' 14.1.0'], ['a newline', '14.1.0\n'], ['a release candidate', '14.1.0rc1'],
+        ['a pre-release', '14.1.0-rc.1'], ['a leading zero', '014.1.0'], ['a sign', '+14.1.0'],
+        ['an empty part', '14..0'], ['seven digits', '1000000.0.0'], ['fullwidth digits', '\uff11\uff14.1.0'],
+        ['a zero-width space', '14.1.0\u200b'], ['empty', ''], ['a number', 14.1], ['a list', ['14.1.0']],
+        ['null', null], ['none', undefined],
+    ])('refuses a 1.1 token without a well-formed verifier version: %s', async (_name, version) => {
+        const { privateKey, jwks } = await keyPair();
+        const token = await sign(privateKey, await withVerifierVersion(version));
+
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF }))
+            .rejects.toThrow(/does not say which QWED version/);
+    });
+
+    it.each([
+        ['14.1.0', '14.1.0', true], ['14.1.1', '14.1.0', true], ['15.0.0', '14.9.9', true],
+        ['14.0.10', '14.0.9', true], ['14.0.9', '14.0.10', false], ['9.0.0', '14.0.0', false],
+        ['14.0.0', '9.0.0', true], ['13.9.9', '14.0.0', false], ['14.0.0', '14.0.1', false],
+    ])('a token decided by %s with minimum %s: accepted %s', async (signed, minimum, accepted) => {
+        const { privateKey, jwks } = await keyPair();
+        const token = await sign(privateKey, await withVerifierVersion(signed));
+        const verifying = verifyAttestation(token, jwks, { proofRef: PROOF, minVerifierVersion: minimum as string });
+
+        if (accepted) {
+            await expect(verifying).resolves.toBeTruthy();
+        } else {
+            await expect(verifying).rejects.toThrow(/below the minimum/);
+        }
+    });
+
+    it('refuses a 1.0 token, which signs no version, wherever a minimum is asked', async () => {
+        const { privateKey, jwks } = await keyPair();
+        const token = await sign(privateKey, await claims());
+
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF })).resolves.toBeTruthy();
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF, minVerifierVersion: '0.0.0' }))
+            .rejects.toThrow(/does not say which QWED version/);
+    });
+
+    it.each(['14', '14.0', 'v14.0.0', '14.0.0 ', 'latest', ''])(
+        'a minimum that is not a version refuses every token: %j', async (minimum) => {
+            const { privateKey, jwks } = await keyPair();
+            const token = await sign(privateKey, await withVerifierVersion('999999.0.0'));
+
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, minVerifierVersion: minimum }))
+                .rejects.toThrow(/not of the form X\.Y\.Z/);
+        },
+    );
 
     it('checks an admission given to verifyAttestation', async () => {
         const { privateKey, jwks } = await keyPair();

@@ -218,6 +218,22 @@ To verify offline, or against keys you pinned, use
 JWKS you hold. A token says the server reached the verdict; whether to act
 on it is still the answer's admission.
 
+A token also says which QWED version decided the result
+(`qwed.verifier_version`) and which deployment issued it (`iss`):
+
+```python
+# Refuse a verdict decided before a fix you depend on. A token from a server
+# of 14.0.0 or earlier signs no version, and is refused where a minimum is asked.
+claims = client.verify_attestation(result, min_verifier_version="14.0.1")
+
+# A server that sets QWED_ISSUER_DID names itself in its tokens and signed
+# documents. Tell the client which deployment it talks to: every check then
+# expects that issuer, and a token or document from another is refused.
+client = QWEDClient(api_key="qwed_...", base_url="https://qwed.example.com", issuer="did:web:qwed.example.com")
+```
+
+The CLI takes the same: `qwed context validate document.json --server https://qwed.example.com --issuer did:web:qwed.example.com`.
+
 ### Verification Context documents
 
 A document's `proof_ref` is a commitment anyone can compute, so it does not
