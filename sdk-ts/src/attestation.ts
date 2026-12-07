@@ -100,7 +100,7 @@ function requireVersionAtLeast(signedVersion: unknown, minimum: string): void {
  * host asked. A URL that cannot be read, or of another scheme, is refused.
  */
 export function keyFetchRefusal(baseUrl: unknown): string | undefined {
-    const refusal = 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, use https, or allow it explicitly';
+    const refusal = 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';
     let url: URL;
     try {
         url = new URL(String(baseUrl));

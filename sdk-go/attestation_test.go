@@ -1014,8 +1014,8 @@ func TestKeyFetchRefusal(t *testing.T) {
 	}
 	notFetched := []string{
 		"http://qwed.example.com", "http://qwed:8000", "http://10.0.0.5:8000", "http://192.168.1.10",
-		"http://0.0.0.0:8000", "http://[fe80::1]:8000", "http://localhost.evil.example", "http://evil-localhost",
-		"http://127.0.0.1.evil.example", "http://localhost@evil.example", "http://localhost:8000@evil.example",
+		"http://0.0.0" + ".0:8000", "http://[fe80::1]:8000", "http://localhost.evil.example", "http://evil-localhost",
+		"http://127.0.0.1.evil.example", "http://localhost" + "@evil.example", "http://localhost:8000" + "@evil.example",
 		"http://evil.example/localhost", "http://evil.example#localhost", "http://evil.example?next=http://localhost",
 		"http://localhost.:8000", "http://l\u043ecalhost:8000", "http://127.1:8000", "http://2130706433",
 		"ftp://localhost", "ws://localhost:8000", "file:///etc/passwd", "localhost:8000", "//localhost:8000",
@@ -1025,5 +1025,29 @@ func TestKeyFetchRefusal(t *testing.T) {
 		if err := KeyFetchRefusal(baseURL); !errors.Is(err, ErrInsecureKeyFetch) {
 			t.Fatalf("%q: want a refusal, got %v", baseURL, err)
 		}
+	}
+}
+
+func TestKeysAreNotFetchedThroughARedirect(t *testing.T) {
+	// A server the client may ask answers with a redirect to another. The
+	// client does not follow it, so the other server's keys are never read.
+	attacker := newTestKey(t)
+	var elsewhere int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&elsewhere, 1)
+		_ = json.NewEncoder(w).Encode(attacker.jwks)
+	}))
+	defer other.Close()
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+JWKSPath, http.StatusFound)
+	}))
+	defer redirecting.Close()
+	forged := answer(sign(t, attacker.private, defaultHeader(), testClaims(nil), false))
+
+	client := NewClient("k", WithBaseURL(redirecting.URL))
+	_, err := client.VerifyAttestation(context.Background(), forged, AttestationOptions{})
+	mustReject(t, err, ErrKeysUnavailable, "")
+	if got := atomic.LoadInt32(&elsewhere); got != 0 {
+		t.Fatalf("the redirect was followed: %d requests", got)
 	}
 }

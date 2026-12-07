@@ -283,8 +283,8 @@ pub struct QWEDClient {
     jwks: attestation::KeyCache,
     /// Keys the caller pinned (#735): used in place of fetched ones, always.
     pinned_jwks: Option<std::sync::Arc<Jwks>>,
-    /// Whether keys may be fetched over plain http from another machine.
-    insecure_key_fetch: bool,
+    /// The client keys are fetched with: it follows no redirects.
+    key_client: Client,
 }
 
 impl QWEDClient {
@@ -308,7 +308,11 @@ impl QWEDClient {
                 .expect("Failed to create HTTP client"),
             jwks: Default::default(),
             pinned_jwks: None,
-            insecure_key_fetch: false,
+            key_client: Client::builder()
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Failed to create HTTP client"),
         }
     }
 
@@ -316,18 +320,12 @@ impl QWEDClient {
     /// such as the one saved when the server was deployed. The client then
     /// verifies with these and never fetches keys, so an attestation is
     /// checked against keys the connection cannot replace. Without it the
-    /// keys come from the base URL, and are as good as that connection. A
-    /// JWKS with no key pins none: every token is then refused.
+    /// keys come from the base URL, and are as good as that connection: they
+    /// are fetched over https, or from this machine, and never over plain
+    /// http from another. A client of a server reached over plain http pins
+    /// its keys. A JWKS with no key pins none: every token is then refused.
     pub fn with_jwks(mut self, jwks: Jwks) -> Self {
         self.pinned_jwks = Some(std::sync::Arc::new(jwks));
-        self
-    }
-
-    /// Let the client fetch keys over plain http from a host that is not
-    /// this machine. Refused by default: whoever controls such a connection
-    /// can serve their own keys. For tests and closed networks only.
-    pub fn allow_insecure_key_fetch(mut self) -> Self {
-        self.insecure_key_fetch = true;
         self
     }
 

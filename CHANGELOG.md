@@ -15,22 +15,25 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   they replace the answer, sign it with their own key, and serve that key.
   - **Pinned keys.** `jwks` (Python, TypeScript), `WithJWKS` (Go) and
     `with_jwks` (Rust) give a client the keys. It then never fetches any,
-    and a token no pinned key verifies is refused. The SDK README says how
-    to save the keys out of band.
+    and a token no pinned key verifies is refused. The keys a client
+    shows (`get_jwks`) are a copy. The SDK README says how to save the
+    keys out of band.
   - **No keys over plain http from another machine.** Such a fetch is
     refused before any request (`InsecureKeyFetchError` in Python,
     `QWED-ATTEST-002` in TypeScript, `ErrInsecureKeyFetch` in Go,
     `KeysUnavailable` in Rust). `https://`, and `http://` on this machine
     (`localhost` or a loopback address), are fetched as before; the
-    default base URL is one of those. `allow_insecure_key_fetch`
-    (`allowInsecureKeyFetch`, `WithInsecureKeyFetch`) turns the refusal
-    off, for tests and closed networks.
+    default base URL is one of those. No option turns the refusal off: a
+    client of a server it reaches over plain http pins the server's keys.
+  - **No redirects when fetching keys.** A server a client may ask could
+    answer with a redirect to plain http on another machine. No SDK
+    follows one.
   - `qwed context validate` and `resolve` refuse `--server` over plain
     http to another machine (`attestation_keys_insecure`); use https or
     `--jwks-file`.
   - **Behaviour change:** a client whose base URL is `http://` to another
     host can no longer verify an attestation or a signed document without
-    pinned keys or the opt-out. Its other requests are unchanged.
+    pinned keys. Its other requests are unchanged.
 
 - **The server image is signed, and the last unpinned installs of a release
   are pinned (#739).**

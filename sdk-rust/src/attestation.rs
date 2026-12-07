@@ -559,7 +559,7 @@ impl KeyCache {
 /// is the host asked. A URL that cannot be read, or of another scheme, is
 /// refused.
 pub fn key_fetch_refusal(base_url: &str) -> Option<&'static str> {
-    const REFUSAL: &str = "attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, use https, or allow it explicitly";
+    const REFUSAL: &str = "attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https";
     let Ok(url) = reqwest::Url::parse(base_url) else {
         return Some(REFUSAL);
     };
@@ -593,14 +593,15 @@ impl QWEDClient {
         fn unavailable(error: impl std::fmt::Display) -> AttestationError {
             AttestationError::KeysUnavailable(error.to_string())
         }
-        // Not over plain http from another machine (#735): no request is made.
-        if !self.insecure_key_fetch {
-            if let Some(refusal) = key_fetch_refusal(&self.base_url) {
-                return Err(unavailable(refusal));
-            }
+        // Not over plain http from another machine (#735): no request is
+        // made, and no option turns this off. Such a client pins its keys.
+        if let Some(refusal) = key_fetch_refusal(&self.base_url) {
+            return Err(unavailable(refusal));
         }
+        // The key client follows no redirects: one from an allowed server
+        // could lead to plain http on another machine.
         let response = self
-            .client
+            .key_client
             .get(format!("{}{}", self.base_url, JWKS_PATH))
             .send()
             .await

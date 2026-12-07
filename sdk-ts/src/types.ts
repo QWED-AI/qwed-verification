@@ -352,14 +352,11 @@ export interface QWEDClientOptions {
      * band, such as the one saved when the server was deployed. The client
      * then verifies with these and never fetches keys, so an attestation is
      * checked against keys the connection cannot replace. Without it the
-     * keys come from `baseUrl`, and are as good as that connection.
+     * keys come from `baseUrl`, and are as good as that connection: they are
+     * fetched over https, or from this machine, and never over plain http
+     * from another. A client of a server reached over plain http pins its
+     * keys.
      */
     jwks?: { keys: unknown[] };
-    /**
-     * Fetch keys over plain http from a host that is not this machine.
-     * Refused by default: whoever controls such a connection can serve their
-     * own keys. For tests and closed networks only.
-     */
-    allowInsecureKeyFetch?: boolean;
 }
 

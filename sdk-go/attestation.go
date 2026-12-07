@@ -86,8 +86,8 @@ var (
 	ErrKeysUnavailable = fmt.Errorf("%w: attestation keys unavailable", ErrAttestation)
 	// ErrInsecureKeyFetch: the keys would be fetched over plain http from
 	// another machine, where whoever controls the connection can serve their
-	// own (#735). No request is made. Pin the keys (WithJWKS), use https, or
-	// allow it (WithInsecureKeyFetch). It wraps ErrKeysUnavailable.
+	// own (#735). No request is made, and no option turns this off: pin the
+	// keys (WithJWKS), or use https. It wraps ErrKeysUnavailable.
 	ErrInsecureKeyFetch = fmt.Errorf("%w: not fetched over plain http from a host that is not this machine", ErrKeysUnavailable)
 )
 
@@ -531,16 +531,18 @@ func (c *Client) fetchJWKS(ctx context.Context) (*JWKS, error) {
 
 func (c *Client) requestJWKS(ctx context.Context) (*JWKS, error) {
 	// Not over plain http from another machine (#735): no request is made.
-	if !c.insecureKeyFetch {
-		if err := KeyFetchRefusal(c.baseURL); err != nil {
-			return nil, err
-		}
+	if err := KeyFetchRefusal(c.baseURL); err != nil {
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+JWKSPath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}
-	resp, err := c.httpClient.Do(req)
+	// No redirects: one from an allowed server could lead to plain http on
+	// another machine. The redirect itself is the answer, and it is refused.
+	noRedirects := *c.httpClient
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirects.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}
@@ -549,7 +551,7 @@ func (c *Client) requestJWKS(ctx context.Context) (*JWKS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%w: HTTP %d", ErrKeysUnavailable, resp.StatusCode)
 	}
 	var jwks JWKS

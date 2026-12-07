@@ -85,13 +85,12 @@ class KeysUnavailableError(AttestationError):
 class InsecureKeyFetchError(KeysUnavailableError):
     """The keys would be fetched over plain http from another machine, where
     whoever controls the connection can serve their own (#735). Nothing is
-    requested. Pin the keys, use https, or allow it explicitly."""
+    requested. Pin the keys, or use https."""
 
 
 _INSECURE_KEY_FETCH = (
     "attestation keys are not fetched over plain http from a host that is not this machine: "
-    "whoever controls the connection could serve their own. Pin the keys (jwks=...), use https, "
-    "or pass allow_insecure_key_fetch=True"
+    "whoever controls the connection could serve their own. Pin the keys (jwks=...), or use https"
 )
 
 
@@ -130,11 +129,13 @@ def _is_this_machine(host: str) -> bool:
 
 def pinned_keys(jwks: Any) -> dict[str, Any]:
     """A copy of ``jwks`` to verify with in place of fetched keys (#735).
-    Raises ValueError unless it holds at least one usable ES256 key: a
-    client pinned to no key would refuse every token, which is better said
-    when it is made."""
+    Raises ValueError unless it holds at least one usable ES256 key that
+    has a ``kid``, which a token must name: a client pinned to no such key
+    would refuse every token, which is better said when it is made."""
     try:
-        usable = isinstance(jwks, Mapping) and bool(_es256_keys(jwks))
+        usable = isinstance(jwks, Mapping) and any(
+            isinstance(kid, str) and kid for kid, _key in _es256_keys(jwks)
+        )
     except AttestationError:
         usable = False
     if not usable:

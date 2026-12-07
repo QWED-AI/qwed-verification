@@ -241,8 +241,8 @@ server's key changes, until you pin the new one.
 Keys are not fetched over plain `http://` from another machine: the check
 fails with `InsecureKeyFetchError` and nothing is requested. `https://`, and
 `http://` on this machine (`localhost`, a loopback address), are fetched as
-before. `allow_insecure_key_fetch=True` turns the refusal off, for tests and
-closed networks.
+before, and a redirect is never followed. No option turns the refusal off: a
+client of a server it reaches over plain http pins the server's keys.
 
 A token also says which QWED version decided the result
 (`qwed.verifier_version`) and which deployment issued it (`iss`):

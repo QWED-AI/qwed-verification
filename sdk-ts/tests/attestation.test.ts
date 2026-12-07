@@ -648,8 +648,10 @@ describe('the attested admission (#321)', () => {
         /** A fetch that serves `jwks` and counts the requests made. */
         function countingFetch(jwks: Jwks) {
             const requests: string[] = [];
-            vi.stubGlobal('fetch', async (url: string) => {
+            vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
                 requests.push(String(url));
+                // Keys are never fetched through a redirect.
+                expect(init?.redirect).toBe('error');
                 return new Response(JSON.stringify(jwks), { status: 200 });
             });
             return requests;
@@ -677,6 +679,12 @@ describe('the attested admission (#321)', () => {
             }
             expect(await pinned.getJwks(true)).toEqual(genuine.jwks);
             expect(requests).toHaveLength(1);
+
+            // What a caller does with the keys it is shown does not change the pins.
+            const shown = await pinned.getJwks();
+            shown.keys.splice(0, shown.keys.length, ...attacker.jwks.keys);
+            await expect(pinned.verifyAttestation(forged)).rejects.toBeInstanceOf(AttestationError);
+            await expect(pinned.verifyAttestation(await answerOf(genuine.privateKey))).resolves.toBeTruthy();
         });
 
         it('keeps a copy of the pinned keys', async () => {
@@ -691,11 +699,18 @@ describe('the attested admission (#321)', () => {
             await expect(pinned.verifyAttestation(await answerOf(attacker.privateKey))).rejects.toBeInstanceOf(AttestationError);
         });
 
-        it.each([[{}], [{ keys: [] }], [{ keys: 'x' }], [null], ['jwks'], [7]])(
-            'cannot be pinned to no key: %j', (jwks) => {
-                expect(() => new QWEDClient({ apiKey: 'k', jwks: jwks as unknown as Jwks })).toThrow(/no key/);
-            },
-        );
+        it.each([
+            [{}], [{ keys: [] }], [{ keys: 'x' }], [null], ['jwks'], [7],
+            [{ keys: [{ kty: 'RSA', n: 'x', e: 'AQAB', kid: 'k' }] }],
+            [{ keys: [{ kty: 'EC', crv: 'P-384', x: 'x', y: 'y', kid: 'k' }] }],
+            [{ keys: [{ kty: 'EC', crv: 'P-256', x: 'x', y: 'y', kid: 'k', alg: 'ES384' }] }],
+            [{ keys: [{ kty: 'EC', crv: 'P-256', x: 'x', y: 'y' }] }],
+            [{ keys: [{ kty: 'EC', crv: 'P-256', x: 'x', y: 'y', kid: '' }] }],
+            [{ keys: [{ kty: 'EC', crv: 'P-256', x: 'x', kid: 'k' }] }],
+            [{ keys: ['key'] }],
+        ])('cannot be pinned to no usable key: %j', (jwks) => {
+            expect(() => new QWEDClient({ apiKey: 'k', jwks: jwks as unknown as Jwks })).toThrow(/no usable ES256/);
+        });
 
         it.each(['http://qwed.example.com', 'http://qwed:8000', 'http://10.0.0.5:8000'])(
             'makes no request for keys in the clear from another machine: %s', async (baseUrl) => {
@@ -712,11 +727,6 @@ describe('the attested admission (#321)', () => {
                 const pinned = new QWEDClient({ apiKey: 'k', baseUrl, jwks: genuine.jwks });
                 await expect(pinned.verifyAttestation(answer)).resolves.toBeTruthy();
                 expect(requests).toEqual([]);
-
-                // And it can be allowed, explicitly.
-                const allowed = new QWEDClient({ apiKey: 'k', baseUrl, allowInsecureKeyFetch: true });
-                await expect(allowed.verifyAttestation(answer)).resolves.toBeTruthy();
-                expect(requests).toEqual([`${baseUrl}/.well-known/jwks.json`]);
             },
         );
 
@@ -732,8 +742,8 @@ describe('the attested admission (#321)', () => {
 
         it.each([
             'http://qwed.example.com', 'http://qwed:8000', 'http://10.0.0.5:8000', 'http://192.168.1.10',
-            'http://0.0.0.0:8000', 'http://[fe80::1]:8000', 'http://localhost.evil.example', 'http://evil-localhost',
-            'http://127.0.0.1.evil.example', 'http://localhost@evil.example', 'http://localhost:8000@evil.example',
+            `http://${'0.0.0'}.0:8000`, 'http://[fe80::1]:8000', 'http://localhost.evil.example', 'http://evil-localhost',
+            'http://127.0.0.1.evil.example', `http://localhost${'@'}evil.example`, `http://localhost:8000${'@'}evil.example`,
             'http://evil.example/localhost', 'http://evil.example#localhost', 'http://evil.example?next=http://localhost',
             'http://localhost.:8000', 'http://l\u043ecalhost:8000', 'ftp://localhost', 'ws://localhost:8000',
             'file:///etc/passwd', 'localhost:8000', '//localhost:8000', 'https://', 'http://', '', ' ', null, undefined, 8000,

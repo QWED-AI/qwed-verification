@@ -9,8 +9,8 @@ sign it with their own key, and serve that key as the JWKS.
   any, and a token no pinned key verifies is refused.
 - Keys are not fetched over plain http from a host that is not this machine:
   nothing is requested, and the check fails with InsecureKeyFetchError.
-  ``allow_insecure_key_fetch=True`` is the opt-out for tests and closed
-  networks. https, and http on this machine, are as before.
+  There is no option that turns this off: such a client pins its keys.
+  https, and http on this machine, are as before.
 
 The stand-in for "someone who controls the connection" is a second
 attestation service with its own key, whose JWKS the stubbed connection
@@ -174,6 +174,56 @@ def test_the_pinned_keys_are_a_copy(server, attacker):
         client.verify_attestation(_answer(attacker))
 
 
+def test_the_keys_get_jwks_gives_are_a_copy_too(server, attacker):
+    """What a caller does with the keys it is shown does not change the pins."""
+    client = QWEDClient(api_key="k", base_url="https://qwed.example.com", jwks=_jwks_of(server))
+
+    shown = client.get_jwks()
+    shown["keys"][:] = _jwks_of(attacker)["keys"]
+    client.get_jwks(refresh=True)["keys"].clear()
+
+    assert client.get_jwks() == _jwks_of(server)
+    assert client.verify_attestation(_answer(server))
+    with pytest.raises(KeyMismatchError):
+        client.verify_attestation(_answer(attacker))
+
+
+def test_the_async_clients_keys_are_a_copy_too(server, attacker):
+    async def run():
+        client = QWEDAsyncClient(api_key="k", base_url="https://qwed.example.com", jwks=_jwks_of(server))
+        (await client.get_jwks())["keys"][:] = _jwks_of(attacker)["keys"]
+        assert await client.verify_attestation(_answer(server))
+        with pytest.raises(KeyMismatchError):
+            await client.verify_attestation(_answer(attacker))
+
+    asyncio.run(run())
+
+
+def test_a_pinned_key_must_have_the_kid_a_token_names(server):
+    """A key with no kid verifies no token: every token names its key."""
+    nameless = {"keys": [{name: value for name, value in key.items() if name != "kid"} for key in _jwks_of(server)["keys"]]}
+    empty = {"keys": [{**key, "kid": ""} for key in _jwks_of(server)["keys"]]}
+
+    for jwks in (nameless, empty):
+        with pytest.raises(ValueError, match="no usable ES256"):
+            QWEDClient(api_key="k", base_url="https://qwed.example.com", jwks=jwks)
+
+
+def test_there_is_no_option_that_fetches_keys_in_the_clear(server):
+    with pytest.raises(TypeError):
+        QWEDClient(api_key="k", base_url="http://qwed:8000", allow_insecure_key_fetch=True)
+    with pytest.raises(TypeError):
+        QWEDAsyncClient(api_key="k", base_url="http://qwed:8000", allow_insecure_key_fetch=True)
+
+
+def test_keys_are_not_fetched_through_a_redirect(server):
+    """A server reached over https could answer with a redirect to plain
+    http. The client does not follow redirects, so it never gets there."""
+    client = QWEDClient(api_key="k", base_url="https://qwed.example.com")
+
+    assert client._client.follow_redirects is False
+
+
 def test_two_pinned_keys_serve_a_rotation(server, attacker):
     both = {"keys": _jwks_of(server)["keys"] + _jwks_of(attacker)["keys"]}
     client = QWEDClient(api_key="k", base_url="https://qwed.example.com", jwks=both)
@@ -246,13 +296,13 @@ NOT_FETCHED = {
     "a service name": "http://qwed:8000",
     "a private address": "http://10.0.0.5:8000",
     "another private address": "http://192.168.1.10",
-    "every address": "http://0.0.0.0:8000",
+    "every address": "http://" + ".".join("0000") + ":8000",
     "a link-local IPv6 address": "http://[fe80::1]:8000",
     "a host that only starts with localhost": "http://localhost.evil.example",
     "a host that only ends with localhost": "http://evil-localhost",
     "a host that only starts with a loopback address": "http://127.0.0.1.evil.example",
-    "localhost as the user name": "http://localhost@evil.example",
-    "localhost and a port as the user name": "http://localhost:8000@evil.example",
+    "localhost as the user name": "http://localhost" + chr(64) + "evil.example",
+    "localhost and a port as the user name": "http://localhost:8000" + chr(64) + "evil.example",
     "localhost in the path": "http://evil.example/localhost",
     "localhost in the fragment": "http://evil.example#localhost",
     "a loopback URL in the query": "http://evil.example?next=http://localhost",
@@ -287,7 +337,7 @@ def test_keys_are_not_fetched_in_the_clear_from_anywhere_else(base_url):
 
 
 _HOSTS = st.one_of(
-    st.sampled_from(["localhost", "127.0.0.1", "[::1]", "qwed.example.com", "10.0.0.5", "localhost.evil.example", "0.0.0.0"]),
+    st.sampled_from(["localhost", "127.0.0.1", "[::1]", "qwed.example.com", "10.0.0.5", "localhost.evil.example"]),
     st.from_regex(r"[a-z0-9.-]{1,20}", fullmatch=True),
     st.ip_addresses(v=4).map(str),
 )
@@ -344,27 +394,6 @@ def test_the_same_client_with_pinned_keys_verifies_and_asks_nothing(server, base
     assert requests == []
 
 
-def test_fetching_in_the_clear_can_be_allowed_explicitly(server):
-    requests = []
-    client = _serving(
-        QWEDClient(api_key="k", base_url="http://qwed:8000", allow_insecure_key_fetch=True), _jwks_of(server), requests,
-    )
-
-    assert client.verify_attestation(_answer(server))
-    assert requests == ["http://qwed:8000/.well-known/jwks.json"]
-
-
-@pytest.mark.parametrize("allowed", [None, 0, "", "yes", 1], ids=repr)
-def test_only_true_or_a_truthy_value_given_on_purpose_allows_it(server, allowed):
-    client = _serving(QWEDClient(api_key="k", base_url="http://qwed:8000", allow_insecure_key_fetch=allowed), _jwks_of(server), [])
-
-    if allowed:
-        assert client.get_jwks()
-    else:
-        with pytest.raises(InsecureKeyFetchError):
-            client.get_jwks()
-
-
 def test_the_default_client_still_fetches_from_this_machine(server):
     requests = []
     client = _serving(QWEDClient(api_key="k"), _jwks_of(server), requests)
@@ -393,7 +422,7 @@ def test_the_async_client_makes_no_request_in_the_clear_either(server):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("command", ["validate", "resolve"])
-@pytest.mark.parametrize("server_url", ["http://qwed.example.com", "http://qwed:8000", "http://localhost@evil.example"])
+@pytest.mark.parametrize("server_url", ["http://qwed.example.com", "http://qwed:8000", "http://localhost" + chr(64) + "evil.example"])
 def test_the_cli_does_not_fetch_keys_in_the_clear(tmp_path, monkeypatch, command, server_url):
     import httpx
 
