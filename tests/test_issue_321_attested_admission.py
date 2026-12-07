@@ -291,7 +291,7 @@ def test_a_token_that_signs_admit_for_a_result_the_engine_reproduces_admits_the_
     assert document["context"]["decision"]["admission"] == "ADMIT"
     assert fields["constraint_id"] == REVERIFIED_ADMIT
     assert fields["attested_admission"] == "ADMIT"
-    assert fields["reverification"] == {"engine": "code", "outcome": "reproduced"}
+    assert fields["reverification"] == {"engine": "code", "outcome": "reproduced", "engine_admission": "ADMIT"}
 
 
 def test_a_token_that_signs_admit_for_an_engine_that_cannot_run_again_is_recorded_and_blocked(fresh_service):

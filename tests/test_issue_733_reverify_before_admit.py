@@ -272,7 +272,7 @@ def test_a_verdict_the_engine_reproduces_and_admits_is_admitted(fresh_service, m
     assert _decision(document) == ("VERIFIED", "ADMIT", REPRODUCED)
     assert fields["constraint_id"] == REVERIFIED_ADMIT
     assert fields["is_valid"] is True
-    assert fields["reverification"] == {"engine": engine, "outcome": REPRODUCED}
+    assert fields["reverification"] == {"engine": engine, "outcome": REPRODUCED, "engine_admission": "ADMIT"}
     assert document["context"]["proof"]["verifier"] == engine
 
 
@@ -289,6 +289,7 @@ def test_a_verdict_the_engine_reproduces_and_does_not_admit_is_verified_and_deni
     assert fields["constraint_id"] == REVERIFIED
     assert "is_valid" not in fields
     assert fields.get("attested_admission") == signed, "recorded as signed, or not at all"
+    assert fields["reverification"]["engine_admission"] == "BLOCKED"
     assert document["context"]["proof"]["verifier"] == engine
 
 
@@ -303,6 +304,9 @@ def test_the_engines_admission_without_the_tokens_is_not_enough(fresh_service, s
     assert _decision(document) == ("VERIFIED", "DENY", REPRODUCED)
     assert _fields(document)["constraint_id"] == REVERIFIED
     assert "is_valid" not in _fields(document)
+    # What the engine's fresh result came to is kept, apart from the
+    # document's own admission.
+    assert _fields(document)["reverification"]["engine_admission"] == "ADMIT"
 
 
 def _with_engine(name, run):
@@ -482,7 +486,7 @@ def test_a_verdict_of_an_engine_that_cannot_run_again_is_recorded_and_blocked(fr
     assert fields["constraint_id"] == ATTESTED_NOT_REVERIFIED
     assert fields["attested_admission"] == "ADMIT"
     assert fields["attested_proof_ref"] == FAKE_PROOF
-    assert fields["reverification"]["engine"] == engine
+    assert fields["reverification"] == {"engine": engine, "outcome": ENGINE_NOT_RERUNNABLE}
     assert fields["caller_supplied"]["developer_fields"] == {"is_valid": True}, "the caller's record is kept"
     assert document["context"]["proof"]["verifier"] == "TestVerifier"
 
@@ -512,6 +516,23 @@ def test_only_maths_code_and_sql_can_be_run_again():
 # ---------------------------------------------------------------------------
 # State: an engine that fails, is busy or answers something else blocks
 # ---------------------------------------------------------------------------
+
+def _free_slots(slots):
+    """How many slots are free now. Every slot it takes to count, it gives back."""
+    taken = [slots.acquire(blocking=False) for _ in range(SLOTS_PER_ENGINE)]
+    for _ in range(taken.count(True)):
+        slots.release()
+    return taken.count(True)
+
+
+def _slots_come_free(slots, tries=100):
+    """Whether every slot is free, waiting a little for a run that is ending."""
+    for _ in range(tries):
+        if _free_slots(slots) == SLOTS_PER_ENGINE:
+            return True
+        threading.Event().wait(0.05)
+    return False
+
 
 def _raises(statement, given):
     raise RuntimeError("engine down")
@@ -598,10 +619,7 @@ def test_code_that_does_not_finish_in_time_blocks_and_keeps_its_slot_until_it_en
         document = _document(SAFE_CODE, verdict.proof_ref, token)
         assert _decision(document) == ("BLOCKED", "DENY", ENGINE_FAILED)
         # The run is still going, so its slot is still taken.
-        taken = [slots.acquire(blocking=False) for _ in range(SLOTS_PER_ENGINE)]
-        assert taken.count(True) == SLOTS_PER_ENGINE - 1
-        for _ in range(taken.count(True)):
-            slots.release()
+        assert _free_slots(slots) == SLOTS_PER_ENGINE - 1
     finally:
         release.set()
     assert ended.wait(10)
@@ -609,12 +627,7 @@ def test_code_that_does_not_finish_in_time_blocks_and_keeps_its_slot_until_it_en
     # Once it has ended, every slot is free again.
     monkeypatch.setattr(reverification, "_verify_code", real)
     monkeypatch.setattr(reverification, "CODE_VERIFY_TIMEOUT_SECONDS", 10.0)
-    for _ in range(50):
-        if all(slots.acquire(blocking=False) for _ in range(SLOTS_PER_ENGINE)):
-            for _ in range(SLOTS_PER_ENGINE):
-                slots.release()
-            break
-        threading.Event().wait(0.05)
+    assert _slots_come_free(slots)
     assert _decision(_document(SAFE_CODE, verdict.proof_ref, token)) == ("VERIFIED", "ADMIT", REPRODUCED)
 
 
@@ -650,15 +663,8 @@ def test_a_run_gives_its_slot_back(fresh_service, make):
         for _ in range(SLOTS_PER_ENGINE + 2):
             assert reverify(engine, query, inputs, verdict.proof_ref).outcome == ENGINE_FAILED
 
-    slots = reverification._ENGINES[engine].slots
-    for _ in range(50):  # a code run frees its slot on its own thread, just after it answers
-        taken = [slots.acquire(blocking=False) for _ in range(SLOTS_PER_ENGINE)]
-        for _ in range(taken.count(True)):
-            slots.release()
-        if all(taken):
-            break
-        threading.Event().wait(0.05)
-    assert all(taken)
+    # A code run frees its slot on its own thread, just after it answers.
+    assert _slots_come_free(reverification._ENGINES[engine].slots)
 
 
 # ---------------------------------------------------------------------------

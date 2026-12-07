@@ -12,10 +12,10 @@ Only an engine that decides a statement from the statement and its declared
 inputs, with no model in the path, can be run again: maths, code and SQL.
 The inputs are those of the engine's ``/verify`` route besides the
 statement, with the same defaults. They are not signed, and need not be:
-where the engine reads an input, the ``proof_ref`` covers it, so another
-value gives another ``proof_ref``. (The maths context plays no part in the
-verdict of a statement with "=", the only maths verdict that is VERIFIED:
-any context reproduces the same result.)
+what counts is whether the engine, given them, reproduces the verdict and
+its ``proof_ref``. Inputs that lead it to another result do not; inputs it
+reads the same way ("py" for "python", or any maths context for a statement
+with "=", whose verdict does not depend on it) reproduce the same result.
 """
 
 from __future__ import annotations
@@ -89,7 +89,15 @@ class Reverification:
         return self.outcome == REPRODUCED
 
     def to_dict(self) -> dict[str, str]:
-        return {"engine": self.engine, "outcome": self.outcome}
+        """For the record. With a reproduced result, ``engine_admission`` is
+        what the admission rule says of the engine's fresh result, kept
+        apart from the document's own admission, which also needs the
+        token's."""
+        recorded = {"engine": self.engine, "outcome": self.outcome}
+        if self.reproduced:
+            decision = AdmissionDecision.ADMIT if self.admitted else AdmissionDecision.BLOCKED
+            recorded["engine_admission"] = decision.value
+        return recorded
 
 
 def _code_threads() -> ThreadPoolExecutor:

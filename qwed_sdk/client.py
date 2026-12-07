@@ -262,8 +262,9 @@ class QWEDClient:
         ``engine_inputs`` are what the engine had besides the statement, as
         its ``/verify`` route takes them: ``{"schema_ddl": ..., "dialect":
         ...}`` for SQL (the schema is required), ``{"language": ...}`` for
-        code, ``{"context": ...}`` for maths. Other inputs than the answer
-        was verified with give BLOCKED.
+        code, ``{"context": ...}`` for maths. Inputs with which the engine
+        does not reproduce the answer's verdict and ``proof_ref`` give
+        BLOCKED.
 
         The document returned is spec v1.1, signed by the server: its
         ``attestation`` is what validate_verification_context and
@@ -817,8 +818,9 @@ class QWEDAsyncClient:
         ``engine_inputs`` are what the engine had besides the statement, as
         its ``/verify`` route takes them: ``{"schema_ddl": ..., "dialect":
         ...}`` for SQL (the schema is required), ``{"language": ...}`` for
-        code, ``{"context": ...}`` for maths. Other inputs than the answer
-        was verified with give BLOCKED.
+        code, ``{"context": ...}`` for maths. Inputs with which the engine
+        does not reproduce the answer's verdict and ``proof_ref`` give
+        BLOCKED.
 
         The document returned is spec v1.1, signed by the server: its
         ``attestation`` is what validate_verification_context and
