@@ -118,8 +118,9 @@ def test_with_pinned_keys_the_forged_answer_is_refused_and_no_keys_are_fetched(s
         QWEDClient(api_key="k", base_url="https://qwed.example.com", jwks=_jwks_of(server)), _jwks_of(attacker), requests,
     )
 
+    answer_of_attacker = _answer(attacker)
     with pytest.raises(KeyMismatchError):
-        client.verify_attestation(_answer(attacker))
+        client.verify_attestation(answer_of_attacker)
     assert client.verify_attestation(_answer(server)), "the real server's answer verifies"
     assert requests == [], "pinned keys are never replaced by fetched ones"
 
@@ -128,8 +129,9 @@ def test_the_async_client_pins_keys_too(server, attacker):
     async def run():
         client = QWEDAsyncClient(api_key="k", base_url="https://qwed.example.com", jwks=_jwks_of(server))
         assert await client.verify_attestation(_answer(server))
+        answer_of_attacker = _answer(attacker)
         with pytest.raises(KeyMismatchError):
-            await client.verify_attestation(_answer(attacker))
+            await client.verify_attestation(answer_of_attacker)
         # No connection was opened: the client was never entered.
         assert client._client is None
 
@@ -170,8 +172,9 @@ def test_the_pinned_keys_are_a_copy(server, attacker):
     held["keys"].append({"kty": "EC"})
 
     assert client.verify_attestation(_answer(server))
+    answer_of_attacker = _answer(attacker)
     with pytest.raises(KeyMismatchError):
-        client.verify_attestation(_answer(attacker))
+        client.verify_attestation(answer_of_attacker)
 
 
 def test_the_keys_get_jwks_gives_are_a_copy_too(server, attacker):
@@ -184,8 +187,9 @@ def test_the_keys_get_jwks_gives_are_a_copy_too(server, attacker):
 
     assert client.get_jwks() == _jwks_of(server)
     assert client.verify_attestation(_answer(server))
+    answer_of_attacker = _answer(attacker)
     with pytest.raises(KeyMismatchError):
-        client.verify_attestation(_answer(attacker))
+        client.verify_attestation(answer_of_attacker)
 
 
 def test_the_async_clients_keys_are_a_copy_too(server, attacker):
@@ -193,8 +197,9 @@ def test_the_async_clients_keys_are_a_copy_too(server, attacker):
         client = QWEDAsyncClient(api_key="k", base_url="https://qwed.example.com", jwks=_jwks_of(server))
         (await client.get_jwks())["keys"][:] = _jwks_of(attacker)["keys"]
         assert await client.verify_attestation(_answer(server))
+        answer_of_attacker = _answer(attacker)
         with pytest.raises(KeyMismatchError):
-            await client.verify_attestation(_answer(attacker))
+            await client.verify_attestation(answer_of_attacker)
 
     asyncio.run(run())
 
@@ -368,8 +373,9 @@ def test_a_client_makes_no_request_for_keys_it_would_get_in_the_clear(server, ba
     requests = []
     client = _serving(QWEDClient(api_key="k", base_url=base_url), _jwks_of(server), requests)
 
+    answer_of_server = _answer(server)
     with pytest.raises(InsecureKeyFetchError, match="plain http"):
-        client.verify_attestation(_answer(server))
+        client.verify_attestation(answer_of_server)
     with pytest.raises(InsecureKeyFetchError):
         client.get_jwks()
     with pytest.raises(InsecureKeyFetchError):
@@ -413,8 +419,9 @@ def test_the_async_client_makes_no_request_in_the_clear_either(server):
                 raise AssertionError("a request was made")
 
             client._client.get = get
+            answer_of_server = _answer(server)
             with pytest.raises(InsecureKeyFetchError):
-                await client.verify_attestation(_answer(server))
+                await client.verify_attestation(answer_of_server)
             with pytest.raises(InsecureKeyFetchError):
                 await client.get_jwks(refresh=True)
 
