@@ -299,3 +299,40 @@ def test_a_second_format_of_a_type_is_listed_beside_the_first():
         assert key_algorithm({"kty": "EC", "crv": "P-384"}) == "ES384"
         assert key_algorithm({"kty": "EC", "crv": "P-256"}) == "ES256"
     assert algorithms_of(TOKEN_TYPE) == ["ES256"]
+
+
+# ---------------------------------------------------------------------------
+# The Python SDK reads the format too (spec v1.1 section 7)
+# ---------------------------------------------------------------------------
+
+def _jwks(service):
+    return {"keys": [{**key, "alg": "ES256", "use": "sig"} for key in service.get_issuer_info()["public_keys"]]}
+
+
+def test_the_sdk_lists_the_servers_formats():
+    from qwed_sdk import attestation as sdk
+
+    assert sdk._FORMAT_ALGORITHMS == {name: known.algorithm for name, known in FORMATS.items()}
+
+
+@pytest.mark.parametrize("version", OTHER_VERSIONS, ids=repr)
+def test_the_sdk_refuses_a_verdicts_token_of_another_format(service, version):
+    from qwed_sdk.attestation import AttestationError, verify_attestation
+
+    token = _verdict_token()
+    claims = _claims(service, token)
+    qwed = {name: value for name, value in {**claims["qwed"], "version": version}.items() if value is not None}
+    forged = _signed_by_the_service(service, {**claims, "qwed": qwed}, TOKEN_TYPE)
+
+    assert verify_attestation(token, _jwks(service), proof_ref=PROOF)["qwed"]["version"] == "1.0"
+    with pytest.raises(AttestationError, match="format this client does not know"):
+        verify_attestation(forged, _jwks(service), proof_ref=PROOF)
+
+
+def test_the_sdk_holds_a_token_to_its_formats_algorithm(service):
+    from qwed_sdk import attestation as sdk
+
+    token = _verdict_token()
+    other = patch.dict(sdk._FORMAT_ALGORITHMS, {(TOKEN_TYPE, "1.0"): "ES512"})
+    with other, pytest.raises(sdk.AttestationError, match="format's algorithm"):
+        sdk.verify_attestation(token, _jwks(service), proof_ref=PROOF)

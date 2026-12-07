@@ -101,6 +101,8 @@ in place of the v1.0 schema for v1.1 documents, and:
 2. When it verifies a v1.1 document, it performs every check in §4 and fails
    closed on any failure.
 3. It never accepts a verdict's attestation as a document's, nor the reverse.
+4. It refuses an attestation whose `typ` and `qwed.version` name a format it
+   does not know (§7).
 
 ## 7. Formats and algorithms
 
@@ -123,6 +125,5 @@ key, and SHA-256 (the `sha256:` tag of every hash reference).
 
 This section adds no requirement to an attestation that §2 to §4 already
 describe: it says how the format is named, so that a later version can use
-another algorithm without changing what this one means. Checking the format
-is not yet a conformance requirement (§6): it becomes one in the revision in
-which every QWED verifier, the SDKs included, makes the check.
+another algorithm without changing what this one means. The check of the
+format is a conformance requirement (§6, point 4).

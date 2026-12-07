@@ -759,6 +759,31 @@ func TestTheClientChecksTheAttestedAdmission(t *testing.T) {
 	}
 }
 
+func TestVerifyAttestationRefusesATokenOfAnotherFormat(t *testing.T) {
+	// #736: a good signature, and a qwed.version this client does not know.
+	key := newTestKey(t)
+	if _, err := VerifyAttestation(sign(t, key.private, defaultHeader(), testClaims(nil), false), key.jwks, testProof, AttestationOptions{}); err != nil {
+		t.Fatalf("the control, version 1.0: %v", err)
+	}
+	versions := map[string]interface{}{
+		"a later version": "2.0", "a document's version": "1.1", "without its minor part": "1",
+		"with a zero more": "1.00", "with a v": "v1.0", "with a trailing space": "1.0 ", "empty": "",
+		"a number": 1.0, "a list": []string{"1.0"}, "null": nil,
+	}
+	for name, version := range versions {
+		claims := testClaims(nil)
+		claims["qwed"].(map[string]interface{})["version"] = version
+		_, err := VerifyAttestation(sign(t, key.private, defaultHeader(), claims, false), key.jwks, testProof, AttestationOptions{})
+		if !errors.Is(err, ErrAttestation) {
+			t.Fatalf("%s: want a refusal, got %v", name, err)
+		}
+	}
+	missing := testClaims(nil)
+	delete(missing["qwed"].(map[string]interface{}), "version")
+	_, err := VerifyAttestation(sign(t, key.private, defaultHeader(), missing, false), key.jwks, testProof, AttestationOptions{})
+	mustReject(t, err, ErrAttestation, "format this client does not know")
+}
+
 func TestVerifyAttestationChecksAnAdmissionGivenToIt(t *testing.T) {
 	key := newTestKey(t)
 	token := sign(t, key.private, defaultHeader(), withAdmission("BLOCKED"), false)

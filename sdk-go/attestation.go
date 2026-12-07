@@ -51,6 +51,9 @@ const (
 	// JWKSPath is where a QWED server publishes its attestation keys.
 	JWKSPath  = "/.well-known/jwks.json"
 	tokenType = "qwed-attestation+jwt"
+	// A token's format is named by its typ and its qwed.version, and names
+	// its one algorithm, ES256, which is checked before any key is used (#736).
+	tokenVersion = "1.0"
 
 	// How long a fetched JWKS is reused, as the server's Cache-Control says.
 	jwksMaxAge = 5 * time.Minute
@@ -310,6 +313,10 @@ func VerifyAttestation(token string, jwks *JWKS, proofRef string, opts Attestati
 	}
 	if claims.NotBefore != nil && current.Add(opts.Leeway).Before(time.Unix(*claims.NotBefore, 0)) {
 		return nil, rejected("attestation is not yet valid (nbf)")
+	}
+	// A format this client does not know is refused (#736).
+	if claims.QWED.Version != tokenVersion {
+		return nil, rejected("attestation is of a format this client does not know")
 	}
 	if claims.QWED.Result.Status != string(StatusVerified) {
 		return nil, rejected("attestation does not attest a VERIFIED result")

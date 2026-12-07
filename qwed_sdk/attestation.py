@@ -45,6 +45,10 @@ DEFAULT_ISSUER = "did:qwed:node:local"
 TOKEN_TYPE = "qwed-attestation+jwt"
 CONTEXT_TOKEN_TYPE = "qwed-context+jwt"
 JWKS_PATH = "/.well-known/jwks.json"
+# A token's format is named by its typ and its qwed.version, and names the
+# one algorithm a token of that format may have (spec v1.1 section 7, #736).
+# The same list as the server's qwed_new.core.attestation_formats.
+_FORMAT_ALGORITHMS = {(TOKEN_TYPE, "1.0"): "ES256", (CONTEXT_TOKEN_TYPE, "1.1"): "ES256"}
 _NOT_A_JWT = "attestation is not a JWT"
 
 
@@ -181,6 +185,16 @@ def _verified_claims(
     # not refuse them itself, and the floor is 2.8 (#517 review).
     if "crit" in header:
         raise AttestationError("token names a critical header extension this client does not support")
+    # The verified typ and qwed.version name the token's format. A format
+    # this client does not know is refused, and the token is held to the one
+    # algorithm its format names: nothing is negotiated (#736).
+    qwed = decoded["payload"].get("qwed")
+    version = qwed.get("version") if isinstance(qwed, Mapping) else None
+    algorithm = _FORMAT_ALGORITHMS.get((token_type, version)) if isinstance(version, str) else None
+    if algorithm is None:
+        raise AttestationError("attestation is of a format this client does not know")
+    if header.get("alg") != algorithm:
+        raise AttestationError("attestation is not signed with its format's algorithm")
     return decoded["payload"]
 
 
