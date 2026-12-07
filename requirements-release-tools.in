@@ -1,3 +1,7 @@
 # What builds and checks the PyPI package in publish.yml (#739).
 build
 twine
+# The build backend, as pyproject.toml's [build-system] pins it. publish.yml
+# builds with --no-isolation, so the backend and what it installs come from
+# this lock and not from a download made during the build.
+hatchling==1.33.0

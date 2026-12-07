@@ -66,6 +66,20 @@ def test_the_pypi_build_installs_its_tools_by_hash_and_leaves_pip_alone():
     assert commands == ["python -m pip install --require-hashes -r requirements-release-tools.txt"]
 
 
+def test_the_package_is_built_with_the_backend_from_the_lock():
+    """An isolated build downloads its own backend, by version and not by
+    hash. The lock has the backend pyproject.toml names, and the build uses
+    what is installed."""
+    workflow = yaml.safe_load(_text(WORKFLOWS / "publish.yml"))
+    builds = [str(step.get("run", "")).strip() for step in workflow["jobs"]["build"]["steps"] if "-m build" in str(step.get("run", ""))]
+    backend = re.search(r'requires = \["([^"]+)"\]', _text(ROOT / "pyproject.toml")).group(1)
+    name, version = backend.split("==")
+    locked = {name: version for name, version, _hashes in _requirements(_text(ROOT / "requirements-release-tools.txt"))}
+
+    assert builds == ["python -m build --no-isolation"]
+    assert locked[name] == version
+
+
 def _requirements(text):
     """Each requirement of a lock file: (name, version, hashes)."""
     found = []
@@ -171,29 +185,64 @@ def test_every_action_of_the_image_job_is_pinned_by_commit():
             assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
 
 
-def _identity_pattern():
-    """The identity SECURITY.md tells a user to require, as cosign reads it
-    (RE2: ``$`` is the end of the text, not before a final newline)."""
-    found = re.search(r"--certificate-identity-regexp '\^(.+)\$'", _text(ROOT / "SECURITY.md"))
-    assert found
-    return re.compile(found.group(1))
+SIGNING_STEPS = ["Install cosign", "Sign the image", "Attest the SBOM", "Attest the build provenance"]
+
+
+def test_a_manual_run_on_a_tag_signs_nothing():
+    """It skips the eval gate, and its certificate would read as the
+    release's: same workflow, same tag."""
+    by_name = {step.get("name"): step for step in _publish_job()["steps"]}
+    condition = "${{ github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') }}"
+
+    for name in SIGNING_STEPS:
+        assert by_name[name]["if"] == condition, name
+
+
+def _documented_check():
+    """The cosign command SECURITY.md gives, as its options."""
+    text = _text(ROOT / "SECURITY.md")
+    block = text[text.index("cosign verify"):]
+    block = block[:block.index("```")]
+    return re.sub(r"\\\r?\n", " ", block)
 
 
 WORKFLOW = "https://github.com/QWED-AI/qwed-verification/.github/workflows/docker-publish.yml"
 
-NOT_A_RELEASE = {
+
+def _identity_for(version):
+    """The identity the documented command requires for ``version``: an
+    exact text, which cosign compares whole."""
+    found = re.search(r'--certificate-identity "([^"]+)"', _documented_check())
+    assert found
+    return found.group(1).replace("$VERSION", version)
+
+
+def test_the_documented_check_requires_the_exact_identity_the_trigger_and_the_issuer():
+    check = _documented_check()
+
+    assert "--certificate-identity-regexp" not in check, "a pattern that fits any version lets an older image verify"
+    assert _identity_for("14.1.0") == WORKFLOW + "@refs/tags/v14.1.0"
+    assert "--certificate-github-workflow-trigger release" in check
+    assert "--certificate-oidc-issuer https://token.actions.githubusercontent.com" in check
+    assert 'docker.io/qwedai/qwed-verification:$VERSION' in check, "the tag checked is the version in the identity"
+
+
+NOT_THIS_RELEASE = {
+    "an older release": WORKFLOW + "@refs/tags/v14.0.1",
+    "a newer release": WORKFLOW + "@refs/tags/v14.1.1",
+    "the next major": WORKFLOW + "@refs/tags/v15.1.0",
+    "a version that only starts the same": WORKFLOW + "@refs/tags/v14.1.01",
+    "a version that only ends the same": WORKFLOW + "@refs/tags/v114.1.0",
     "main": WORKFLOW + "@refs/heads/main",
-    "a branch named like a tag": WORKFLOW + "@refs/heads/v14.1.0",
+    "a branch named like the tag": WORKFLOW + "@refs/heads/v14.1.0",
     "a pull request": WORKFLOW + "@refs/pull/1/merge",
-    "a tag that is not a version": WORKFLOW + "@refs/tags/latest",
     "a version with something after it": WORKFLOW + "@refs/tags/v14.1.0-evil",
     "a version with a path after it": WORKFLOW + "@refs/tags/v14.1.0/x",
-    "two parts": WORKFLOW + "@refs/tags/v14.1",
     "no v": WORKFLOW + "@refs/tags/14.1.0",
     "the Go SDK's tag": WORKFLOW + "@refs/tags/sdk-go/v14.1.0",
     "a trailing newline": WORKFLOW + "@refs/tags/v14.1.0" + NL,
     "a trailing space": WORKFLOW + "@refs/tags/v14.1.0 ",
-    "fullwidth digits": WORKFLOW + "@refs/tags/v" + chr(0xFF11) + ".0.0",
+    "fullwidth digits": WORKFLOW + "@refs/tags/v" + chr(0xFF11) + chr(0xFF14) + ".1.0",
     "another workflow": WORKFLOW.replace("docker-publish.yml", "ci.yml") + "@refs/tags/v14.1.0",
     "a workflow whose name only ends the same": WORKFLOW.replace("docker-publish.yml", "x-docker-publish.yml")
     + "@refs/tags/v14.1.0",
@@ -202,22 +251,22 @@ NOT_A_RELEASE = {
     "another owner": WORKFLOW.replace("QWED-AI/", "QWED-AI-evil/") + "@refs/tags/v14.1.0",
     "the owner in lower case": WORKFLOW.replace("QWED-AI", "qwed-ai") + "@refs/tags/v14.1.0",
     "another host that starts the same": WORKFLOW.replace("github.com", "github.com.evil.example") + "@refs/tags/v14.1.0",
-    "a host where a dot is any character": WORKFLOW.replace("github.com", "githubXcom") + "@refs/tags/v14.1.0",
     "http": WORKFLOW.replace("https://", "http://") + "@refs/tags/v14.1.0",
     "something before it": "x" + WORKFLOW + "@refs/tags/v14.1.0",
-    "the identity inside a longer one": "https://evil.example/?" + WORKFLOW + "@refs/tags/v14.1.0",
     "empty": "",
 }
 
 
-@pytest.mark.parametrize("tag", ["v14.1.0", "v15.0.0", "v0.0.1", "v100.20.3"])
-def test_the_documented_identity_is_a_releases(tag):
-    assert _identity_pattern().fullmatch(WORKFLOW + "@refs/tags/" + tag)
+@pytest.mark.parametrize("identity", NOT_THIS_RELEASE.values(), ids=NOT_THIS_RELEASE.keys())
+def test_the_documented_identity_is_no_other_build_and_no_other_version(identity):
+    assert identity != _identity_for("14.1.0")
 
 
-@pytest.mark.parametrize("identity", NOT_A_RELEASE.values(), ids=NOT_A_RELEASE.keys())
-def test_the_documented_identity_is_no_other_build(identity):
-    assert _identity_pattern().fullmatch(identity) is None
+@pytest.mark.parametrize("version", ["14.1.0", "15.0.0", "0.0.1"])
+def test_the_identity_of_a_version_is_the_tag_its_release_runs_on(version):
+    """A release's tag is v and its version (docker-publish.yml reads the
+    version from it with type=semver), and the workflow runs on that tag."""
+    assert _identity_for(version) == WORKFLOW + "@refs/tags/v" + version
 
 
 def test_the_kubernetes_example_says_to_verify_and_pin_the_digest():

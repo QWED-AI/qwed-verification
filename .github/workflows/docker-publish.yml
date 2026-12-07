@@ -124,20 +124,28 @@ jobs:
       # digest is signed here with a certificate that names this workflow
       # and ref, and the SBOM and the build provenance are attached to it
       # as signed attestations. SECURITY.md says how to verify them.
+      #
+      # A manual run on a tag signs nothing: it has not passed the eval
+      # gate, and a certificate for a run on refs/tags/vX.Y.Z would read as
+      # that release's. (Its image has only a sha- tag, and no signature.)
       - name: Install cosign
+        if: ${{ github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign the image
+        if: ${{ github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') }}
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
         run: cosign sign --yes "$IMAGE"
 
       - name: Attest the SBOM
+        if: ${{ github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') }}
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
         run: cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
 
       - name: Attest the build provenance
+        if: ${{ github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: index.docker.io/${{ env.IMAGE_NAME }}

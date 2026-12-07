@@ -15,14 +15,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     put another image behind a tag. Each pushed digest is now signed with
     keyless cosign: the certificate names the workflow and the ref that
     built it. The SBOM and the build provenance are attached to the image
-    as signed attestations. `SECURITY.md` says how to verify them. Images
-    of 14.0.0 and earlier are not signed.
+    as signed attestations. `SECURITY.md` says how to verify them: with
+    the exact identity of the version's tag, so an older signed image
+    behind a newer tag does not verify, and the `release` trigger. A
+    manual run on a tag, which the eval gate does not cover, signs
+    nothing. Images of 14.0.0 and earlier are not signed.
   - **`pip` and `wheel` in the images** were upgraded to whatever was
     newest at build time. They are installed by version and hash
     (`requirements-image-tools.txt`), like every other install there.
   - **`build` and `twine`** in the PyPI build were installed unpinned, and
-    `pip` upgraded. They and everything they install are pinned by hash
-    (`requirements-release-tools.txt`); `pip` is the runner's.
+    `pip` upgraded. They, the build backend and everything they install
+    are pinned by hash (`requirements-release-tools.txt`), and the package
+    is built without an isolated environment, which downloaded its own
+    backend. `pip` is the runner's.
   - **`crosshair-tool`** in the sandbox image was pinned by version alone;
     it and everything it installs are pinned by hash.
   - **`go mod verify || true`** could not fail. It can.

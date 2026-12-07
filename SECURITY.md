@@ -70,20 +70,33 @@ built it and the ref it ran on. No signing key is stored anywhere. Check a
 release's image with [cosign](https://docs.sigstore.dev/cosign/):
 
 ```bash
-cosign verify docker.io/qwedai/qwed-verification:<version> \
+VERSION=14.1.0   # the release you mean to run
+cosign verify "docker.io/qwedai/qwed-verification:$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/QWED-AI/qwed-verification/\.github/workflows/docker-publish\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
+  --certificate-identity "https://github.com/QWED-AI/qwed-verification/.github/workflows/docker-publish.yml@refs/tags/v$VERSION" \
+  --certificate-github-workflow-trigger release
 ```
+
+Each of the three options decides something:
+
+- **The identity is exact, and names the version.** It is the workflow that
+  built the image and the tag it ran on. With a pattern that fits any
+  version, an older signed image put behind a newer tag would verify.
+- **The trigger is `release`.** The workflow can also be run by hand on a
+  tag; such a run has not passed the release's eval gate, and it does not
+  sign what it builds.
+- **The issuer is GitHub's**, so the certificate was issued to a GitHub
+  Actions run.
 
 It prints the digest it verified. Run, or pin, the image by that digest
 (`...qwed-verification:<version>@sha256:<digest>`): a tag can be moved, a
-digest cannot. An image whose signature does not verify with this identity was
-not built by this repository's release workflow.
+digest cannot. An image whose signature does not verify with these options
+was not built by this repository's release workflow for that version.
 
-- **`latest` and `sha-` tags** are built from `main`; their identity ends in
-  `@refs/heads/main`.
+- **`latest` and `sha-` tags** are built from `main`: their identity ends in
+  `@refs/heads/main`, and their trigger is `push`.
 - **The SBOM** is attached to the image as a signed attestation:
-  `cosign verify-attestation --type spdxjson` with the same two
+  `cosign verify-attestation --type spdxjson` with the same three
   `--certificate` options.
 - **The build provenance:**
   `gh attestation verify oci://docker.io/qwedai/qwed-verification:<version> --repo QWED-AI/qwed-verification`.
