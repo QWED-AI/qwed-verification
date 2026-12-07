@@ -6,6 +6,18 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Removed
+
+- **The unused `qwed/` directory, with its HS256 `AttestationGuard` (#740).**
+  `qwed/guards/attestation_guard.py` signed "attestations" with HS256 and a
+  shared secret (`QWED_ATTESTATION_SECRET`), with no expiry, `proof_ref` or
+  admission. Nothing used it: the server and the SDKs attest with ES256
+  (`qwed_new.core.attestation`), and the directory was never in a package,
+  so no installation had it. With a shared secret, whoever can check a
+  token can also make one, and the class could be taken by its name for
+  QWED's attestation. The two other files there, `DisclaimerGuard` and
+  `SACChunker`, were unused and unpackaged too, and go with it.
+
 ## [14.0.0] - 2026-12-07
 
 A major release. It fixes one advisory found in the project's own review:
