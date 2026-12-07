@@ -233,6 +233,35 @@ def test_a_zone_name_of_a_derived_text_type_is_refused():
         _dataset_fingerprint(_one_cell(named))
 
 
+def test_periods_dates_times_and_complex_numbers_are_fingerprinted_by_value():
+    cells = [
+        pd.Period("2026-01", freq="M"), pd.Period("2026-02", freq="M"), pd.Period("2026-01-01", freq="D"),
+        datetime.date(2026, 1, 15), datetime.date(2026, 1, 16),
+        datetime.time(12, 0), datetime.time(12, 0, tzinfo=datetime.timezone.utc),
+        complex(1, 2), complex(1, -2), complex(float("nan"), 0.0), 1.0,
+        "2026-01", "2026-01-15", "12:00:00",
+    ]
+
+    assert len({_dataset_fingerprint(_one_cell(cell)) for cell in cells}) == len(cells)
+    assert _dataset_fingerprint(_one_cell(complex(1, 2))) == _dataset_fingerprint(_one_cell(complex(1.0, 2.0)))
+
+
+def test_pytz_zones_are_written_by_name_or_by_offset():
+    pytz = pytest.importorskip("pytz")
+    noon = datetime.datetime(2026, 1, 15, 12, 0)  # noqa: DTZ001 - the zone is set below
+    cells = [
+        pytz.timezone("Europe/London").localize(noon),
+        pytz.timezone("Europe/Lisbon").localize(noon),
+        pytz.utc.localize(noon),
+        noon.replace(tzinfo=pytz.FixedOffset(60)),
+        noon.replace(tzinfo=pytz.FixedOffset(120)),
+    ]
+
+    assert len({_dataset_fingerprint(_one_cell(cell)) for cell in cells}) == len(cells)
+    again = pytz.timezone("Europe/London").localize(noon)
+    assert _dataset_fingerprint(_one_cell(again)) == _dataset_fingerprint(_one_cell(cells[0]))
+
+
 def test_a_numpy_record_makes_the_dataset_unfingerprintable():
     """Its plain value has no field names, and the text of its type depends
     on numpy's print settings."""
