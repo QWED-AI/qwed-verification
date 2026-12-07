@@ -417,6 +417,7 @@ from qwed_new.core.attestation_formats import (  # noqa: E402
     algorithms_of,
     format_of,
     hash_reference_pattern,
+    is_audience,
     verifier_version_of,
 )
 
@@ -436,10 +437,19 @@ def _is_of_a_known_format(header: Dict[str, Any], claims: Dict[str, Any], token_
         token_format = format_of(token_type, version)
     except UnknownAttestationFormat:
         return False
-    # A verdict's 1.1 token says which QWED version decided it (#734).
-    if token_format is VERDICT_V1_1 and verifier_version_of(qwed_claims.get("verifier_version")) is None:
+    # A verdict's 1.1 token says which QWED version decided it, and an
+    # audience it names is a well-formed one (#734).
+    if token_format is VERDICT_V1_1 and not _signs_version_and_audience(qwed_claims):
         return False
     return header.get("alg") == token_format.algorithm
+
+
+def _signs_version_and_audience(qwed_claims: Dict[str, Any]) -> bool:
+    """Whether a 1.1 verdict token's claims name a well-formed verifier
+    version and, where they name an audience at all, a well-formed one."""
+    if verifier_version_of(qwed_claims.get("verifier_version")) is None:
+        return False
+    return "audience" not in qwed_claims or is_audience(qwed_claims["audience"])
 _CONTEXT_ADMISSIONS = frozenset({"ADMIT", "DENY"})
 
 
@@ -637,6 +647,7 @@ class AttestationService:
         proof_hash: Optional[str] = None,
         store: bool = True,
         admission: str | None = None,
+        audience: str | None = None,
     ) -> Attestation:
         """
         Create a signed attestation for a verification result.
@@ -688,6 +699,11 @@ class AttestationService:
             "query_hash": self._hash_content(original_query),
             **self._binding_claims(verification_result, proof_data, proof_hash, admission),
         }
+
+        # Who the token is issued for (#734); None for a caller with no
+        # organisation, whose token then names no audience.
+        if audience is not None:
+            qwed_claims["audience"] = audience
 
         if chain_id:
             qwed_claims["chain_id"] = chain_id
@@ -758,6 +774,8 @@ class AttestationService:
             raise ValueError("attestation payload names no known format") from None
         if token_format is VERDICT_V1_1 and verifier_version_of(qwed_claims.get("verifier_version")) is None:
             raise ValueError("attestation payload names no verifier version")
+        if token_format is VERDICT_V1_1 and "audience" in qwed_claims and not is_audience(qwed_claims["audience"]):
+            raise ValueError("attestation payload names an audience that is not one")
         algorithm = token_format.algorithm
 
         key_pair = self._ensure_key_pair()
@@ -1006,6 +1024,7 @@ def create_verification_attestation(
     proof_data: Optional[str] = None,
     proof_hash: Optional[str] = None,
     admission: str | None = None,
+    audience: str | None = None,
 ) -> AttestationResult:
     """Create a signed attestation for a verification result.
 
@@ -1103,7 +1122,8 @@ def create_verification_attestation(
         # and not returned (#319), so keeping it would only grow memory with
         # every VERIFIED response (#320).
         attestation = service.create_attestation(
-            result, query, proof_data, proof_hash=proof_hash, store=False, admission=admission
+            result, query, proof_data, proof_hash=proof_hash, store=False, admission=admission,
+            audience=audience,
         )
         return AttestationResult(
             status=AttestationStatus.ISSUED,

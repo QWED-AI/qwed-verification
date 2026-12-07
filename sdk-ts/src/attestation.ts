@@ -47,6 +47,21 @@ function versionParts(value: unknown): [number, number, number] | undefined {
 }
 
 /**
+ * Throw AttestationError unless the verified `claims` name `audience` as who
+ * the token was issued for (`qwed.audience`, #734). The two are compared as
+ * written; a token that names no audience is refused.
+ */
+export function checkAudience(claims: AttestationClaims | undefined, audience: string): void {
+    requireAudience(claims?.qwed?.audience, audience);
+}
+
+function requireAudience(signed: unknown, audience: unknown): void {
+    if (typeof audience !== 'string' || audience.length === 0 || typeof signed !== 'string' || signed !== audience) {
+        throw new AttestationError('attestation was issued for another audience (audience differs)');
+    }
+}
+
+/**
  * Throw AttestationError unless the verified `claims` sign a QWED version of
  * at least `minimum` ("X.Y.Z", #734). A token that signs no version is
  * refused, and so is a `minimum` that is not a version, so that a mistyped
@@ -138,6 +153,12 @@ export interface VerifyAttestationOptions {
      * token that signs no version is refused.
      */
     minVerifierVersion?: string;
+    /**
+     * When given ("org:" and the organisation's number), who the token must
+     * have been issued for (`qwed.audience`, #734). A token that names no
+     * audience is refused.
+     */
+    audience?: string;
     issuer?: string;
     /** Clock skew allowed on expiry, in seconds. */
     leewaySeconds?: number;
@@ -304,7 +325,7 @@ export async function verifyAttestation(
 
     const qwed = claims.qwed as
         {
-            version?: unknown; verifier_version?: unknown; result?: { status?: unknown };
+            version?: unknown; verifier_version?: unknown; audience?: unknown; result?: { status?: unknown };
             proof_hash?: unknown; query_hash?: unknown;
         } | undefined;
     // A format this client does not know is refused (#736).
@@ -317,6 +338,9 @@ export async function verifyAttestation(
     }
     if (options.minVerifierVersion !== undefined) {
         requireVersionAtLeast(qwed.verifier_version, options.minVerifierVersion);
+    }
+    if (options.audience !== undefined) {
+        requireAudience(qwed.audience, options.audience);
     }
     if (qwed.result?.status !== 'VERIFIED') {
         throw new AttestationError('attestation does not attest a VERIFIED result');

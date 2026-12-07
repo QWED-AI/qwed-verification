@@ -39,6 +39,7 @@ export {
     UnknownKeyError,
     verifyAttestation,
     checkAdmission,
+    checkAudience,
     checkVerifierVersion,
     statementHash,
     DEFAULT_ISSUER,

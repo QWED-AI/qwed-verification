@@ -320,6 +320,7 @@ class BatchVerificationService:
                 dr,
                 engine="natural_language",
                 query=item.query,
+                organization_id=organization_id,
                 admission=natural_language_admission,
             )
             # As /verify/natural_language: the verdict covers the translated
@@ -339,6 +340,7 @@ class BatchVerificationService:
                 dr,
                 engine="logic",
                 query=item.query,
+                organization_id=organization_id,
                 admission=natural_language_admission,
             )
             # As /verify/logic: the verdict covers the constraints an LLM
@@ -352,7 +354,7 @@ class BatchVerificationService:
             # not block the event loop (#391) or other routes' threads.
             from qwed_new.core.math_worker import run_in_math_thread
 
-            return await run_in_math_thread(self._verify_batch_math, item)
+            return await run_in_math_thread(self._verify_batch_math, item, organization_id)
 
         elif item.verification_type == VerificationType.CODE:
             from qwed_new.core.code_verifier import CodeVerifier
@@ -363,7 +365,7 @@ class BatchVerificationService:
                     item.query,
                     language=item.params.get("language", "python")
                 )
-                dr = attest_and_enforce(result, engine="code", query=item.query, admission=admission_decision)
+                dr = attest_and_enforce(result, engine="code", query=item.query, organization_id=organization_id, admission=admission_decision)
                 serialized = dr.to_dict()
                 # Gate on admission like /verify/code: VERIFIED-as-unsafe code
                 # must never be admitted by authority-only consumers (#254).
@@ -382,7 +384,7 @@ class BatchVerificationService:
                     item.params.get("context", "")
                 )
                 item.raw_llm_output = getattr(result, "raw_llm_output", None)
-                return attest_and_enforce(result, engine="fact", query=item.query).to_dict()
+                return attest_and_enforce(result, engine="fact", query=item.query, organization_id=organization_id).to_dict()
 
             return await asyncio.to_thread(_verify_fact)
 
@@ -402,7 +404,7 @@ class BatchVerificationService:
                     schema_ddl,
                     dialect=item.params.get("dialect", "sqlite")
                 )
-                dr = attest_and_enforce(result, engine="sql", query=item.query, admission=admission_decision)
+                dr = attest_and_enforce(result, engine="sql", query=item.query, organization_id=organization_id, admission=admission_decision)
                 serialized = dr.to_dict()
                 # As /verify/sql: a proven-malicious query is VERIFIED but
                 # must not be admitted (#307).
@@ -414,7 +416,7 @@ class BatchVerificationService:
         else:
             raise ValueError(f"Unknown verification type: {item.verification_type}")
 
-    def _verify_batch_math(self, item: BatchItem) -> Dict[str, Any]:
+    def _verify_batch_math(self, item: BatchItem, organization_id: Optional[int] = None) -> Dict[str, Any]:
         """Verify a MATH batch item through the DiagnosticResult + attestation trust boundary (#271).
 
         SymPy runs in a math worker process with a wall-clock limit
@@ -434,7 +436,7 @@ class BatchVerificationService:
         # As /verify/math: a VERIFIED identity is signed and its attestation
         # enforced, and is BLOCKED if signing fails (#271, #320). Admission is
         # decided apart from the verdict, as there (#307).
-        dr = attest_and_enforce(dr, engine="math", query=item.query, admission=admission_decision)
+        dr = attest_and_enforce(dr, engine="math", query=item.query, organization_id=organization_id, admission=admission_decision)
         return merge_diagnostic_result(dr) | {"admission": admission_decision(dr).value}
 
     def get_job(self, job_id: str) -> Optional[BatchJob]:

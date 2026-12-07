@@ -235,6 +235,20 @@ def verifier_version(claims: Mapping[str, Any]) -> tuple[int, int, int] | None:
     return _version_parts(qwed.get("verifier_version")) if isinstance(qwed, Mapping) else None
 
 
+def check_audience(claims: Mapping[str, Any], audience: str) -> None:
+    """Raise AttestationError unless the verified ``claims`` name
+    ``audience`` as who the token was issued for (``qwed.audience``, #734):
+    "org:" and the organisation's number, as the server writes it.
+
+    The two are compared as written. A token that names no audience is
+    refused: it does not show that it was issued for this one.
+    """
+    qwed = claims.get("qwed")
+    signed = qwed.get("audience") if isinstance(qwed, Mapping) else None
+    if not isinstance(audience, str) or not audience or not isinstance(signed, str) or signed != audience:
+        raise AttestationError("attestation was issued for another audience (audience differs)")
+
+
 def check_verifier_version(claims: Mapping[str, Any], minimum: str) -> None:
     """Raise AttestationError unless the verified ``claims`` sign a QWED
     version of at least ``minimum`` ("X.Y.Z").
@@ -268,6 +282,7 @@ def verify_attestation(
     leeway: int = 0,
     admission: str | None = _UNCHECKED,
     min_verifier_version: str | None = None,
+    audience: str | None = None,
 ) -> dict[str, Any]:
     """Verify ``token`` as the attestation of the answer whose ``proof_ref``
     is given, and return its claims; raise AttestationError otherwise.
@@ -275,6 +290,8 @@ def verify_attestation(
     ``min_verifier_version``, when given ("X.Y.Z"), is the oldest QWED
     version whose verdict is accepted: the token must sign that version or a
     later one (#734). Use it to stop accepting tokens issued before a fix.
+    ``audience``, when given ("org:" and the organisation's number), is who
+    the token must have been issued for; see ``check_audience``.
 
     ``query``, when given, must be the statement the verdict covers.
     ``leeway`` is the clock skew allowed on expiry, in seconds.
@@ -296,6 +313,8 @@ def verify_attestation(
         check_admission(claims, admission)
     if min_verifier_version is not None:
         check_verifier_version(claims, min_verifier_version)
+    if audience is not None:
+        check_audience(claims, audience)
     return claims
 
 

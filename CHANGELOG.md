@@ -32,9 +32,22 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     check of a token or a signed document, and `--issuer` on
     `qwed context validate` and `resolve`. The TypeScript, Go and Rust
     SDKs already take an issuer when they verify.
+  - **`qwed.audience`.** A verdict's token names the organisation whose
+    request the server answered, as `org:` and its number. Every route and
+    every batch item signs it; an organisation that cannot be named gets
+    no token, and so a `BLOCKED` result.
+    - The four SDKs take an audience (`audience`, `Audience` in Go) and
+      refuse a token issued for another organisation, or one that names
+      none. The two are compared as written.
+    - `/verification-context/from-diagnostic` refuses to restate a token
+      that names another organisation than the caller's
+      (`verification_context.attested_for_another_audience`), before any
+      engine runs. A token that names no audience is restated as before.
+    - The claim is under `qwed`, not the registered `aud`: PyJWT refuses a
+      token with an `aud` it was not asked to check, so every released
+      Python SDK would have refused the new tokens.
   - A released SDK (14.0.0 or earlier) accepts the new tokens: it reads no
     `qwed.version`.
-  - Not in this change: an audience (`aud`) for a token.
 
 ### Changed
 

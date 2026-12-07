@@ -232,7 +232,16 @@ claims = client.verify_attestation(result, min_verifier_version="14.0.1")
 client = QWEDClient(api_key="qwed_...", base_url="https://qwed.example.com", issuer="did:web:qwed.example.com")
 ```
 
-The CLI takes the same: `qwed context validate document.json --server https://qwed.example.com --issuer did:web:qwed.example.com`.
+A token also names the organisation it was issued for (`qwed.audience`,
+`org:` and the organisation's number, which you can read from any token the
+server issued to you). A service that is handed tokens can refuse those
+issued for someone else:
+
+```python
+claims = client.verify_attestation(result, audience="org:42")
+```
+
+The CLI takes the issuer too: `qwed context validate document.json --server https://qwed.example.com --issuer did:web:qwed.example.com`.
 
 ### Verification Context documents
 

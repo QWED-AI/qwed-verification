@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from qwed_new.core.attestation import AttestationStatus, create_verification_attestation
+from qwed_new.core.attestation_formats import audience_of_organization
 from qwed_new.core.diagnostics import (
     AdmissionDecision,
     DiagnosticResult,
@@ -69,14 +70,35 @@ def _confidence(dr: DiagnosticResult) -> float:
     return 1.0
 
 
+# An audience no token can carry: signing it fails, and the result is BLOCKED.
+_NO_SUCH_AUDIENCE = "org:"
+
+
+def _audience(organization_id: int | None) -> str | None:
+    """The audience of a token for this organisation; None for none. An ID
+    that cannot be named gives one the service refuses to sign, so the
+    result is blocked and never signed for nobody in particular."""
+    if organization_id is None:
+        return None
+    try:
+        return audience_of_organization(organization_id)
+    except ValueError:
+        return _NO_SUCH_AUDIENCE
+
+
 def attest_and_enforce(
     dr: DiagnosticResult,
     *,
     engine: str,
     query: str,
     admission: AdmissionRule | None = None,
+    organization_id: int | None = None,
 ) -> DiagnosticResult:
     """Sign a VERIFIED result and enforce its attestation as mandatory.
+
+    ``organization_id`` is the organisation whose request this answers: the
+    token names it as its audience (``qwed.audience``, #734). An ID that
+    cannot be named gives no token, and so a BLOCKED result.
 
     The attestation binds the result's status and ``proof_ref`` and what the
     verdict is about (``qwed.query_hash``, see ``_attested_statement``);
@@ -115,6 +137,7 @@ def attest_and_enforce(
         # The proof_ref is already the hash of the evidence: bind it as is.
         proof_hash=dr.proof_ref,
         admission=decision,
+        audience=_audience(organization_id),
     )
     if attestation.status is not AttestationStatus.ISSUED:
         logger.warning(

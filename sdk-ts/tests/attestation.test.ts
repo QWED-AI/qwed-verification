@@ -599,6 +599,40 @@ describe('the attested admission (#321)', () => {
         },
     );
 
+    /** A 1.1 token's claims that name `audience` (none when undefined). */
+    async function withAudience(audience?: unknown) {
+        const base = await withVerifierVersion('14.1.0');
+        return audience === undefined ? base : { ...base, qwed: { ...base.qwed, audience } };
+    }
+
+    it('accepts a token issued for the audience asked, and one with no audience where none is asked', async () => {
+        const { privateKey, jwks } = await keyPair();
+        const mine = await sign(privateKey, await withAudience('org:7'));
+        const anyones = await sign(privateKey, await withAudience());
+
+        const verified = await verifyAttestation(mine, jwks, { proofRef: PROOF, audience: 'org:7' });
+        expect(verified.qwed.audience).toBe('org:7');
+        await expect(verifyAttestation(mine, jwks, { proofRef: PROOF })).resolves.toBeTruthy();
+        await expect(verifyAttestation(anyones, jwks, { proofRef: PROOF })).resolves.toBeTruthy();
+    });
+
+    it.each([
+        ['another organisation', 'org:8', 'org:7'], ['a longer number', 'org:70', 'org:7'],
+        ['a shorter number', 'org:7', 'org:70'], ['a leading zero', 'org:07', 'org:7'],
+        ['upper case', 'ORG:7', 'org:7'], ['a trailing space', 'org:7 ', 'org:7'],
+        ['a newline', 'org:7\n', 'org:7'], ['a zero-width space', 'org:7\u200b', 'org:7'],
+        ['a fullwidth digit', 'org:\uff17', 'org:7'], ['the number alone', '7', 'org:7'],
+        ['a number', 7, 'org:7'], ['a list', ['org:7'], 'org:7'], ['null', null, 'org:7'],
+        ['no audience', undefined, 'org:7'], ['an empty audience asked', 'org:7', ''],
+        ['an empty audience signed and asked', '', ''],
+    ])('refuses a token issued for another audience: %s', async (_name, signed, asked) => {
+        const { privateKey, jwks } = await keyPair();
+        const token = await sign(privateKey, await withAudience(signed));
+
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF, audience: asked as string }))
+            .rejects.toThrow(/another audience/);
+    });
+
     it('checks an admission given to verifyAttestation', async () => {
         const { privateKey, jwks } = await keyPair();
         const token = await signed(privateKey, 'BLOCKED');

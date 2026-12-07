@@ -333,14 +333,14 @@ def test_an_admitted_document_names_the_engine_that_verified_it(fresh_service):
 def test_no_token_names_no_admitting_engine(fresh_service, token):
     # The route asks only once the trust step has accepted a token; without
     # one there is nothing to read, and nothing is admitted.
-    assert _signed_verdict(token) == (None, None)
+    assert _signed_verdict(token) == (None, None, None)
 
 
 def test_only_a_token_that_signs_admit_names_its_engine(fresh_service):
     # The engine is named whatever the token signs, and the admission is as signed.
-    assert _signed_verdict(_token("ADMIT")) == ("stats", "ADMIT")
-    assert _signed_verdict(_token("BLOCKED")) == ("stats", "BLOCKED")
-    assert _signed_verdict(_token()) == ("stats", None)
+    assert _signed_verdict(_token("ADMIT")) == ("stats", "ADMIT", None)
+    assert _signed_verdict(_token("BLOCKED")) == ("stats", "BLOCKED", None)
+    assert _signed_verdict(_token()) == ("stats", None, None)
 
 
 def test_a_token_that_no_longer_verifies_on_the_second_read_fails_loudly(fresh_service, monkeypatch):
