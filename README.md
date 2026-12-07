@@ -90,8 +90,8 @@ Other languages and runtimes:
 
 | | Install | Notes |
 |---|---|---|
-| TypeScript | `npm install @qwed-ai/sdk` | Published on each release; pin a version, e.g. `npm install @qwed-ai/sdk@13.0.2` |
-| Go | `go get github.com/QWED-AI/qwed-verification/sdk-go/v13` | Released under `sdk-go/vX.Y.Z` tags; pin a version, e.g. `@v13.0.2`. From 13.0.0 the module path ends in `/v13` |
+| TypeScript | `npm install @qwed-ai/sdk` | Published on each release; pin a version, e.g. `npm install @qwed-ai/sdk@14.0.0` |
+| Go | `go get github.com/QWED-AI/qwed-verification/sdk-go/v14` | Released under `sdk-go/vX.Y.Z` tags; pin a version, e.g. `@v14.0.0`. From 14.0.0 the module path ends in `/v14` |
 | Rust | `cargo add qwed` | |
 | Docker | `docker pull qwedai/qwed-verification` | The API server on port 8000, from 8.0.0 (earlier tags ran the GitHub Action). It needs `QWED_CORS_ORIGINS`, `API_KEY_SECRET`, `QWED_JWT_SECRET_KEY`, `QWED_API_KEY_LOOKUP_SECRET` and `QWED_AUDIT_SECRET_KEY`; set `QWED_SIGNING_KEY` (an EC P-256 key) too, or attestations stop verifying after a restart or on another replica. With Postgres, Redis and monitoring: `docker compose -f deploy/docker-compose.yml up -d` after filling in `deploy/.env` from `deploy/.env.example`. See [self-hosting](https://docs.qwedai.tech/advanced/self-hosting) |
 
@@ -219,7 +219,7 @@ The Stats engine executes statistical code in a sandbox and returns `UNVERIFIABL
 ## GitHub Action
 
 ```yaml
-- uses: QWED-AI/qwed-verification@v13.0.2
+- uses: QWED-AI/qwed-verification@v14.0.0
   with:
     action: scan-secrets        # or scan-code, verify-shell
     paths: "**/*.py,**/*.env"
