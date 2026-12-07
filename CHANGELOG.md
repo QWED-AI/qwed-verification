@@ -38,9 +38,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   with its kind and length and each label and cell with its type. A cell
   or label with no exact encoding (a list, an array, an object of the
   caller's) makes the dataset unfingerprintable, and the result `BLOCKED`.
-  `verify_stats` runs the code on, and fingerprints, one copy of the frame,
-  so a caller that changes its frame meanwhile cannot make the evidence
-  name other data. A stats
+  `verify_stats` fingerprints one copy of the frame and then runs the code
+  on that copy, so a caller that changes its frame meanwhile cannot make
+  the evidence name other data, and no code runs on a dataset that cannot
+  be fingerprinted. A stats
   result is `UNVERIFIABLE` with no `proof_ref`, and the evidence also lists
   the columns, so nothing was admitted on the old value.
   **Behaviour change:** the value of `dataset_sha256` for a given dataset

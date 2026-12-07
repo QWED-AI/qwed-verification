@@ -29,6 +29,13 @@ def _base():
     return pd.DataFrame({"revenue": [100, 200], "cost": [10, 20]})
 
 
+def _assert_unfingerprintable(frame):
+    """The dataset has no fingerprint; returns the error."""
+    with pytest.raises(DatasetFingerprintError) as raised:
+        _dataset_fingerprint(frame)
+    return raised.value
+
+
 def test_the_issues_datasets():
     a = _base()
     swapped = pd.DataFrame({"cost": [100, 200], "revenue": [10, 20]})
@@ -192,8 +199,7 @@ def test_a_zone_with_no_identity_makes_the_dataset_unfingerprintable(make):
     cell = make(2026, 1, 15, 12, 0, tzinfo=_OwnZone())
     assert "0x" in repr(cell.tzinfo), "its text would differ from one run to the next"
 
-    with pytest.raises(DatasetFingerprintError):
-        _dataset_fingerprint(_one_cell(cell))
+    _assert_unfingerprintable(_one_cell(cell))
 
 
 def test_dateutil_s_utc_and_fixed_zones_have_an_identity_and_its_host_zones_do_not():
@@ -211,8 +217,7 @@ def test_dateutil_s_utc_and_fixed_zones_have_an_identity_and_its_host_zones_do_n
 
     assert len({_dataset_fingerprint(_one_cell(cell)) for cell in cells}) == len(cells)
     assert _dataset_fingerprint(_one_cell(noon.replace(tzinfo=tz.tzutc()))) == _dataset_fingerprint(_one_cell(cells[0]))
-    with pytest.raises(DatasetFingerprintError):
-        _dataset_fingerprint(_one_cell(noon.replace(tzinfo=tz.tzlocal())))
+    _assert_unfingerprintable(_one_cell(noon.replace(tzinfo=tz.tzlocal())))
 
 
 def test_a_numpy_value_with_no_plain_value_is_refused_without_recursing():
@@ -220,17 +225,15 @@ def test_a_numpy_value_with_no_plain_value_is_refused_without_recursing():
     if not isinstance(cell.item(), np.generic):
         pytest.skip("on this platform numpy gives an extended float a plain value")
 
-    with pytest.raises(DatasetFingerprintError) as raised:
-        _dataset_fingerprint(_one_cell(cell))
-    assert "TypeError" in str(raised.value), "refused as a value, not by running out of stack"
+    error = _assert_unfingerprintable(_one_cell(cell))
+    assert "TypeError" in str(error), "refused as a value, not by running out of stack"
 
 
 def test_a_zone_name_of_a_derived_text_type_is_refused():
     hour = datetime.timedelta(hours=1)
     named = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=datetime.timezone(hour, np.str_("X")))
 
-    with pytest.raises(DatasetFingerprintError):
-        _dataset_fingerprint(_one_cell(named))
+    _assert_unfingerprintable(_one_cell(named))
 
 
 def test_periods_dates_times_and_complex_numbers_are_fingerprinted_by_value():
@@ -262,13 +265,201 @@ def test_pytz_zones_are_written_by_name_or_by_offset():
     assert _dataset_fingerprint(_one_cell(again)) == _dataset_fingerprint(_one_cell(cells[0]))
 
 
+def test_a_decimal_s_fingerprint_does_not_depend_on_the_decimal_context():
+    import decimal
+
+    cell = Decimal("1E+2")
+    usual = _dataset_fingerprint(_one_cell(cell))
+    with decimal.localcontext() as context:
+        context.capitals = 0
+        context.prec = 3
+        assert str(cell) == "1e+2", "its text does depend on the context"
+        lower = _dataset_fingerprint(_one_cell(cell))
+
+    assert lower == usual
+
+
+def test_decimals_that_differ_have_different_fingerprints():
+    texts = ["1", "1.0", "1.00", "1E+2", "100", "-1", "0", "-0", "0.0", "NaN", "sNaN", "NaN123", "Infinity", "-Infinity"]
+    prints = {_dataset_fingerprint(_one_cell(Decimal(text))) for text in texts}
+
+    assert len(prints) == len(texts)
+    assert _dataset_fingerprint(_one_cell(Decimal("1E+2"))) == _dataset_fingerprint(_one_cell(Decimal("1e2")))
+
+
+class _HookedInt(int):
+    def __int__(self):
+        return 0
+
+    def __index__(self):
+        return 0
+
+    def __repr__(self):
+        return "0"
+
+    __str__ = __repr__
+
+
+class _HookedFloat(float):
+    def __float__(self):
+        return 0.0
+
+    def hex(self):
+        return "0x0.0p+0"
+
+    def __repr__(self):
+        return "0.0"
+
+
+class _HookedBytes(bytes):
+    def __bytes__(self):
+        return b""
+
+    def hex(self, *args):
+        return ""
+
+
+class _HookedText(str):
+    def __str__(self):
+        return ""
+
+    def encode(self, *args, **kwargs):
+        return b""
+
+
+class _HookedTuple(tuple):
+    def __len__(self):
+        return 0
+
+    def __iter__(self):
+        return iter(())
+
+
+class _HookedComplex(complex):
+    @property
+    def real(self):
+        return 0.0
+
+    @property
+    def imag(self):
+        return 0.0
+
+
+class _HookedDecimal(Decimal):
+    def as_tuple(self):
+        return Decimal(0).as_tuple()
+
+    def __str__(self):
+        return "0"
+
+
+class _HookedDate(datetime.date):
+    def isoformat(self):
+        return "2000-01-01"
+
+    __str__ = isoformat
+
+
+class _HookedDatetime(datetime.datetime):
+    def isoformat(self, *args, **kwargs):
+        return "2000-01-01T00:00:00"
+
+    def utcoffset(self):
+        return None
+
+    __str__ = isoformat
+
+
+UTC = datetime.timezone.utc
+# For each kind: how to make a value, and two sets of arguments that differ.
+HOOKED = {
+    "int": (_HookedInt, (1,), (2,)),
+    "float": (_HookedFloat, (1.5,), (2.5,)),
+    "bytes": (_HookedBytes, (b"a",), (b"b",)),
+    "text": (_HookedText, ("a",), ("b",)),
+    "tuple": (_HookedTuple, ((1,),), ((2,),)),
+    "complex": (_HookedComplex, (1, 2), (3, 4)),
+    "decimal": (_HookedDecimal, ("1",), ("2",)),
+    "date": (_HookedDate, (2026, 1, 15), (2026, 1, 16)),
+    "datetime": (_HookedDatetime, (2026, 1, 15, 12, 0, 0, 0, UTC), (2026, 1, 16, 12, 0, 0, 0, UTC)),
+}
+
+
+@pytest.mark.parametrize("make, first, second", HOOKED.values(), ids=HOOKED.keys())
+def test_a_value_is_read_through_its_base_type_not_its_own_methods(make, first, second):
+    """A class derived from a plain type can answer anything from the methods
+    it replaces; two of its values that hold different data still differ."""
+    one = _dataset_fingerprint(_one_cell(make(*first)))
+
+    assert one != _dataset_fingerprint(_one_cell(make(*second)))
+    assert one == _dataset_fingerprint(_one_cell(make(*first)))
+
+
+def test_a_hooked_label_is_read_through_its_base_type():
+    first = _base().rename(columns={"cost": _HookedText("a")})
+    second = _base().rename(columns={"cost": _HookedText("b")})
+
+    assert _dataset_fingerprint(first) != _dataset_fingerprint(second)
+
+
+class _OwnTimestamp(pd.Timestamp):
+    """pandas itself never makes one of these."""
+
+
+def test_a_pandas_value_of_a_derived_type_is_refused():
+    cell = _OwnTimestamp("2026-01-15")
+    if type(cell) is pd.Timestamp:
+        pytest.skip("this pandas makes a plain Timestamp from a derived class")
+
+    _assert_unfingerprintable(_one_cell(cell))
+
+
+def test_the_guard_for_a_derived_pandas_type_refuses_any_class_but_the_exact_one():
+    """This pandas makes plain values from derived classes, so the guard is
+    checked directly: only the exact type passes."""
+    from qwed_new.core.stats_verifier import _refuse_derived
+
+    _refuse_derived(pd.Timestamp("2026-01-15"), pd.Timestamp)
+    with pytest.raises(TypeError):
+        _refuse_derived(_Level.LOW, int)
+
+
+def test_no_code_runs_on_a_dataset_that_cannot_be_fingerprinted():
+    """The fingerprint is taken before the sandbox is called."""
+    from unittest.mock import MagicMock
+
+    from qwed_new.core.diagnostics import DiagnosticResult
+    from qwed_new.core.stats_verifier import StatsVerifier
+
+    verifier = StatsVerifier()
+    verifier._translator = MagicMock()
+    verifier._translator.translate_stats.return_value = "result = df['value'].mean()"
+    verifier._code_verifier = MagicMock()
+    verifier._code_verifier.verify_code.return_value = DiagnosticResult.verified(
+        agent_message="safe",
+        developer_fields={"constraint_id": "code_verifier.code_safe", "is_valid": True, "is_safe": True,
+                          "critical_count": 0, "warning_count": 0, "issues": []},
+        evidence={"engine": "test", "language": "python", "code": "safe", "is_safe": True},
+    )
+    verifier._docker_executor = MagicMock()
+    verifier._docker_executor.is_available.return_value = True
+    verifier._docker_executor.execute.return_value = (True, None, 2.0)
+    frame = pd.DataFrame({"value": [1, 2, 3]})
+    frame.index.name = frozenset({1})
+
+    result = verifier.verify_stats("What is the mean of value?", frame)
+
+    assert result.status.value == "BLOCKED"
+    assert "dataset_sha256" not in result.developer_fields
+    verifier._docker_executor.execute.assert_not_called()
+
+
 def test_a_numpy_record_makes_the_dataset_unfingerprintable():
     """Its plain value has no field names, and the text of its type depends
     on numpy's print settings."""
     record = np.array([(1, 2)], dtype=[("a", "i8"), ("b", "i8")])[0]
 
-    with pytest.raises(DatasetFingerprintError):
-        _dataset_fingerprint(_one_cell(record))
+    _assert_unfingerprintable(_one_cell(record))
 
 
 def test_the_two_readings_of_a_repeated_hour_differ():
@@ -311,7 +502,8 @@ def test_a_value_of_a_derived_type_is_not_the_plain_value():
     def frame(cell):
         return pd.DataFrame({"v": pd.Series([cell], dtype=object)})
 
-    assert _Level.LOW == 1 and _Label("a") == "a"
+    assert _Level.LOW == 1
+    assert _Label("a") == "a"
     assert _dataset_fingerprint(frame(_Level.LOW)) != _dataset_fingerprint(frame(1))
     assert _dataset_fingerprint(frame(_Label("a"))) != _dataset_fingerprint(frame("a"))
     assert _dataset_fingerprint(_base().rename(columns={"cost": _Label("cost")})) != _dataset_fingerprint(_base())
@@ -343,13 +535,11 @@ UNFINGERPRINTABLE = {
 def test_a_cell_with_no_exact_encoding_makes_the_dataset_unfingerprintable(cell):
     frame = pd.DataFrame({"v": pd.Series([cell], dtype=object)})
 
-    with pytest.raises(DatasetFingerprintError):
-        _dataset_fingerprint(frame)
+    _assert_unfingerprintable(frame)
 
 
 def test_a_label_with_no_exact_encoding_makes_the_dataset_unfingerprintable():
-    with pytest.raises(DatasetFingerprintError):
-        _dataset_fingerprint(pd.DataFrame({frozenset({1}): [1]}))
+    _assert_unfingerprintable(pd.DataFrame({frozenset({1}): [1]}))
 
 
 def test_the_code_runs_on_the_data_the_fingerprint_is_taken_from():
@@ -387,7 +577,8 @@ def test_the_code_runs_on_the_data_the_fingerprint_is_taken_from():
 
     assert seen["frame"] is not caller_frame
     assert _dataset_fingerprint(caller_frame) != before, "the caller's frame did change"
-    assert result.developer_fields["dataset_sha256"] == before == _dataset_fingerprint(seen["frame"])
+    assert result.developer_fields["dataset_sha256"] == before
+    assert _dataset_fingerprint(seen["frame"]) == before
 
 
 def test_every_nan_is_one_value():
@@ -449,12 +640,15 @@ def test_a_dataset_that_cannot_be_read_fails_closed():
         def index(self):
             raise RuntimeError("no index")
 
-    with pytest.raises(DatasetFingerprintError):
-        _dataset_fingerprint(Broken())
+    _assert_unfingerprintable(Broken())
 
 
 _NAMES = st.text(alphabet=st.sampled_from(list("abAB1 :") + [NBSP, ZWSP]), max_size=4)
-_CELLS = st.one_of(st.integers(-3, 3), st.floats(allow_nan=False, width=16), st.booleans(), st.text(alphabet="ab1 :", max_size=3), st.none())
+_CELLS = st.one_of(
+    st.integers(-3, 3), st.floats(allow_nan=False, width=16), st.booleans(), st.text(alphabet="ab1 :", max_size=3),
+    st.none(), st.sampled_from([Decimal(1), Decimal("1.0"), Decimal("1E+2"), Decimal(100), Decimal("-0")]),
+    st.sampled_from([_HookedInt(1), _HookedInt(2), _Level.LOW]),
+)
 _FRAMES = st.builds(
     lambda names, rows: {name: [row[i % len(row)] for row in rows] for i, name in enumerate(dict.fromkeys(names))},
     st.lists(_NAMES, min_size=1, max_size=3),
@@ -465,7 +659,13 @@ _FRAMES = st.builds(
 def _typed(cell):
     """A cell as the fingerprint reads it: with its type, and a float by its
     exact form, so -0.0 is not 0.0."""
-    return (type(cell), cell.hex() if isinstance(cell, float) else cell)
+    if isinstance(cell, float):
+        return (type(cell), cell.hex())
+    if isinstance(cell, Decimal):
+        return (type(cell), cell.as_tuple())  # 1 and 1.0 are equal, and different cells
+    if isinstance(cell, int) and not isinstance(cell, bool):
+        return (type(cell), int.__repr__(cell))  # not through the class's own methods
+    return (type(cell), cell)
 
 
 def _same(first, second):
