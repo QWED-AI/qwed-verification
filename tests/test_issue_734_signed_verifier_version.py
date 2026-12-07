@@ -303,11 +303,13 @@ MINIMUMS = [
 
 @pytest.mark.parametrize("signed, minimum, accepted", MINIMUMS)
 def test_a_token_is_accepted_from_the_minimum_up(signed, minimum, accepted):
+    claims = _claims_of_version(signed)
+
     if accepted:
-        check_verifier_version(_claims_of_version(signed), minimum)
+        check_verifier_version(claims, minimum)
     else:
         with pytest.raises(AttestationError, match="below the minimum"):
-            check_verifier_version(_claims_of_version(signed), minimum)
+            check_verifier_version(claims, minimum)
 
 
 @pytest.mark.parametrize(

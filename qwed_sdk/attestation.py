@@ -58,8 +58,9 @@ _FORMAT_ALGORITHMS = {
 }
 _SIGNS_VERIFIER_VERSION = (TOKEN_TYPE, "1.1")
 # A QWED version as a token signs it: X.Y.Z in ASCII digits, no part with a
-# leading zero or more than six digits, and nothing else.
-_VERIFIER_VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+# leading zero or more than six digits, and nothing else. re.ASCII: without
+# it "\d" also matches the digits of other scripts.
+_VERIFIER_VERSION = re.compile(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})", re.ASCII)
 _NOT_A_JWT = "attestation is not a JWT"
 
 
@@ -196,19 +197,24 @@ def _verified_claims(
     # not refuse them itself, and the floor is 2.8 (#517 review).
     if "crit" in header:
         raise AttestationError("token names a critical header extension this client does not support")
-    # The verified typ and qwed.version name the token's format. A format
-    # this client does not know is refused, and the token is held to the one
-    # algorithm its format names: nothing is negotiated (#736).
-    qwed = decoded["payload"].get("qwed")
+    _require_known_format(header, decoded["payload"], token_type)
+    return decoded["payload"]
+
+
+def _require_known_format(header: Mapping[str, Any], claims: Mapping[str, Any], token_type: str) -> None:
+    """Raise AttestationError unless the verified typ and ``qwed.version``
+    name a format this client knows, the token has that format's one
+    algorithm (nothing is negotiated, #736), and a format that signs the
+    verifier's version has one (#734)."""
+    qwed = claims.get("qwed")
     version = qwed.get("version") if isinstance(qwed, Mapping) else None
     algorithm = _FORMAT_ALGORITHMS.get((token_type, version)) if isinstance(version, str) else None
     if algorithm is None:
         raise AttestationError("attestation is of a format this client does not know")
     if header.get("alg") != algorithm:
         raise AttestationError("attestation is not signed with its format's algorithm")
-    if (token_type, version) == _SIGNS_VERIFIER_VERSION and verifier_version(decoded["payload"]) is None:
+    if (token_type, version) == _SIGNS_VERIFIER_VERSION and verifier_version(claims) is None:
         raise AttestationError("attestation does not say which QWED version decided it")
-    return decoded["payload"]
 
 
 def _version_parts(value: Any) -> tuple[int, int, int] | None:

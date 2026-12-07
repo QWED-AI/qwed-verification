@@ -57,7 +57,8 @@ FORMATS = {
 
 # A QWED version as a token signs it: X.Y.Z in ASCII digits, no part with a
 # leading zero or more than six digits, and nothing before, between or after.
-_VERIFIER_VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+# re.ASCII: without it "\d" also matches the digits of other scripts.
+_VERIFIER_VERSION = re.compile(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})", re.ASCII)
 
 
 def verifier_version_of(value: object) -> tuple[int, int, int] | None:
