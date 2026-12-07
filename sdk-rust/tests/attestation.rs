@@ -590,6 +590,88 @@ fn a_token_of_another_format_is_refused_though_its_signature_is_good() {
     assert!(verify_attestation(&token, &jwks, PROOF, &options).is_err());
 }
 
+/// A 1.1 token's claims, signing `version` as the verifier's.
+fn with_verifier_version(version: Value) -> Value {
+    let mut signed = claims();
+    signed["qwed"]["version"] = json!("1.1");
+    signed["qwed"]["verifier_version"] = version;
+    signed
+}
+
+#[test]
+fn a_1_1_token_signs_the_verifier_version_and_is_refused_without_one() {
+    // #734: a 1.1 token signs the QWED version that decided the result.
+    let (signing, jwks) = key("genuine", KID);
+    let options = AttestationOptions::new();
+    let token = sign(&signing, &header(), &with_verifier_version(json!("14.1.0")), false);
+    let verified = verify_attestation(&token, &jwks, PROOF, &options).unwrap();
+    assert_eq!(verified.qwed.verifier_version.as_deref(), Some("14.1.0"));
+
+    for version in [
+        json!("14.1"),
+        json!("14.1.0.0"),
+        json!("v14.1.0"),
+        json!("14.1.0 "),
+        json!(" 14.1.0"),
+        json!("14.1.0\n"),
+        json!("14.1.0rc1"),
+        json!("14.1.0-rc.1"),
+        json!("014.1.0"),
+        json!("+14.1.0"),
+        json!("14..0"),
+        json!("1000000.0.0"),
+        json!("\u{ff11}\u{ff14}.1.0"),
+        json!("14.1.0\u{200b}"),
+        json!(""),
+        json!(14.1),
+        json!(["14.1.0"]),
+        Value::Null,
+    ] {
+        let token = sign(&signing, &header(), &with_verifier_version(version.clone()), false);
+        assert!(
+            verify_attestation(&token, &jwks, PROOF, &options).is_err(),
+            "version {version}"
+        );
+    }
+    let mut missing = with_verifier_version(json!("14.1.0"));
+    missing["qwed"].as_object_mut().unwrap().remove("verifier_version");
+    let token = sign(&signing, &header(), &missing, false);
+    assert!(verify_attestation(&token, &jwks, PROOF, &options).is_err());
+}
+
+#[test]
+fn a_token_is_accepted_from_the_minimum_verifier_version_up() {
+    let (signing, jwks) = key("genuine", KID);
+    let verify = |signed: &Value, minimum: &str| {
+        let token = sign(&signing, &header(), signed, false);
+        let options = AttestationOptions::new().min_verifier_version(minimum);
+        verify_attestation(&token, &jwks, PROOF, &options)
+    };
+
+    for (signed, minimum, accepted) in [
+        ("14.1.0", "14.1.0", true),
+        ("14.1.1", "14.1.0", true),
+        ("15.0.0", "14.9.9", true),
+        ("14.0.10", "14.0.9", true),
+        ("14.0.9", "14.0.10", false),
+        ("9.0.0", "14.0.0", false),
+        ("14.0.0", "9.0.0", true),
+        ("13.9.9", "14.0.0", false),
+        ("14.0.0", "14.0.1", false),
+    ] {
+        let result = verify(&with_verifier_version(json!(signed)), minimum);
+        assert_eq!(result.is_ok(), accepted, "{signed} with minimum {minimum}");
+    }
+
+    // A 1.0 token signs no version: refused wherever a minimum is asked.
+    assert!(verify(&claims(), "0.0.0").is_err());
+    // A minimum that is not a version refuses every token.
+    for minimum in ["14", "14.0", "v14.0.0", "14.0.0 ", "latest", ""] {
+        let result = verify(&with_verifier_version(json!("999999.0.0")), minimum);
+        assert!(result.is_err(), "minimum {minimum:?}");
+    }
+}
+
 #[test]
 fn the_attested_admission_is_returned_and_checked_when_given() {
     // #321: a route that decides an admission signs it as qwed.admission.

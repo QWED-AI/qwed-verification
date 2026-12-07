@@ -118,7 +118,7 @@ class TestAttestationCoverage(unittest.TestCase):
         self.assertEqual(att.claims.iss, "did:test:123")
         self.assertEqual(att.claims.qwed["result"]["verified"], True)
         self.assertEqual(att.claims.qwed["result"]["engine"], "test")
-        self.assertEqual(att.claims.qwed["version"], "1.0")
+        self.assertEqual(att.claims.qwed["version"], "1.1")
         self.assertIn("query_hash", att.claims.qwed)
 
     def test_create_attestation_with_proof_and_chain(self):

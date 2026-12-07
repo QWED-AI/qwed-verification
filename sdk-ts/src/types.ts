@@ -232,6 +232,8 @@ export interface AttestationClaims {
     jti: string;
     qwed: {
         version: string;
+        /** The QWED version that decided the result, X.Y.Z (#734); absent in a 1.0 token. */
+        verifier_version?: string;
         result: AttestationResult;
         query_hash?: string;
         proof_hash?: string;

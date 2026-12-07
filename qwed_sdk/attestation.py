@@ -35,6 +35,7 @@ other field of the document; ``verify_document_attestation`` checks it
 """
 
 import hashlib
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -48,7 +49,17 @@ JWKS_PATH = "/.well-known/jwks.json"
 # A token's format is named by its typ and its qwed.version, and names the
 # one algorithm a token of that format may have (spec v1.1 section 7, #736).
 # The same list as the server's qwed_new.core.attestation_formats.
-_FORMAT_ALGORITHMS = {(TOKEN_TYPE, "1.0"): "ES256", (CONTEXT_TOKEN_TYPE, "1.1"): "ES256"}
+# A verdict's 1.1 token also signs the QWED version that decided the result
+# (qwed.verifier_version, #734); servers before that issue 1.0.
+_FORMAT_ALGORITHMS = {
+    (TOKEN_TYPE, "1.0"): "ES256",
+    (TOKEN_TYPE, "1.1"): "ES256",
+    (CONTEXT_TOKEN_TYPE, "1.1"): "ES256",
+}
+_SIGNS_VERIFIER_VERSION = (TOKEN_TYPE, "1.1")
+# A QWED version as a token signs it: X.Y.Z in ASCII digits, no part with a
+# leading zero or more than six digits, and nothing else.
+_VERIFIER_VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 _NOT_A_JWT = "attestation is not a JWT"
 
 
@@ -195,7 +206,45 @@ def _verified_claims(
         raise AttestationError("attestation is of a format this client does not know")
     if header.get("alg") != algorithm:
         raise AttestationError("attestation is not signed with its format's algorithm")
+    if (token_type, version) == _SIGNS_VERIFIER_VERSION and verifier_version(decoded["payload"]) is None:
+        raise AttestationError("attestation does not say which QWED version decided it")
     return decoded["payload"]
+
+
+def _version_parts(value: Any) -> tuple[int, int, int] | None:
+    """``value`` as (major, minor, patch), or None if it is not a version
+    written exactly as X.Y.Z."""
+    found = _VERIFIER_VERSION.fullmatch(value) if isinstance(value, str) else None
+    if found is None:
+        return None
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
+
+
+def verifier_version(claims: Mapping[str, Any]) -> tuple[int, int, int] | None:
+    """The QWED version that decided the result, as verified ``claims`` sign
+    it (``qwed.verifier_version``, #734): (major, minor, patch), or None for
+    a token that signs none, as those of servers of 14.0.0 and earlier do."""
+    qwed = claims.get("qwed")
+    return _version_parts(qwed.get("verifier_version")) if isinstance(qwed, Mapping) else None
+
+
+def check_verifier_version(claims: Mapping[str, Any], minimum: str) -> None:
+    """Raise AttestationError unless the verified ``claims`` sign a QWED
+    version of at least ``minimum`` ("X.Y.Z").
+
+    A token that signs no version is refused: it does not show that the
+    version that decided it is new enough. So is a ``minimum`` that is not a
+    version, so that a mistyped one refuses every token and admits none.
+    """
+    least = _version_parts(minimum)
+    if least is None:
+        raise AttestationError("the minimum verifier version is not of the form X.Y.Z")
+    signed = verifier_version(claims)
+    if signed is None:
+        raise AttestationError("attestation does not say which QWED version decided it")
+    if signed < least:
+        raise AttestationError("attestation was decided by a QWED version below the minimum")
 
 
 def statement_hash(statement: str) -> str:
@@ -212,9 +261,14 @@ def verify_attestation(
     issuer: str = DEFAULT_ISSUER,
     leeway: int = 0,
     admission: str | None = _UNCHECKED,
+    min_verifier_version: str | None = None,
 ) -> dict[str, Any]:
     """Verify ``token`` as the attestation of the answer whose ``proof_ref``
     is given, and return its claims; raise AttestationError otherwise.
+
+    ``min_verifier_version``, when given ("X.Y.Z"), is the oldest QWED
+    version whose verdict is accepted: the token must sign that version or a
+    later one (#734). Use it to stop accepting tokens issued before a fix.
 
     ``query``, when given, must be the statement the verdict covers.
     ``leeway`` is the clock skew allowed on expiry, in seconds.
@@ -234,6 +288,8 @@ def verify_attestation(
         raise AttestationError("attestation is for another statement (query differs)")
     if admission is not _UNCHECKED:
         check_admission(claims, admission)
+    if min_verifier_version is not None:
+        check_verifier_version(claims, min_verifier_version)
     return claims
 
 

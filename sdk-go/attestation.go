@@ -53,7 +53,10 @@ const (
 	tokenType = "qwed-attestation+jwt"
 	// A token's format is named by its typ and its qwed.version, and names
 	// its one algorithm, ES256, which is checked before any key is used (#736).
-	tokenVersion = "1.0"
+	// A 1.1 token also signs the QWED version that decided the result (#734);
+	// servers before that issue 1.0.
+	tokenVersion10 = "1.0"
+	tokenVersion11 = "1.1"
 
 	// How long a fetched JWKS is reused, as the server's Cache-Control says.
 	jwksMaxAge = 5 * time.Minute
@@ -115,7 +118,10 @@ type AttestedResult struct {
 
 // QWEDClaims are the token's qwed claims.
 type QWEDClaims struct {
-	Version   string         `json:"version,omitempty"`
+	Version string `json:"version,omitempty"`
+	// VerifierVersion is the QWED version that decided the result, "X.Y.Z"
+	// (#734); empty in a 1.0 token, which signs none.
+	VerifierVersion string `json:"verifier_version,omitempty"`
 	Result    AttestedResult `json:"result"`
 	QueryHash string         `json:"query_hash,omitempty"`
 	ProofHash string         `json:"proof_hash"`
@@ -152,6 +158,10 @@ type AttestationOptions struct {
 	// which requires that the token signs none. Client.VerifyAttestation
 	// does this check for you.
 	Admission string
+	// MinVerifierVersion, when not empty ("X.Y.Z"), is the oldest QWED
+	// version whose verdict is accepted (#734): the token must sign that
+	// version or a later one. A token that signs no version is refused.
+	MinVerifierVersion string
 	// Now is the current time (tests); time.Now when nil.
 	Now func() time.Time
 }
@@ -168,6 +178,58 @@ func StatementHash(statement string) string {
 func CheckAdmission(claims *AttestationClaims, admission string) error {
 	if claims == nil || claims.QWED.Admission != admission {
 		return rejected("attestation is for another admission (admission differs)")
+	}
+	return nil
+}
+
+// verifierVersionParts reads a QWED version written exactly as X.Y.Z: three
+// numbers in ASCII digits, none with a leading zero or more than six digits,
+// and nothing before, between or after them.
+func verifierVersionParts(version string) ([3]int, bool) {
+	var parts [3]int
+	fields := strings.Split(version, ".")
+	if len(fields) != 3 {
+		return parts, false
+	}
+	for i, field := range fields {
+		if len(field) == 0 || len(field) > 6 || (len(field) > 1 && field[0] == '0') {
+			return parts, false
+		}
+		number := 0
+		for _, digit := range []byte(field) {
+			if digit < '0' || digit > '9' {
+				return parts, false
+			}
+			number = number*10 + int(digit-'0')
+		}
+		parts[i] = number
+	}
+	return parts, true
+}
+
+// CheckVerifierVersion returns an error unless the verified claims sign a
+// QWED version of at least minimum ("X.Y.Z", #734). A token that signs no
+// version is refused, and so is a minimum that is not a version, so that a
+// mistyped one refuses every token.
+func CheckVerifierVersion(claims *AttestationClaims, minimum string) error {
+	least, ok := verifierVersionParts(minimum)
+	if !ok {
+		return rejected("the minimum verifier version is not of the form X.Y.Z")
+	}
+	if claims == nil {
+		return rejected("attestation does not say which QWED version decided it")
+	}
+	signed, ok := verifierVersionParts(claims.QWED.VerifierVersion)
+	if !ok {
+		return rejected("attestation does not say which QWED version decided it")
+	}
+	for i := range signed {
+		if signed[i] != least[i] {
+			if signed[i] < least[i] {
+				return rejected("attestation was decided by a QWED version below the minimum")
+			}
+			return nil
+		}
 	}
 	return nil
 }
@@ -314,9 +376,21 @@ func VerifyAttestation(token string, jwks *JWKS, proofRef string, opts Attestati
 	if claims.NotBefore != nil && current.Add(opts.Leeway).Before(time.Unix(*claims.NotBefore, 0)) {
 		return nil, rejected("attestation is not yet valid (nbf)")
 	}
-	// A format this client does not know is refused (#736).
-	if claims.QWED.Version != tokenVersion {
+	// A format this client does not know is refused (#736), and a 1.1 token
+	// says which QWED version decided it (#734).
+	switch claims.QWED.Version {
+	case tokenVersion10:
+	case tokenVersion11:
+		if _, ok := verifierVersionParts(claims.QWED.VerifierVersion); !ok {
+			return nil, rejected("attestation does not say which QWED version decided it")
+		}
+	default:
 		return nil, rejected("attestation is of a format this client does not know")
+	}
+	if opts.MinVerifierVersion != "" {
+		if err := CheckVerifierVersion(&claims, opts.MinVerifierVersion); err != nil {
+			return nil, err
+		}
 	}
 	if claims.QWED.Result.Status != string(StatusVerified) {
 		return nil, rejected("attestation does not attest a VERIFIED result")

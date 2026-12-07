@@ -38,6 +38,9 @@ services:
       # How long an attestation stays valid, in seconds (#319): unset is 24
       # hours; 60 to 2592000 (30 days), anything else stops the server.
       - QWED_ATTESTATION_TTL_SECONDS=${QWED_ATTESTATION_TTL_SECONDS:-}
+      # The issuer the attestations name (#734): unset is did:qwed:node:local;
+      # a DID, anything else stops the server.
+      - QWED_ISSUER_DID=${QWED_ISSUER_DID:-}
       # Maths limits (#591), optional, passed by name: Compose takes each
       # from the shell or deploy/.env, and one set in neither stays unset in
       # the container, so the server keeps its default. A value the server

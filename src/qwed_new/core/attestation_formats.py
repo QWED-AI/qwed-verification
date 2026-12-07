@@ -44,10 +44,33 @@ TOKEN_TYPE = "qwed-attestation+jwt"
 CONTEXT_TOKEN_TYPE = "qwed-context+jwt"
 
 VERDICT_V1_0 = AttestationFormat(TOKEN_TYPE, "1.0", "ES256", "EC", "P-256", "sha256")
+# A verdict's token that also signs the QWED version that decided the result,
+# as qwed.verifier_version (#734). The one this release issues; 1.0 is still
+# accepted, for the tokens issued before, until they expire.
+VERDICT_V1_1 = AttestationFormat(TOKEN_TYPE, "1.1", "ES256", "EC", "P-256", "sha256")
 CONTEXT_V1_1 = AttestationFormat(CONTEXT_TOKEN_TYPE, "1.1", "ES256", "EC", "P-256", "sha256")
 
-# Every format this release issues and accepts, by (typ, qwed.version).
-FORMATS = {(known.token_type, known.version): known for known in (VERDICT_V1_0, CONTEXT_V1_1)}
+# Every format this release accepts, by (typ, qwed.version).
+FORMATS = {
+    (known.token_type, known.version): known for known in (VERDICT_V1_0, VERDICT_V1_1, CONTEXT_V1_1)
+}
+
+# A QWED version as a token signs it: X.Y.Z in ASCII digits, no part with a
+# leading zero or more than six digits, and nothing before, between or after.
+_VERIFIER_VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+
+
+def verifier_version_of(value: object) -> tuple[int, int, int] | None:
+    """``value`` as a QWED version, (major, minor, patch), or None if it is
+    not one written exactly as X.Y.Z. A version that cannot be read is no
+    version: it is never compared as if it were some other one."""
+    if not isinstance(value, str):
+        return None
+    found = _VERIFIER_VERSION.fullmatch(value)
+    if found is None:
+        return None
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
 
 
 # Each hash tag, and the number of hex digits of its digest. A hash

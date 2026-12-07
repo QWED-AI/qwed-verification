@@ -178,6 +178,7 @@ class QWEDClient:
         *,
         issuer: str = DEFAULT_ISSUER,
         leeway: int = 0,
+        min_verifier_version: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation against this server's keys and
         return its claims; raise qwed_sdk.attestation.AttestationError if it
@@ -185,13 +186,17 @@ class QWEDClient:
         the admission it carries, which the token must sign (none if it
         carries none, #321).
 
-        ``query``, when given, must be the statement the verdict covers. To
-        verify against keys you pinned, use
+        ``query``, when given, must be the statement the verdict covers.
+        ``issuer`` is the server's ``QWED_ISSUER_DID`` where it sets one.
+        ``min_verifier_version``, when given ("X.Y.Z"), refuses a token
+        decided by an older QWED version, or one that signs no version
+        (#734). To verify against keys you pinned, use
         qwed_sdk.attestation.verify_attestation with your JWKS.
         """
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, issuer=issuer, leeway=leeway,
+            min_verifier_version=min_verifier_version,
         )
         jwks = self.get_jwks()
         try:
@@ -738,11 +743,13 @@ class QWEDAsyncClient:
         *,
         issuer: str = DEFAULT_ISSUER,
         leeway: int = 0,
+        min_verifier_version: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation; see QWEDClient.verify_attestation."""
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, issuer=issuer, leeway=leeway,
+            min_verifier_version=min_verifier_version,
         )
         jwks = await self.get_jwks()
         try:

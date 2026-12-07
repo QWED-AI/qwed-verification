@@ -32,7 +32,49 @@ export const JWKS_PATH = '/.well-known/jwks.json';
 const TOKEN_TYPE = 'qwed-attestation+jwt';
 // A token's format is named by its typ and its qwed.version, and names its
 // one algorithm, ES256, which is checked before any key is used (#736).
-const TOKEN_VERSION = '1.0';
+// A 1.1 token also signs the QWED version that decided the result (#734);
+// servers before that issue 1.0.
+const TOKEN_VERSIONS = ['1.0', '1.1'];
+const SIGNS_VERIFIER_VERSION = '1.1';
+// A QWED version as a token signs it: X.Y.Z in ASCII digits, no part with a
+// leading zero or more than six digits, and nothing else.
+const VERIFIER_VERSION = /^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/;
+
+/** `value` as [major, minor, patch], or undefined if it is not written exactly as X.Y.Z. */
+function versionParts(value: unknown): [number, number, number] | undefined {
+    const found = typeof value === 'string' ? VERIFIER_VERSION.exec(value) : null;
+    return found ? [Number(found[1]), Number(found[2]), Number(found[3])] : undefined;
+}
+
+/**
+ * Throw AttestationError unless the verified `claims` sign a QWED version of
+ * at least `minimum` ("X.Y.Z", #734). A token that signs no version is
+ * refused, and so is a `minimum` that is not a version, so that a mistyped
+ * one refuses every token.
+ */
+export function checkVerifierVersion(claims: AttestationClaims | undefined, minimum: string): void {
+    requireVersionAtLeast(claims?.qwed?.verifier_version, minimum);
+}
+
+/** Throw unless `signedVersion`, a token's `qwed.verifier_version`, is a version of at least `minimum`. */
+function requireVersionAtLeast(signedVersion: unknown, minimum: string): void {
+    const least = versionParts(minimum);
+    if (!least) {
+        throw new AttestationError('the minimum verifier version is not of the form X.Y.Z');
+    }
+    const signed = versionParts(signedVersion);
+    if (!signed) {
+        throw new AttestationError('attestation does not say which QWED version decided it');
+    }
+    for (let i = 0; i < 3; i += 1) {
+        if (signed[i] !== least[i]) {
+            if (signed[i] < least[i]) {
+                throw new AttestationError('attestation was decided by a QWED version below the minimum');
+            }
+            return;
+        }
+    }
+}
 
 /** The attestation does not verify, or does not attest this answer. */
 export class AttestationError extends Error {
@@ -90,6 +132,12 @@ export interface VerifyAttestationOptions {
      * See `checkAdmission`.
      */
     admission?: string;
+    /**
+     * When given ("X.Y.Z"), the oldest QWED version whose verdict is
+     * accepted (#734): the token must sign that version or a later one. A
+     * token that signs no version is refused.
+     */
+    minVerifierVersion?: string;
     issuer?: string;
     /** Clock skew allowed on expiry, in seconds. */
     leewaySeconds?: number;
@@ -255,10 +303,20 @@ export async function verifyAttestation(
     }
 
     const qwed = claims.qwed as
-        { version?: unknown; result?: { status?: unknown }; proof_hash?: unknown; query_hash?: unknown } | undefined;
+        {
+            version?: unknown; verifier_version?: unknown; result?: { status?: unknown };
+            proof_hash?: unknown; query_hash?: unknown;
+        } | undefined;
     // A format this client does not know is refused (#736).
-    if (!qwed || typeof qwed !== 'object' || qwed.version !== TOKEN_VERSION) {
+    if (!qwed || typeof qwed !== 'object' || typeof qwed.version !== 'string' || !TOKEN_VERSIONS.includes(qwed.version)) {
         throw new AttestationError('attestation is of a format this client does not know');
+    }
+    // A 1.1 token says which QWED version decided it (#734).
+    if (qwed.version === SIGNS_VERIFIER_VERSION && !versionParts(qwed.verifier_version)) {
+        throw new AttestationError('attestation does not say which QWED version decided it');
+    }
+    if (options.minVerifierVersion !== undefined) {
+        requireVersionAtLeast(qwed.verifier_version, options.minVerifierVersion);
     }
     if (qwed.result?.status !== 'VERIFIED') {
         throw new AttestationError('attestation does not attest a VERIFIED result');

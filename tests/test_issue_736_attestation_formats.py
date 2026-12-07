@@ -8,7 +8,9 @@ the format: it signs with it, refuses a token of a format it does not know,
 and holds a token to its format's algorithm. A new algorithm is a new format
 version beside the old one, never a negotiation.
 
-Nothing changes for the tokens issued today: both formats are ES256.
+Every format is ES256. Since #734 a verdict's token is issued as 1.1, which
+also signs the QWED version that decided the result; 1.0 is still accepted
+(tests/test_issue_734_signed_verifier_version.py).
 """
 
 import time
@@ -32,6 +34,7 @@ from qwed_new.core.attestation_formats import (
     FORMATS,
     TOKEN_TYPE,
     VERDICT_V1_0,
+    VERDICT_V1_1,
     AttestationFormat,
     UnknownAttestationFormat,
     algorithms_of,
@@ -83,8 +86,12 @@ def _claims(service, token, token_type=TOKEN_TYPE):
 # The formats
 # ---------------------------------------------------------------------------
 
-def test_the_two_formats_issued_today():
-    assert FORMATS == {(TOKEN_TYPE, "1.0"): VERDICT_V1_0, (CONTEXT_TOKEN_TYPE, "1.1"): CONTEXT_V1_1}
+def test_the_formats_accepted_today():
+    assert FORMATS == {
+        (TOKEN_TYPE, "1.0"): VERDICT_V1_0,
+        (TOKEN_TYPE, "1.1"): VERDICT_V1_1,
+        (CONTEXT_TOKEN_TYPE, "1.1"): CONTEXT_V1_1,
+    }
     for known in FORMATS.values():
         assert (known.algorithm, known.key_type, known.curve, known.hash_tag) == ("ES256", "EC", "P-256", "sha256")
 
@@ -96,7 +103,7 @@ def test_a_format_names_exactly_one_algorithm_and_cannot_be_changed():
 
 
 UNKNOWN_FORMATS = {
-    "a verdict's typ with a document's version": (TOKEN_TYPE, "1.1"),
+    "a verdict's typ with a version after its last": (TOKEN_TYPE, "1.2"),
     "a document's typ with a verdict's version": (CONTEXT_TOKEN_TYPE, "1.0"),
     "a later version": (TOKEN_TYPE, "2.0"),
     "an earlier version": (TOKEN_TYPE, "0.9"),
@@ -143,7 +150,8 @@ def test_the_algorithms_a_signature_check_may_accept_are_the_formats_own():
     version=st.one_of(st.sampled_from(["1.0", "1.1", "1", "2.0", ""]), st.text(max_size=6), st.none(), st.floats(allow_nan=False)),
 )
 def test_property_only_the_listed_pairs_are_formats(token_type, version):
-    listed = (token_type, version) in {(TOKEN_TYPE, "1.0"), (CONTEXT_TOKEN_TYPE, "1.1")} and isinstance(version, str)
+    pairs = {(TOKEN_TYPE, "1.0"), (TOKEN_TYPE, "1.1"), (CONTEXT_TOKEN_TYPE, "1.1")}
+    listed = (token_type, version) in pairs and isinstance(version, str)
 
     try:
         found = format_of(token_type, version)
@@ -157,12 +165,12 @@ def test_property_only_the_listed_pairs_are_formats(token_type, version):
 # The server signs with, and holds a token to, its format's algorithm
 # ---------------------------------------------------------------------------
 
-def test_the_tokens_issued_today_are_unchanged(service):
+def test_the_tokens_issued_today(service):
     verdict, context = _verdict_token(), _context_token(service)
 
     assert jwt.get_unverified_header(verdict)["alg"] == "ES256"
     assert jwt.get_unverified_header(context)["alg"] == "ES256"
-    assert _claims(service, verdict)["qwed"]["version"] == "1.0"
+    assert _claims(service, verdict)["qwed"]["version"] == "1.1"
     assert _claims(service, context, CONTEXT_TOKEN_TYPE)["qwed"]["version"] == "1.1"
 
 
@@ -175,7 +183,7 @@ def _with_version(service, token, token_type, **qwed):
     return _signed_by_the_service(service, claims, token_type)
 
 
-OTHER_VERSIONS = ["1.1", "2.0", "1", "1.00", "v1.0", "1.0 ", "", 1.0, 1, ["1.0"], {"v": "1.0"}, None]
+OTHER_VERSIONS = ["1.2", "2.0", "1", "1.00", "v1.0", "1.0 ", "", 1.0, 1, ["1.0"], {"v": "1.0"}, None]
 
 
 @pytest.mark.parametrize("version", OTHER_VERSIONS, ids=repr)
@@ -233,7 +241,7 @@ def test_the_service_does_not_sign_a_payload_of_no_known_format(service):
     now = int(time.time())
     base = {"iss": service.issuer_did, "sub": "s", "iat": now, "exp": now + 60, "jti": "j"}
 
-    for qwed in ({"version": "2.0"}, {"version": "1.1"}, {}, None, "1.0"):
+    for qwed in ({"version": "2.0"}, {"version": "1.2"}, {}, None, "1.0"):
         with pytest.raises(ValueError, match="no known format"):
             service._sign({**base, "qwed": qwed}, TOKEN_TYPE)
     with pytest.raises(ValueError, match="no known format"):
@@ -325,7 +333,7 @@ def test_the_sdk_refuses_a_verdicts_token_of_another_format(service, version):
     forged = _signed_by_the_service(service, {**claims, "qwed": qwed}, TOKEN_TYPE)
 
     jwks = _jwks(service)
-    assert verify_attestation(token, jwks, proof_ref=PROOF)["qwed"]["version"] == "1.0"
+    assert verify_attestation(token, jwks, proof_ref=PROOF)["qwed"]["version"] == "1.1"
     with pytest.raises(AttestationError, match="format this client does not know"):
         verify_attestation(forged, jwks, proof_ref=PROOF)
 
@@ -335,7 +343,7 @@ def test_the_sdk_holds_a_token_to_its_formats_algorithm(service):
 
     token = _verdict_token()
     jwks = _jwks(service)
-    other = patch.dict(sdk._FORMAT_ALGORITHMS, {(TOKEN_TYPE, "1.0"): "ES512"})
+    other = patch.dict(sdk._FORMAT_ALGORITHMS, {(TOKEN_TYPE, "1.1"): "ES512"})
     with other, pytest.raises(sdk.AttestationError, match="format's algorithm"):
         sdk.verify_attestation(token, jwks, proof_ref=PROOF)
 

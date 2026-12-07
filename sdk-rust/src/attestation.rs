@@ -44,7 +44,10 @@ pub const JWKS_PATH: &str = "/.well-known/jwks.json";
 const TOKEN_TYPE: &str = "qwed-attestation+jwt";
 /// A token's format is named by its `typ` and its `qwed.version`, and names
 /// its one algorithm, ES256, which is checked before any key is used (#736).
-const TOKEN_VERSION: &str = "1.0";
+/// A 1.1 token also signs the QWED version that decided the result (#734);
+/// servers before that issue 1.0.
+const TOKEN_VERSION_1_0: &str = "1.0";
+const TOKEN_VERSION_1_1: &str = "1.1";
 
 /// How long a fetched JWKS is reused, as the server's Cache-Control says.
 const JWKS_MAX_AGE: Duration = Duration::from_secs(300);
@@ -128,6 +131,10 @@ pub struct AttestedResult {
 pub struct QwedClaims {
     #[serde(default)]
     pub version: Option<String>,
+    /// The QWED version that decided the result, `X.Y.Z` (#734); `None` in a
+    /// 1.0 token, which signs none.
+    #[serde(default)]
+    pub verifier_version: Option<String>,
     pub result: AttestedResult,
     #[serde(default)]
     pub query_hash: Option<String>,
@@ -172,6 +179,10 @@ pub struct AttestationOptions {
     /// requires that the token signs none. [`QWEDClient::verify_attestation`]
     /// does this check for you.
     pub admission: Option<String>,
+    /// When set (`X.Y.Z`), the oldest QWED version whose verdict is accepted
+    /// (#734): the token must sign that version or a later one. A token that
+    /// signs no version is refused.
+    pub min_verifier_version: Option<String>,
 }
 
 impl AttestationOptions {
@@ -209,6 +220,60 @@ impl AttestationOptions {
         self.admission = Some(admission.into());
         self
     }
+
+    /// Accept only a verdict decided by QWED `minimum` (`X.Y.Z`) or later
+    /// (#734). A token that signs no version is then refused.
+    pub fn min_verifier_version(mut self, minimum: impl Into<String>) -> Self {
+        self.min_verifier_version = Some(minimum.into());
+        self
+    }
+}
+
+/// A QWED version written exactly as `X.Y.Z`: three numbers in ASCII digits,
+/// none with a leading zero or more than six digits, and nothing before,
+/// between or after them.
+fn verifier_version_parts(version: &str) -> Option<[u32; 3]> {
+    let mut parts = [0u32; 3];
+    let mut fields = version.split('.');
+    for part in parts.iter_mut() {
+        let field = fields.next()?;
+        if field.is_empty()
+            || field.len() > 6
+            || (field.len() > 1 && field.starts_with('0'))
+            || !field.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        *part = field.parse().ok()?;
+    }
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(parts)
+}
+
+/// An error unless the verified `claims` sign a QWED version of at least
+/// `minimum` (`X.Y.Z`, #734). A token that signs no version is refused, and
+/// so is a `minimum` that is not a version, so that a mistyped one refuses
+/// every token.
+pub fn check_verifier_version(
+    claims: &AttestationClaims,
+    minimum: &str,
+) -> Result<(), AttestationError> {
+    let least = verifier_version_parts(minimum)
+        .ok_or_else(|| rejected("the minimum verifier version is not of the form X.Y.Z"))?;
+    let signed = claims
+        .qwed
+        .verifier_version
+        .as_deref()
+        .and_then(verifier_version_parts)
+        .ok_or_else(|| rejected("attestation does not say which QWED version decided it"))?;
+    if signed < least {
+        return Err(rejected(
+            "attestation was decided by a QWED version below the minimum",
+        ));
+    }
+    Ok(())
 }
 
 /// An error unless the verified `claims` sign `admission`: the answer's
@@ -363,11 +428,26 @@ pub fn verify_attestation(
     {
         return Err(rejected("attestation is not yet valid (nbf)"));
     }
-    // A format this client does not know is refused (#736).
-    if claims.qwed.version.as_deref() != Some(TOKEN_VERSION) {
-        return Err(rejected(
-            "attestation is of a format this client does not know",
-        ));
+    // A format this client does not know is refused (#736), and a 1.1 token
+    // says which QWED version decided it (#734).
+    match claims.qwed.version.as_deref() {
+        Some(TOKEN_VERSION_1_0) => {}
+        Some(TOKEN_VERSION_1_1) => {
+            let signed = claims.qwed.verifier_version.as_deref();
+            if signed.and_then(verifier_version_parts).is_none() {
+                return Err(rejected(
+                    "attestation does not say which QWED version decided it",
+                ));
+            }
+        }
+        _ => {
+            return Err(rejected(
+                "attestation is of a format this client does not know",
+            ))
+        }
+    }
+    if let Some(minimum) = &options.min_verifier_version {
+        check_verifier_version(&claims, minimum)?;
     }
     if claims.qwed.result.status != "VERIFIED" {
         return Err(rejected("attestation does not attest a VERIFIED result"));
