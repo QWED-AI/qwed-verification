@@ -30,6 +30,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     verdict's and a document's token to their formats; the TypeScript, Go
     and Rust SDKs, which verify verdicts' tokens, refuse one whose
     `qwed.version` is not `1.0`. Each already accepted ES256 only.
+  - A hash reference (`proof_ref`, `proof_hash`, `document_hash`) is
+    checked against the tags its format lists, in place of a `sha256:`
+    literal. Another hash is another tag in that list, not another field.
+    What is accepted is unchanged: `sha256:` and 64 lower-case hex digits.
   - Not built yet: the server has one signing key, so a format with
     another kind of key cannot be issued until each format has its own.
 

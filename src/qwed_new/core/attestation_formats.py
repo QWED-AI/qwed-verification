@@ -18,6 +18,7 @@ issued until the service keeps a key for each format (#736).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -47,6 +48,23 @@ CONTEXT_V1_1 = AttestationFormat(CONTEXT_TOKEN_TYPE, "1.1", "ES256", "EC", "P-25
 
 # Every format this release issues and accepts, by (typ, qwed.version).
 FORMATS = {(known.token_type, known.version): known for known in (VERDICT_V1_0, CONTEXT_V1_1)}
+
+
+# Each hash tag, and the number of hex digits of its digest. A hash
+# reference is "<tag>:<hex>", in lower case: the tag says which hash it is,
+# so another hash is another tag here, not another field in a token.
+HASH_HEX_DIGITS = {"sha256": 64}
+
+
+def hash_reference_pattern(*formats: AttestationFormat) -> "re.Pattern[str]":
+    """The pattern of a hash reference these formats accept: one of their
+    tags, a colon, and that tag's number of lower-case hex digits. Match it
+    with ``fullmatch``. Raises UnknownAttestationFormat for a format whose
+    tag is not listed."""
+    tags = sorted({known.hash_tag for known in formats})
+    if not tags or any(tag not in HASH_HEX_DIGITS for tag in tags):
+        raise UnknownAttestationFormat("a format names a hash tag that is not listed")
+    return re.compile("|".join(f"{re.escape(tag)}:[0-9a-f]{{{HASH_HEX_DIGITS[tag]}}}" for tag in tags))
 
 
 def format_of(token_type: object, version: object) -> AttestationFormat:
