@@ -20,7 +20,8 @@ on:
   # credentials are in the `dockerhub` environment, whose deployment rule
   # allows `main` and `v*` tags only, so another branch cannot push an
   # image. Version tags (and the `latest` they bring) are made only for a
-  # release, so a manual run on a `v*` tag pushes only its `sha-` tag.
+  # release, so a manual run on a `v*` tag pushes only a `manual-sha-` tag,
+  # and signs nothing (see the signing steps).
   workflow_dispatch:
 
 permissions:
@@ -82,8 +83,11 @@ jobs:
             # condition a manual run on a v* tag would push them, and latest.
             type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
             type=semver,pattern={{major}}.{{minor}},enable=${{ github.event_name == 'release' }}
-            # SHA for traceability
-            type=sha,prefix=sha-
+            # SHA for traceability. A manual run on a tag gets a name of its
+            # own: it builds the commit a release built, and under sha- its
+            # unsigned image would replace the release's signed one (#739).
+            type=sha,prefix=sha-,enable=${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/')) }}
+            type=sha,prefix=manual-sha-,enable=${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/') }}
 
       - name: Build and push Docker image
         id: build
@@ -127,7 +131,8 @@ jobs:
       #
       # A manual run on a tag signs nothing: it has not passed the eval
       # gate, and a certificate for a run on refs/tags/vX.Y.Z would read as
-      # that release's. (Its image has only a sha- tag, and no signature.)
+      # that release's. (Its image has only a manual-sha- tag, and no
+      # signature.)
       - name: Install cosign
         if: ${{ github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

@@ -198,6 +198,19 @@ def test_a_manual_run_on_a_tag_signs_nothing():
         assert by_name[name]["if"] == condition, name
 
 
+def test_a_manual_run_on_a_tag_does_not_replace_a_releases_image():
+    """It builds the commit the release built. Under the same sha- tag its
+    unsigned image would take the place of the release's signed one."""
+    meta = next(step for step in _publish_job()["steps"] if step.get("id") == "meta")
+    tags = [line.strip() for line in meta["with"]["tags"].splitlines() if line.strip().startswith("type=sha")]
+    manual_on_a_tag = "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/')"
+
+    assert tags == [
+        "type=sha,prefix=sha-,enable=${{ !(" + manual_on_a_tag + ") }}",
+        "type=sha,prefix=manual-sha-,enable=${{ " + manual_on_a_tag + " }}",
+    ]
+
+
 def _documented_check():
     """The cosign command SECURITY.md gives, as its options."""
     text = _text(ROOT / "SECURITY.md")

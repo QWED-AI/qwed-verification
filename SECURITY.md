@@ -93,8 +93,18 @@ It prints the digest it verified. Run, or pin, the image by that digest
 digest cannot. An image whose signature does not verify with these options
 was not built by this repository's release workflow for that version.
 
-- **`latest` and `sha-` tags** are built from `main`: their identity ends in
-  `@refs/heads/main`, and their trigger is `push`.
+- **Other tags.** What an image's signature says depends on the run that
+  built it:
+
+  | Run | Tags it pushes | Identity ends in | Trigger |
+  |---|---|---|---|
+  | A published release | the version, `latest`, `sha-<commit>` | `@refs/tags/v<version>` | `release` |
+  | A push to `main` | `latest`, `sha-<commit>` | `@refs/heads/main` | `push` |
+  | A manual run on `main` | `latest`, `sha-<commit>` | `@refs/heads/main` | `workflow_dispatch` |
+  | A manual run on a tag | `manual-sha-<commit>` only | not signed | |
+
+  So `latest` is whichever of a release and `main` was built last. To run a
+  release, name its version and check it as above.
 - **The SBOM** is attached to the image as a signed attestation:
   `cosign verify-attestation --type spdxjson` with the same three
   `--certificate` options.
