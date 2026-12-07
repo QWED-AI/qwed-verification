@@ -403,6 +403,7 @@ def test_another_hash_is_another_tag_for_the_format_that_lists_it():
     assert pattern.fullmatch("sha384:" + "b" * 96)
     assert pattern.fullmatch("sha256:" + HEX) is None, "the new format does not take the old tag"
     assert pattern.fullmatch("sha384:" + "b" * 64) is None
-    assert both.fullmatch("sha256:" + HEX) and both.fullmatch("sha384:" + "b" * 96)
+    assert both.fullmatch("sha256:" + HEX)
+    assert both.fullmatch("sha384:" + "b" * 96)
     with pytest.raises(UnknownAttestationFormat):
         hash_reference_pattern()
