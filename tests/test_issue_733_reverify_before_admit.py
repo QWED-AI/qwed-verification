@@ -901,7 +901,7 @@ def test_a_math_job_the_pool_could_not_run_is_busy_or_failed_not_another_verdict
     engine, query, inputs, verdict = _math()
     token = _sign(engine, query, verdict.proof_ref)
 
-    with patch("qwed_new.core.math_worker.run_math", lambda *args, **kwargs: answer()):
+    with patch("qwed_new.core.math_worker.run_math", return_value=answer()):
         document = _document(query, verdict.proof_ref, token, inputs)
 
     assert _decision(document) == ("BLOCKED", "DENY", outcome)
