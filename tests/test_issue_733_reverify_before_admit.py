@@ -288,7 +288,7 @@ def test_a_verdict_the_engine_reproduces_and_does_not_admit_is_verified_and_deni
     assert _decision(document) == ("VERIFIED", "DENY", REPRODUCED)
     assert fields["constraint_id"] == REVERIFIED
     assert "is_valid" not in fields
-    assert ("attested_admission" in fields) == (signed == "ADMIT")
+    assert fields.get("attested_admission") == signed, "recorded as signed, or not at all"
     assert document["context"]["proof"]["verifier"] == engine
 
 
@@ -490,6 +490,19 @@ def test_a_verdict_of_an_engine_that_cannot_run_again_is_recorded_and_blocked(fr
 @pytest.mark.parametrize("engine", [None, 7, ["math"], {"math": 1}, b"math", ""], ids=repr)
 def test_an_engine_name_that_is_not_text_runs_nothing(engine):
     assert reverify(engine, "2 + 2 = 4", {}, FAKE_PROOF).outcome == ENGINE_NOT_RERUNNABLE
+
+
+@pytest.mark.parametrize("signed", ["ADMIT", "BLOCKED", None], ids=["signs ADMIT", "signs BLOCKED", "signs none"])
+def test_a_blocked_document_records_the_admission_as_the_token_signs_it(fresh_service, signed):
+    """A signed BLOCKED (a natural-language answer whose translation was not
+    verified, say) is not the same as a token that signs no admission."""
+    token = _sign("natural_language", "the moon is cheese", FAKE_PROOF, signed)
+
+    document = _document("the moon is cheese", FAKE_PROOF, token)
+
+    assert _decision(document) == ("BLOCKED", "DENY", ENGINE_NOT_RERUNNABLE)
+    assert _fields(document).get("attested_admission") == signed
+    assert ("attested_admission" in _fields(document)) == (signed is not None)
 
 
 def test_only_maths_code_and_sql_can_be_run_again():

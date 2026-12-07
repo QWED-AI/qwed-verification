@@ -136,9 +136,10 @@ _NOT_REVERIFIED_MESSAGE = (
 _ATTESTATION_VERIFICATION_FAILED = "attestation verification failed"
 
 
-def _signed_verdict(token: str | None) -> tuple[str | None, bool]:
-    """The engine that signed this verdict (``qwed.result.engine``), and
-    whether it signed ADMIT for it (``qwed.admission``, #321).
+def _signed_verdict(token: str | None) -> tuple[str | None, str | None]:
+    """The engine that signed this verdict (``qwed.result.engine``), and the
+    admission it signed for it (``qwed.admission``, #321): "ADMIT",
+    "BLOCKED", or None where the token signs none.
 
     Read only after ``enforce_trust_decision`` has checked the token against
     the result's status and ``proof_ref`` and the query, so both are the
@@ -148,7 +149,7 @@ def _signed_verdict(token: str | None) -> tuple[str | None, bool]:
     not quietly as DENY (QWED_RULES.md section 6).
     """
     if not token:
-        return None, False
+        return None, None
     try:
         is_valid, claims, _error = get_attestation_service().verify_attestation(token)
     # Any failure here is reported as a 500, not suppressed.
@@ -158,11 +159,13 @@ def _signed_verdict(token: str | None) -> tuple[str | None, bool]:
         raise HTTPException(status_code=500, detail=_ATTESTATION_VERIFICATION_FAILED)
     qwed = claims.get("qwed")
     if not isinstance(qwed, dict):
-        return None, False
+        return None, None
     signed_result = qwed.get("result")
     engine = signed_result.get("engine") if isinstance(signed_result, dict) else None
     engine = engine if isinstance(engine, str) and engine else None
-    return engine, qwed.get("admission") == AdmissionDecision.ADMIT.value
+    admission = qwed.get("admission")
+    signed = admission if admission in {decision.value for decision in AdmissionDecision} else None
+    return engine, signed
 
 
 def _reverified(
@@ -182,12 +185,14 @@ def _reverified(
       emits VERIFIED only for a ``proof_ref`` bound to the evidence that
       produced the verdict, and here nothing produced it.
     """
-    engine, signs_admit = _signed_verdict(payload.attestation_token)
+    engine, signed_admission = _signed_verdict(payload.attestation_token)
+    signs_admit = signed_admission == AdmissionDecision.ADMIT.value
     reverification = reverify(engine, payload.query, payload.engine_inputs, result.proof_ref)
     caller_supplied = result.developer_fields["caller_supplied"]
     recorded: Dict[str, Any] = {"reverification": reverification.to_dict()}
-    if signs_admit:
-        recorded["attested_admission"] = AdmissionDecision.ADMIT.value
+    if signed_admission is not None:
+        # As signed: a signed BLOCKED is not the same as no signed admission.
+        recorded["attested_admission"] = signed_admission
     if not reverification.reproduced:
         blocked = DiagnosticResult.blocked(
             agent_message=_NOT_REVERIFIED_MESSAGE,
