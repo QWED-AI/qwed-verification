@@ -209,11 +209,15 @@ def test_a_pinned_key_must_have_the_kid_a_token_names(server):
             QWEDClient(api_key="k", base_url="https://qwed.example.com", jwks=jwks)
 
 
-def test_there_is_no_option_that_fetches_keys_in_the_clear(server):
+@pytest.mark.parametrize("option", ["allow_insecure_key_fetch", "insecure", "verify", "allow_http"])
+def test_there_is_no_option_that_fetches_keys_in_the_clear(server, option):
+    """The clients take no such argument, under this name or a likely other."""
+    arguments = {"api_key": "k", "base_url": "http://qwed:8000", option: True}
+
     with pytest.raises(TypeError):
-        QWEDClient(api_key="k", base_url="http://qwed:8000", allow_insecure_key_fetch=True)
+        QWEDClient(**arguments)
     with pytest.raises(TypeError):
-        QWEDAsyncClient(api_key="k", base_url="http://qwed:8000", allow_insecure_key_fetch=True)
+        QWEDAsyncClient(**arguments)
 
 
 def test_keys_are_not_fetched_through_a_redirect(server):
