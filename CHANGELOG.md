@@ -36,8 +36,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     is refused at once (`engine_busy`), not queued. The request takes
     `engine_inputs`, what the engine had besides the statement:
     `schema_ddl` (required) and `dialect` for SQL, `language` for code,
-    `context` for maths. They are not signed and need not be: the
-    `proof_ref` covers them, so other inputs give another `proof_ref`.
+    `context` for maths. They are not signed and need not be: where the
+    engine reads an input, the `proof_ref` covers it, so another value
+    gives another `proof_ref`. (The maths `context` plays no part in the
+    verdict of a statement with `=`, the only maths verdict that is
+    `VERIFIED`, so any context reproduces the same result.)
   - The route's body is capped at 1 MB plus room for the diagnostic and
     its token; the statement and the engine's inputs are held to 1 MB.
   - `QWEDClient` and `QWEDAsyncClient`:

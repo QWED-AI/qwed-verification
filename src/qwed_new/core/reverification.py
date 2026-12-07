@@ -12,7 +12,10 @@ Only an engine that decides a statement from the statement and its declared
 inputs, with no model in the path, can be run again: maths, code and SQL.
 The inputs are those of the engine's ``/verify`` route besides the
 statement, with the same defaults. They are not signed, and need not be:
-the ``proof_ref`` covers them, so the wrong ones give another ``proof_ref``.
+where the engine reads an input, the ``proof_ref`` covers it, so another
+value gives another ``proof_ref``. (The maths context plays no part in the
+verdict of a statement with "=", the only maths verdict that is VERIFIED:
+any context reproduces the same result.)
 """
 
 from __future__ import annotations
@@ -186,7 +189,9 @@ def _inputs_valid(query: Any, inputs: Any, taken: Mapping[str, tuple[type, bool]
     if not all(name in inputs for name, (_kind, required) in taken.items() if required):
         return False
     try:
-        size = len(query) + len(json.dumps(inputs))
+        # Characters as they are: escaped, each one outside ASCII would
+        # count as six.
+        size = len(query) + len(json.dumps(inputs, ensure_ascii=False))
     except (TypeError, ValueError, RecursionError):
         return False
     return size <= MAX_ENGINE_REQUEST_CHARS

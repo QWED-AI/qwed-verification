@@ -846,3 +846,16 @@ def test_inputs_json_cannot_write_are_refused_unrun():
 
     assert outcome == INPUTS_INVALID
     assert ran == []
+
+
+def test_the_size_bound_counts_characters_not_their_json_escapes():
+    """A schema of non-ASCII characters within the bound is run; escaped,
+    each character would count as six and it would be refused."""
+    schema = chr(0xE9) * (MAX_ENGINE_REQUEST_CHARS // 2)
+    ran = []
+
+    with _with_engine("sql", lambda statement, given: ran.append(len(given["schema_ddl"]))):
+        outcome = reverify("sql", SQL, {"schema_ddl": schema}, FAKE_PROOF).outcome
+
+    assert outcome == NOT_REPRODUCED
+    assert ran == [len(schema)]

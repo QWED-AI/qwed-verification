@@ -228,10 +228,12 @@ carry `attestation`: its signature over every other field of the document
 it against the server's keys before asking the server:
 
 ```python
+# The maths answer above, restated as a document: its own query and token.
 document = client.create_verification_context_from_diagnostic(
-    diagnostic, query="SELECT id FROM users", verifier="sql", attestation_token=result.attestation,
-    engine_inputs={"schema_ddl": schema_ddl},  # what the SQL engine had besides the query
+    diagnostic, query="2+2=4", verifier="math", attestation_token=result.attestation,
 )
+# For a SQL answer, send what the engine had besides the query as well:
+#   engine_inputs={"schema_ddl": schema_ddl}
 client.resolve_verification_context(document)        # {"resolved": True}
 client.resolve_verification_context(forged_document) # {"resolved": False, "error": "attestation_invalid"}
 client.validate_verification_context(local_v1_0)     # {"valid": False, "error": "attestation_required"}
