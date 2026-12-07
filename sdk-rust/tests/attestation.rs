@@ -673,6 +673,56 @@ fn a_token_is_accepted_from_the_minimum_verifier_version_up() {
 }
 
 #[test]
+fn a_token_is_accepted_only_for_the_audience_asked() {
+    // #734: a token names the organisation it was issued for.
+    let (signing, jwks) = key("genuine", KID);
+    let verify = |signed: Option<Value>, asked: Option<&str>| {
+        let mut claims = with_verifier_version(json!("14.1.0"));
+        if let Some(audience) = signed {
+            claims["qwed"]["audience"] = audience;
+        }
+        let token = sign(&signing, &header(), &claims, false);
+        let options = match asked {
+            Some(audience) => AttestationOptions::new().audience(audience),
+            None => AttestationOptions::new(),
+        };
+        verify_attestation(&token, &jwks, PROOF, &options)
+    };
+
+    let verified = verify(Some(json!("org:7")), Some("org:7")).unwrap();
+    assert_eq!(verified.qwed.audience.as_deref(), Some("org:7"));
+    assert!(verify(Some(json!("org:7")), None).is_ok());
+    assert!(verify(None, None).is_ok());
+
+    for (signed, asked) in [
+        (Some(json!("org:8")), "org:7"),
+        (Some(json!("org:70")), "org:7"),
+        (Some(json!("org:7")), "org:70"),
+        (Some(json!("org:07")), "org:7"),
+        (Some(json!("ORG:7")), "org:7"),
+        (Some(json!("org:7 ")), "org:7"),
+        (Some(json!("org:7\n")), "org:7"),
+        (Some(json!("org:7\u{200b}")), "org:7"),
+        (Some(json!("org:\u{ff17}")), "org:7"),
+        (Some(json!("7")), "org:7"),
+        (Some(json!(7)), "org:7"),
+        (Some(json!(["org:7"])), "org:7"),
+        (None, "org:7"),
+        (Some(json!("org:7")), ""),
+        (Some(json!("")), ""),
+    ] {
+        let shown = format!("{signed:?} asked {asked:?}");
+        assert!(verify(signed, Some(asked)).is_err(), "{shown}");
+    }
+    // An audience is text. A token that carries any other kind is refused,
+    // asked for or not: no server issues one.
+    for signed in [json!(7), json!(["org:7"]), json!({"org": 7}), json!(true)] {
+        let shown = format!("{signed}");
+        assert!(verify(Some(signed), None).is_err(), "{shown}, none asked");
+    }
+}
+
+#[test]
 fn the_attested_admission_is_returned_and_checked_when_given() {
     // #321: a route that decides an admission signs it as qwed.admission.
     let (signing, jwks) = key("genuine", KID);

@@ -122,6 +122,9 @@ type QWEDClaims struct {
 	// VerifierVersion is the QWED version that decided the result, "X.Y.Z"
 	// (#734); empty in a 1.0 token, which signs none.
 	VerifierVersion string `json:"verifier_version,omitempty"`
+	// Audience is who the token was issued for, "org:" and the
+	// organisation's number (#734); empty where the token names none.
+	Audience string `json:"audience,omitempty"`
 	Result    AttestedResult `json:"result"`
 	QueryHash string         `json:"query_hash,omitempty"`
 	ProofHash string         `json:"proof_hash"`
@@ -162,6 +165,10 @@ type AttestationOptions struct {
 	// version whose verdict is accepted (#734): the token must sign that
 	// version or a later one. A token that signs no version is refused.
 	MinVerifierVersion string
+	// Audience, when not empty ("org:" and the organisation's number), is
+	// who the token must have been issued for (#734). A token that names no
+	// audience is refused.
+	Audience string
 	// Now is the current time (tests); time.Now when nil.
 	Now func() time.Time
 }
@@ -205,6 +212,16 @@ func verifierVersionParts(version string) ([3]int, bool) {
 		parts[i] = number
 	}
 	return parts, true
+}
+
+// CheckAudience returns an error unless the verified claims name audience
+// as who the token was issued for (#734). The two are compared as written.
+// A token that names no audience is refused, and so is an empty audience.
+func CheckAudience(claims *AttestationClaims, audience string) error {
+	if claims == nil || audience == "" || claims.QWED.Audience != audience {
+		return rejected("attestation was issued for another audience (audience differs)")
+	}
+	return nil
 }
 
 // CheckVerifierVersion returns an error unless the verified claims sign a
@@ -389,6 +406,11 @@ func VerifyAttestation(token string, jwks *JWKS, proofRef string, opts Attestati
 	}
 	if opts.MinVerifierVersion != "" {
 		if err := CheckVerifierVersion(&claims, opts.MinVerifierVersion); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Audience != "" {
+		if err := CheckAudience(&claims, opts.Audience); err != nil {
 			return nil, err
 		}
 	}

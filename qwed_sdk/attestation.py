@@ -215,6 +215,10 @@ def _require_known_format(header: Mapping[str, Any], claims: Mapping[str, Any], 
         raise AttestationError("attestation is not signed with its format's algorithm")
     if (token_type, version) == _SIGNS_VERIFIER_VERSION and verifier_version(claims) is None:
         raise AttestationError("attestation does not say which QWED version decided it")
+    # An audience is text (#734). The Go and Rust SDKs cannot read any other
+    # kind, and no server issues one: refused here too, asked for or not.
+    if qwed.get("audience") is not None and not isinstance(qwed["audience"], str):
+        raise AttestationError("attestation names an audience that is not text")
 
 
 def _version_parts(value: Any) -> tuple[int, int, int] | None:
@@ -233,6 +237,20 @@ def verifier_version(claims: Mapping[str, Any]) -> tuple[int, int, int] | None:
     a token that signs none, as those of servers of 14.0.0 and earlier do."""
     qwed = claims.get("qwed")
     return _version_parts(qwed.get("verifier_version")) if isinstance(qwed, Mapping) else None
+
+
+def check_audience(claims: Mapping[str, Any], audience: str) -> None:
+    """Raise AttestationError unless the verified ``claims`` name
+    ``audience`` as who the token was issued for (``qwed.audience``, #734):
+    "org:" and the organisation's number, as the server writes it.
+
+    The two are compared as written. A token that names no audience is
+    refused: it does not show that it was issued for this one.
+    """
+    qwed = claims.get("qwed")
+    signed = qwed.get("audience") if isinstance(qwed, Mapping) else None
+    if not isinstance(audience, str) or not audience or not isinstance(signed, str) or signed != audience:
+        raise AttestationError("attestation was issued for another audience (audience differs)")
 
 
 def check_verifier_version(claims: Mapping[str, Any], minimum: str) -> None:
@@ -268,6 +286,7 @@ def verify_attestation(
     leeway: int = 0,
     admission: str | None = _UNCHECKED,
     min_verifier_version: str | None = None,
+    audience: str | None = None,
 ) -> dict[str, Any]:
     """Verify ``token`` as the attestation of the answer whose ``proof_ref``
     is given, and return its claims; raise AttestationError otherwise.
@@ -275,6 +294,8 @@ def verify_attestation(
     ``min_verifier_version``, when given ("X.Y.Z"), is the oldest QWED
     version whose verdict is accepted: the token must sign that version or a
     later one (#734). Use it to stop accepting tokens issued before a fix.
+    ``audience``, when given ("org:" and the organisation's number), is who
+    the token must have been issued for; see ``check_audience``.
 
     ``query``, when given, must be the statement the verdict covers.
     ``leeway`` is the clock skew allowed on expiry, in seconds.
@@ -296,6 +317,8 @@ def verify_attestation(
         check_admission(claims, admission)
     if min_verifier_version is not None:
         check_verifier_version(claims, min_verifier_version)
+    if audience is not None:
+        check_audience(claims, audience)
     return claims
 
 

@@ -853,6 +853,53 @@ func TestVerifyAttestationReadsTheVerifierVersion(t *testing.T) {
 	mustReject(t, CheckVerifierVersion(nil, "0.0.0"), ErrAttestation, "does not say which QWED version")
 }
 
+func TestVerifyAttestationChecksTheAudienceAsked(t *testing.T) {
+	// #734: a token names the organisation it was issued for.
+	key := newTestKey(t)
+	verify := func(signed interface{}, asked string) error {
+		claims := withVerifierVersion("14.1.0")
+		if signed != nil {
+			claims["qwed"].(map[string]interface{})["audience"] = signed
+		}
+		token := sign(t, key.private, defaultHeader(), claims, false)
+		_, err := VerifyAttestation(token, key.jwks, testProof, AttestationOptions{Audience: asked})
+		return err
+	}
+
+	for name, c := range map[string][2]interface{}{
+		"the audience asked": {"org:7", "org:7"}, "none asked": {"org:7", ""}, "none signed, none asked": {nil, ""},
+	} {
+		if err := verify(c[0], c[1].(string)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	refused := map[string][2]interface{}{
+		"another organisation": {"org:8", "org:7"}, "a longer number": {"org:70", "org:7"},
+		"a shorter number": {"org:7", "org:70"}, "a leading zero": {"org:07", "org:7"},
+		"upper case": {"ORG:7", "org:7"}, "a trailing space": {"org:7 ", "org:7"},
+		"a newline": {"org:7\n", "org:7"}, "a zero-width space": {"org:7\u200b", "org:7"},
+		"a fullwidth digit": {"org:\uff17", "org:7"}, "the number alone": {"7", "org:7"},
+		"a number": {7, "org:7"}, "a list": {[]string{"org:7"}, "org:7"}, "no audience": {nil, "org:7"},
+	}
+	for name, c := range refused {
+		if err := verify(c[0], c[1].(string)); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("%s: want a refusal, got %v", name, err)
+		}
+	}
+	mustReject(t, verify(nil, "org:7"), ErrAttestation, "another audience")
+	// An audience is text. A token that carries any other kind is refused,
+	// asked for or not: no server issues one.
+	for name, signed := range map[string]interface{}{
+		"a number": 7, "a list": []string{"org:7"}, "an object": map[string]int{"org": 7}, "true": true,
+	} {
+		if err := verify(signed, ""); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("%s, none asked: want a refusal, got %v", name, err)
+		}
+	}
+	mustReject(t, CheckAudience(nil, "org:7"), ErrAttestation, "another audience")
+	mustReject(t, CheckAudience(&AttestationClaims{}, ""), ErrAttestation, "another audience")
+}
+
 func TestVerifyAttestationChecksAnAdmissionGivenToIt(t *testing.T) {
 	key := newTestKey(t)
 	token := sign(t, key.private, defaultHeader(), withAdmission("BLOCKED"), false)

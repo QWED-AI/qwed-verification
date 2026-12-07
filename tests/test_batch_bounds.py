@@ -46,7 +46,7 @@ def test_math_item_runs_off_the_event_loop(monkeypatch):
 
     called = {"thread": None}
 
-    def fake_math(item):
+    def fake_math(item, organization_id=None):
         import threading
         called["thread"] = threading.current_thread().name
         return {"status": "VERIFIED"}

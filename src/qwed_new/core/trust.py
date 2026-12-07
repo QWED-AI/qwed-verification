@@ -22,8 +22,10 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 from qwed_new.core.attestation import AttestationStatus, create_verification_attestation
+from qwed_new.core.attestation_formats import audience_of_organization
 from qwed_new.core.diagnostics import (
     AdmissionDecision,
     DiagnosticResult,
@@ -69,14 +71,41 @@ def _confidence(dr: DiagnosticResult) -> float:
     return 1.0
 
 
+def _blocked_unsigned(
+    dr: DiagnosticResult, *, engine: str, message: str, constraint_id: str, **reason: Any,
+) -> DiagnosticResult:
+    """The block for a VERIFIED result that gets no token. Enforcement
+    blocks it; what the engine concluded is kept beside the block, whole,
+    so the audit row records the verdict that was not admitted and the
+    reason it was not, separately."""
+    return DiagnosticResult.blocked(
+        message,
+        developer_fields={
+            "constraint_id": constraint_id,
+            **reason,
+            "engine": engine,
+            "verdict_status": dr.status.value,
+            "verdict_proof_ref": dr.proof_ref,
+            "verdict_agent_message": dr.agent_message,
+            "verdict_developer_fields": dr.developer_fields,
+        },
+    )
+
+
 def attest_and_enforce(
     dr: DiagnosticResult,
     *,
     engine: str,
     query: str,
     admission: AdmissionRule | None = None,
+    organization_id: int | None = None,
 ) -> DiagnosticResult:
     """Sign a VERIFIED result and enforce its attestation as mandatory.
+
+    ``organization_id`` is the organisation whose request this answers: the
+    token names it as its audience (``qwed.audience``, #734). An ID that
+    cannot be named gives no token, and so a BLOCKED result
+    (``api.attestation.audience_unnameable``) that keeps the verdict.
 
     The attestation binds the result's status and ``proof_ref`` and what the
     verdict is about (``qwed.query_hash``, see ``_attested_statement``);
@@ -102,6 +131,19 @@ def attest_and_enforce(
 
     decision = admission(dr).value if admission is not None else None
 
+    # Who the token is for (#734). An organisation that cannot be named gets
+    # no token: the result is blocked, never signed for nobody in particular.
+    try:
+        audience = None if organization_id is None else audience_of_organization(organization_id)
+    except ValueError:
+        logger.warning("trust_boundary.audience_unnameable engine=%s", engine)
+        return _blocked_unsigned(
+            dr,
+            engine=engine,
+            message="Attestation unavailable — the caller's organisation cannot be named as its audience",
+            constraint_id="api.attestation.audience_unnameable",
+        )
+
     attestation = create_verification_attestation(
         status=dr.status.value,
         # The "verified" claim is claim_verified (#577): is_valid must be
@@ -115,6 +157,7 @@ def attest_and_enforce(
         # The proof_ref is already the hash of the evidence: bind it as is.
         proof_hash=dr.proof_ref,
         admission=decision,
+        audience=audience,
     )
     if attestation.status is not AttestationStatus.ISSUED:
         logger.warning(
@@ -125,15 +168,12 @@ def attest_and_enforce(
         # Fail closed, but keep what the engine concluded beside the block,
         # as enforce_trust_decision does for a missing token, so the audit
         # row records the verdict that was not admitted.
-        return DiagnosticResult.blocked(
-            "Attestation unavailable — cannot sign VERIFIED result",
-            developer_fields={
-                "constraint_id": "api.attestation.signing_error",
-                "attestation_error": attestation.error_code,
-                "engine": engine,
-                "verdict_status": dr.status.value,
-                "verdict_proof_ref": dr.proof_ref,
-            },
+        return _blocked_unsigned(
+            dr,
+            engine=engine,
+            message="Attestation unavailable — cannot sign VERIFIED result",
+            constraint_id="api.attestation.signing_error",
+            attestation_error=attestation.error_code,
         )
     enforced = enforce_trust_decision(
         dr,

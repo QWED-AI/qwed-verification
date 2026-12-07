@@ -1,12 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
-from sqlmodel import Session
-from sqlalchemy.exc import SQLAlchemyError
+import json
 from dataclasses import replace
 from typing import Any, Dict, Optional
-import json
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import Session
 
 from qwed_new.core.attestation import get_attestation_service
+from qwed_new.core.attestation_formats import audience_of_organization
+from qwed_new.core.audit_logger import SecurityError, get_audit_logger
 from qwed_new.core.database import get_session
 from qwed_new.core.diagnostics import (
     AdmissionDecision,
@@ -14,7 +17,6 @@ from qwed_new.core.diagnostics import (
     DiagnosticStatus,
     enforce_trust_decision,
 )
-from qwed_new.core.audit_logger import SecurityError, get_audit_logger
 from qwed_new.core.rate_limiter import check_rate_limit
 from qwed_new.core.reverification import reverify
 from qwed_new.core.security import redact_pii
@@ -134,12 +136,17 @@ _NOT_REVERIFIED_MESSAGE = (
     "on this statement, or reached another result"
 )
 _ATTESTATION_VERIFICATION_FAILED = "attestation verification failed"
+# The token names another organisation as its audience (#734): the document
+# is BLOCKED, and no engine is run for it.
+ATTESTED_FOR_ANOTHER_AUDIENCE = "verification_context.attested_for_another_audience"
+_ANOTHER_AUDIENCE_MESSAGE = "The attestation was issued for another audience than this caller"
 
 
-def _signed_verdict(token: str | None) -> tuple[str | None, str | None]:
-    """The engine that signed this verdict (``qwed.result.engine``), and the
+def _signed_verdict(token: str | None) -> tuple[str | None, str | None, Any]:
+    """The engine that signed this verdict (``qwed.result.engine``), the
     admission it signed for it (``qwed.admission``, #321): "ADMIT",
-    "BLOCKED", or None where the token signs none.
+    "BLOCKED", or None where the token signs none; and the audience the
+    token names (``qwed.audience``, #734), None where it names none.
 
     Read only after ``enforce_trust_decision`` has checked the token against
     the result's status and ``proof_ref`` and the query, so both are the
@@ -149,7 +156,7 @@ def _signed_verdict(token: str | None) -> tuple[str | None, str | None]:
     not quietly as DENY (QWED_RULES.md section 6).
     """
     if not token:
-        return None, None
+        return None, None, None
     try:
         is_valid, claims, _error = get_attestation_service().verify_attestation(token)
     # Any failure here is reported as a 500, not suppressed.
@@ -159,17 +166,30 @@ def _signed_verdict(token: str | None) -> tuple[str | None, str | None]:
         raise HTTPException(status_code=500, detail=_ATTESTATION_VERIFICATION_FAILED)
     qwed = claims.get("qwed")
     if not isinstance(qwed, dict):
-        return None, None
+        return None, None, None
     signed_result = qwed.get("result")
     engine = signed_result.get("engine") if isinstance(signed_result, dict) else None
     engine = engine if isinstance(engine, str) and engine else None
     admission = qwed.get("admission")
     signed = admission if admission in {decision.value for decision in AdmissionDecision} else None
-    return engine, signed
+    return engine, signed, qwed.get("audience")
+
+
+def _is_for_this_caller(audience: Any, tenant: TenantContext) -> bool:
+    """Whether a token that names ``audience`` was issued for ``tenant``'s
+    organisation. A token that names none (None) is anyone's, as every token
+    was before #734. Anything else must be this organisation's audience,
+    exactly: an audience that cannot be read is another one."""
+    if audience is None:
+        return True
+    try:
+        return audience == audience_of_organization(tenant.organization_id)
+    except ValueError:
+        return False
 
 
 def _reverified(
-    result: DiagnosticResult, payload: "DiagnosticVerificationContextRequest",
+    result: DiagnosticResult, payload: "DiagnosticVerificationContextRequest", tenant: TenantContext,
 ) -> tuple[DiagnosticResult, str, Optional[str]]:
     """A VERIFIED diagnostic whose token checked out, decided again (#733):
     the result the document is built from, and its verifier and version.
@@ -184,11 +204,25 @@ def _reverified(
     - It does not, or cannot be run again: the document is BLOCKED. QWED
       emits VERIFIED only for a ``proof_ref`` bound to the evidence that
       produced the verdict, and here nothing produced it.
+
+    A token that names another organisation as its audience is not this
+    caller's to restate (#734): the document is BLOCKED before any engine
+    runs.
     """
-    engine, signed_admission = _signed_verdict(payload.attestation_token)
+    engine, signed_admission, audience = _signed_verdict(payload.attestation_token)
+    caller_supplied = result.developer_fields["caller_supplied"]
+    if not _is_for_this_caller(audience, tenant):
+        blocked = DiagnosticResult.blocked(
+            agent_message=_ANOTHER_AUDIENCE_MESSAGE,
+            developer_fields={
+                "constraint_id": ATTESTED_FOR_ANOTHER_AUDIENCE,
+                "attested_proof_ref": result.proof_ref,
+                "caller_supplied": caller_supplied,
+            },
+        )
+        return blocked, payload.verifier, payload.verifier_version
     signs_admit = signed_admission == AdmissionDecision.ADMIT.value
     reverification = reverify(engine, payload.query, payload.engine_inputs, result.proof_ref)
-    caller_supplied = result.developer_fields["caller_supplied"]
     recorded: Dict[str, Any] = {"reverification": reverification.to_dict()}
     if signed_admission is not None:
         # As signed: a signed BLOCKED is not the same as no signed admission.
@@ -325,7 +359,7 @@ def create_verification_context_from_diagnostic(
                 },
             )
         else:
-            result, verifier, verifier_version = _reverified(result, payload)
+            result, verifier, verifier_version = _reverified(result, payload, tenant)
     try:
         document = verification_context_from_diagnostic_result(
             result,

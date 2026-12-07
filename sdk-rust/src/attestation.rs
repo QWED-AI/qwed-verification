@@ -135,6 +135,10 @@ pub struct QwedClaims {
     /// 1.0 token, which signs none.
     #[serde(default)]
     pub verifier_version: Option<String>,
+    /// Who the token was issued for, `org:` and the organisation's number
+    /// (#734); `None` where the token names none.
+    #[serde(default)]
+    pub audience: Option<String>,
     pub result: AttestedResult,
     #[serde(default)]
     pub query_hash: Option<String>,
@@ -183,6 +187,10 @@ pub struct AttestationOptions {
     /// (#734): the token must sign that version or a later one. A token that
     /// signs no version is refused.
     pub min_verifier_version: Option<String>,
+    /// When set (`org:` and the organisation's number), who the token must
+    /// have been issued for (#734). A token that names no audience is
+    /// refused.
+    pub audience: Option<String>,
 }
 
 impl AttestationOptions {
@@ -221,6 +229,13 @@ impl AttestationOptions {
         self
     }
 
+    /// Accept only a token issued for `audience`, `org:` and the
+    /// organisation's number (#734). A token that names none is then refused.
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(audience.into());
+        self
+    }
+
     /// Accept only a verdict decided by QWED `minimum` (`X.Y.Z`) or later
     /// (#734). A token that signs no version is then refused.
     pub fn min_verifier_version(mut self, minimum: impl Into<String>) -> Self {
@@ -250,6 +265,18 @@ fn verifier_version_parts(version: &str) -> Option<[u32; 3]> {
         return None;
     }
     Some(parts)
+}
+
+/// An error unless the verified `claims` name `audience` as who the token
+/// was issued for (#734). The two are compared as written. A token that
+/// names no audience is refused, and so is an empty `audience`.
+pub fn check_audience(claims: &AttestationClaims, audience: &str) -> Result<(), AttestationError> {
+    if audience.is_empty() || claims.qwed.audience.as_deref() != Some(audience) {
+        return Err(rejected(
+            "attestation was issued for another audience (audience differs)",
+        ));
+    }
+    Ok(())
 }
 
 /// An error unless the verified `claims` sign a QWED version of at least
@@ -448,6 +475,9 @@ pub fn verify_attestation(
     }
     if let Some(minimum) = &options.min_verifier_version {
         check_verifier_version(&claims, minimum)?;
+    }
+    if let Some(audience) = &options.audience {
+        check_audience(&claims, audience)?;
     }
     if claims.qwed.result.status != "VERIFIED" {
         return Err(rejected("attestation does not attest a VERIFIED result"));

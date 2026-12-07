@@ -175,7 +175,7 @@ export class QWEDClient {
     async verifyAttestation(
         result: Pick<VerificationResponse, 'attestation' | 'proof_ref' | 'admission'>,
         query?: string,
-        options: { issuer?: string; leewaySeconds?: number; minVerifierVersion?: string } = {},
+        options: { issuer?: string; leewaySeconds?: number; minVerifierVersion?: string; audience?: string } = {},
     ): Promise<AttestationClaims> {
         // A missing token or proof_ref is an AttestationError, not a network
         // error from the key fetch.
@@ -186,6 +186,7 @@ export class QWEDClient {
             issuer: options.issuer ?? DEFAULT_ISSUER,
             leewaySeconds: options.leewaySeconds,
             minVerifierVersion: options.minVerifierVersion,
+            ...(options.audience !== undefined ? { audience: options.audience } : {}),
         });
         const jwks = await this.getJwks();
         let claims: AttestationClaims;

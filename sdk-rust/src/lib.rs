@@ -29,7 +29,7 @@
 pub mod attestation;
 
 pub use attestation::{
-    check_admission, check_verifier_version, statement_hash, verify_attestation, AttestationClaims, AttestationError, AttestationOptions,
+    check_admission, check_audience, check_verifier_version, statement_hash, verify_attestation, AttestationClaims, AttestationError, AttestationOptions,
     AttestedResult, Jwk, Jwks, QwedClaims, DEFAULT_ISSUER, JWKS_PATH,
 };
 

@@ -401,9 +401,13 @@ def _enforce_trust(
     query: str,
     *,
     engine: str,
+    organization_id: int,
     admission: AdmissionRule | None = None,
 ) -> DiagnosticResult:
     """Sign a VERIFIED result and enforce its attestation as mandatory (#320).
+
+    ``organization_id`` is required: the token names the organisation whose
+    request this answers as its audience (#734).
 
     Callers must use the returned DiagnosticResult for audit logging and
     response construction: a VERIFIED result whose attestation cannot be
@@ -411,7 +415,9 @@ def _enforce_trust(
     A route that decides an admission passes its rule, so the token signs the
     admission the route returns (#321).
     """
-    return attest_and_enforce(dr, engine=engine, query=query, admission=admission)
+    return attest_and_enforce(
+        dr, engine=engine, query=query, admission=admission, organization_id=organization_id,
+    )
 
 
 _merge_response = merge_diagnostic_result  # shared merge helper (#271)
@@ -665,7 +671,8 @@ async def verify_natural_language(
     # Read before the trust step, which may replace the verdict (#578).
     raw_llm_output = dr.raw_llm_output
     dr = _enforce_trust(
-        dr, query=request.query, engine="natural_language", admission=natural_language_admission
+        dr, query=request.query, engine="natural_language", admission=natural_language_admission,
+        organization_id=tenant.organization_id,
     )
     # The verdict covers the LLM's translated expression, not the user's
     # question, so it is never admitted for the question while the
@@ -705,7 +712,7 @@ def _logic_route_response(dr: DiagnosticResult, query: str, organization_id) -> 
     """
     # Read before the trust step, which may replace the verdict (#578).
     raw_llm_output = dr.raw_llm_output
-    dr = _enforce_trust(dr, query=query, engine="logic", admission=natural_language_admission)
+    dr = _enforce_trust(dr, query=query, engine="logic", organization_id=organization_id, admission=natural_language_admission)
     admission = natural_language_admission(dr)
     log = VerificationLog(
         organization_id=organization_id,
@@ -881,7 +888,7 @@ async def verify_stats(
         dr = await asyncio.to_thread(verifier.verify_stats, query, df, None)
         # Read before the trust step, which may replace the verdict (#578).
         raw_llm_output = dr.raw_llm_output
-        dr = _enforce_trust(dr, query=query, engine="stats")
+        dr = _enforce_trust(dr, query=query, engine="stats", organization_id=tenant.organization_id)
 
         # Fail-closed audit semantics (P1 #297): never log a BLOCKED / non-
         # authoritative result as verified. claim_verified (#577) needs a
@@ -908,7 +915,7 @@ async def verify_stats(
             INTERNAL_PROCESSING_ERROR,
             {"constraint_id": "api.stats.execution_error"},
         )
-        dr = _enforce_trust(dr, query=query, engine="stats")
+        dr = _enforce_trust(dr, query=query, engine="stats", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=query,
@@ -980,7 +987,7 @@ async def verify_fact(
                 "Fact verification inconclusive",
                 developer_fields={"result": str(result)},
             )
-        dr = _enforce_trust(dr, query=claim, engine="fact")
+        dr = _enforce_trust(dr, query=claim, engine="fact", organization_id=tenant.organization_id)
 
         log = VerificationLog(
             organization_id=tenant.organization_id,
@@ -1002,7 +1009,7 @@ async def verify_fact(
             INTERNAL_VERIFICATION_ERROR,
             {"constraint_id": "api.fact.execution_error", "verdict": "ERROR"},
         )
-        dr = _enforce_trust(dr, query=claim, engine="fact")
+        dr = _enforce_trust(dr, query=claim, engine="fact", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=claim,
@@ -1051,7 +1058,7 @@ async def verify_code(
         # AdmissionDecision rather than letting authority-only consumers treat
         # proof_ref as "safe to execute".
         dr = result
-        dr = _enforce_trust(dr, query=code, engine="code", admission=admission_decision)
+        dr = _enforce_trust(dr, query=code, engine="code", organization_id=tenant.organization_id, admission=admission_decision)
         admission = admission_decision(dr)
 
         log = VerificationLog(
@@ -1076,7 +1083,7 @@ async def verify_code(
             INTERNAL_VERIFICATION_ERROR,
             {"constraint_id": "api.code.execution_error", "is_safe": False},
         )
-        dr = _enforce_trust(dr, query=code, engine="code", admission=admission_decision)
+        dr = _enforce_trust(dr, query=code, engine="code", organization_id=tenant.organization_id, admission=admission_decision)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=(code or "")[:200],
@@ -1117,7 +1124,7 @@ async def verify_math(
         if float_advisory is not None:
             dr.developer_fields.setdefault("advisory_checks", []).append(float_advisory)
 
-        dr = _enforce_trust(dr, query=expression, engine="math", admission=admission_decision)
+        dr = _enforce_trust(dr, query=expression, engine="math", organization_id=tenant.organization_id, admission=admission_decision)
         # A proven-false identity is VERIFIED too, so the verdict alone is
         # not "safe to use": expose admission separately (QWED #15).
         admission = admission_decision(dr)
@@ -1149,7 +1156,7 @@ async def verify_math(
                 INTERNAL_VERIFICATION_ERROR,
                 {"constraint_id": "api.math.execution_error"},
             )
-        dr = _enforce_trust(dr, query=expression, engine="math", admission=admission_decision)
+        dr = _enforce_trust(dr, query=expression, engine="math", organization_id=tenant.organization_id, admission=admission_decision)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=expression,
@@ -1195,7 +1202,7 @@ async def verify_sql(
         # SQL must never be admitted, so we expose an explicit AdmissionDecision rather
         # than letting authority-only consumers treat proof_ref as "safe to execute".
         dr = result
-        dr = _enforce_trust(dr, query=query, engine="sql", admission=admission_decision)
+        dr = _enforce_trust(dr, query=query, engine="sql", organization_id=tenant.organization_id, admission=admission_decision)
         admission = admission_decision(dr)
 
         log = VerificationLog(
@@ -1220,7 +1227,7 @@ async def verify_sql(
             INTERNAL_VERIFICATION_ERROR,
             {"constraint_id": "api.sql.execution_error", "is_valid": False},
         )
-        dr = _enforce_trust(dr, query=query, engine="sql", admission=admission_decision)
+        dr = _enforce_trust(dr, query=query, engine="sql", organization_id=tenant.organization_id, admission=admission_decision)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=query,
@@ -1276,7 +1283,7 @@ async def verify_image(
         result = await asyncio.to_thread(verifier.verify_image, image_bytes, claim)
 
         dr = result
-        dr = _enforce_trust(dr, query=claim, engine="image")
+        dr = _enforce_trust(dr, query=claim, engine="image", organization_id=tenant.organization_id)
 
         log = VerificationLog(
             organization_id=tenant.organization_id,
@@ -1297,7 +1304,7 @@ async def verify_image(
             INTERNAL_PROCESSING_ERROR,
             {"constraint_id": "api.image.execution_error", "verdict": "INCONCLUSIVE", "confidence": 0.0},
         )
-        dr = _enforce_trust(dr, query=claim, engine="image")
+        dr = _enforce_trust(dr, query=claim, engine="image", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=f"Image claim: {claim}",
@@ -1373,7 +1380,7 @@ async def verify_rag(
                 "RAG configuration error",
                 developer_fields={"constraint_id": "api.rag.config_error"},
             )
-            dr = _enforce_trust(dr, query=request.target_document_id, engine="rag")
+            dr = _enforce_trust(dr, query=request.target_document_id, engine="rag", organization_id=tenant.organization_id)
             log = VerificationLog(
                 organization_id=tenant.organization_id,
                 query=f"RAG Document Verify: {request.target_document_id}",
@@ -1391,7 +1398,7 @@ async def verify_rag(
             passed="The RAG label and threshold check passed, but the request supplies both the labels and the threshold, so this is not verified",
             failed="RAG context mismatch detected",
         )
-        dr = _enforce_trust(dr, query=request.target_document_id, engine="rag")
+        dr = _enforce_trust(dr, query=request.target_document_id, engine="rag", organization_id=tenant.organization_id)
 
         log = VerificationLog(
             organization_id=tenant.organization_id,
@@ -1413,7 +1420,7 @@ async def verify_rag(
             INTERNAL_PROCESSING_ERROR,
             {"constraint_id": "api.rag.execution_error"},
         )
-        dr = _enforce_trust(dr, query=doc_id, engine="rag")
+        dr = _enforce_trust(dr, query=doc_id, engine="rag", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=f"RAG Document Verify: {doc_id}",
@@ -1472,7 +1479,7 @@ async def verify_process(
             passed="The trace has the expected markers, but keyword matching does not verify the reasoning",
             failed="Process verification did not pass",
         )
-        dr = _enforce_trust(dr, query=request.trace, engine="process")
+        dr = _enforce_trust(dr, query=request.trace, engine="process", organization_id=tenant.organization_id)
             
         log = VerificationLog(
             organization_id=tenant.organization_id,
@@ -1493,7 +1500,7 @@ async def verify_process(
             INTERNAL_PROCESSING_ERROR,
             {"constraint_id": "api.process.execution_error"},
         )
-        dr = _enforce_trust(dr, query=request.trace, engine="process")
+        dr = _enforce_trust(dr, query=request.trace, engine="process", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=f"Process Verification ({request.mode})",
@@ -1865,6 +1872,7 @@ async def agent_verify(
         query=request.query,
         engine="natural_language",
         admission=natural_language_admission,
+        organization_id=agent.organization_id,
     )
     admission = natural_language_admission(dr)
     await asyncio.to_thread(_safe_commit_log, VerificationLog(
@@ -2081,7 +2089,7 @@ async def verify_with_consensus(
             "Consensus verification: blocked — secure execution",
             developer_fields={"agreement_status": result.agreement_status, "confidence": result.confidence, "engines_used": result.engines_used},
         )
-        dr = _enforce_trust(advisory(dr), query=request.query, engine="consensus")
+        dr = _enforce_trust(advisory(dr), query=request.query, engine="consensus", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=request.query,
@@ -2097,7 +2105,7 @@ async def verify_with_consensus(
     # question is BLOCKED, no provider or a failed translation UNVERIFIABLE).
     stopped = stopped_diagnostic(result)
     if stopped is not None:
-        dr = _enforce_trust(advisory(stopped), query=request.query, engine="consensus")
+        dr = _enforce_trust(advisory(stopped), query=request.query, engine="consensus", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=request.query,
@@ -2116,7 +2124,7 @@ async def verify_with_consensus(
             f"Confidence ({result.confidence:.1%}) below required minimum ({request.min_confidence:.1%})",
             developer_fields={"agreement_status": result.agreement_status, "confidence": result.confidence, "engines_used": result.engines_used, "min_confidence": request.min_confidence},
         )
-        dr = _enforce_trust(advisory(dr), query=request.query, engine="consensus")
+        dr = _enforce_trust(advisory(dr), query=request.query, engine="consensus", organization_id=tenant.organization_id)
         log = VerificationLog(
             organization_id=tenant.organization_id,
             query=request.query,
@@ -2132,7 +2140,7 @@ async def verify_with_consensus(
     # which never returns VERIFIED; advisory() holds the route to that
     # whatever verifier answered (#633).
     dr = advisory(result.to_diagnostic_result())
-    dr = _enforce_trust(dr, query=request.query, engine="consensus")
+    dr = _enforce_trust(dr, query=request.query, engine="consensus", organization_id=tenant.organization_id)
 
     log = VerificationLog(
         organization_id=tenant.organization_id,

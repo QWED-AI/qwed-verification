@@ -61,6 +61,29 @@ FORMATS = {
 _VERIFIER_VERSION = re.compile(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})", re.ASCII)
 
 
+# Who a verdict's token was issued for (qwed.audience, #734): the
+# organisation whose request the server answered, written "org:" and its
+# number with no leading zero. ASCII only, and nothing before or after.
+_AUDIENCE = re.compile(r"org:[1-9]\d{0,17}", re.ASCII)
+
+
+def audience_of_organization(organization_id: object) -> str:
+    """The audience of a token issued to this organisation. Raises
+    ValueError for anything but a whole number from 1: an organisation that
+    cannot be named is given no token, never one for some other name."""
+    if type(organization_id) is not int or organization_id < 1:
+        raise ValueError("an audience needs an organisation number from 1")
+    audience = f"org:{organization_id}"
+    if _AUDIENCE.fullmatch(audience) is None:
+        raise ValueError("an audience needs an organisation number of at most 18 digits")
+    return audience
+
+
+def is_audience(value: object) -> bool:
+    """Whether ``value`` is an audience as a token signs one."""
+    return isinstance(value, str) and _AUDIENCE.fullmatch(value) is not None
+
+
 def verifier_version_of(value: object) -> tuple[int, int, int] | None:
     """``value`` as a QWED version, (major, minor, patch), or None if it is
     not one written exactly as X.Y.Z. A version that cannot be read is no

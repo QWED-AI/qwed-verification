@@ -184,6 +184,7 @@ class QWEDClient:
         issuer: Optional[str] = None,
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
+        audience: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation against this server's keys and
         return its claims; raise qwed_sdk.attestation.AttestationError if it
@@ -195,14 +196,16 @@ class QWEDClient:
         ``issuer``, when given, is expected in place of the client's.
         ``min_verifier_version``, when given ("X.Y.Z"), refuses a token
         decided by an older QWED version, or one that signs no version
-        (#734). To verify against keys you pinned, use
+        (#734). ``audience``, when given ("org:" and your organisation's
+        number), refuses a token issued for another organisation, or one
+        that names none. To verify against keys you pinned, use
         qwed_sdk.attestation.verify_attestation with your JWKS.
         """
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
             issuer=self.issuer if issuer is None else issuer,
-            min_verifier_version=min_verifier_version,
+            min_verifier_version=min_verifier_version, audience=audience,
         )
         jwks = self.get_jwks()
         try:
@@ -755,13 +758,14 @@ class QWEDAsyncClient:
         issuer: Optional[str] = None,
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
+        audience: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation; see QWEDClient.verify_attestation."""
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
             issuer=self.issuer if issuer is None else issuer,
-            min_verifier_version=min_verifier_version,
+            min_verifier_version=min_verifier_version, audience=audience,
         )
         jwks = await self.get_jwks()
         try:
