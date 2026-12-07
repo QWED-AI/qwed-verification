@@ -16,6 +16,7 @@ from qwed_new.core.diagnostics import (
 )
 from qwed_new.core.audit_logger import SecurityError, get_audit_logger
 from qwed_new.core.rate_limiter import check_rate_limit
+from qwed_new.core.reverification import reverify
 from qwed_new.core.security import redact_pii
 from qwed_new.core.tenant_context import TenantContext, get_current_tenant
 from qwed_new.core.verification_context import (
@@ -52,6 +53,10 @@ class DiagnosticVerificationContextRequest(BaseModel):
     diagnostic: Dict[str, Any]
     verifier_version: Optional[str] = None
     attestation_token: Optional[str] = None
+    # The inputs the engine had besides the statement, as its /verify route
+    # takes them: ``context`` for maths, ``language`` for code, ``schema_ddl``
+    # and ``dialect`` for SQL. Used only to run the engine again (#733).
+    engine_inputs: Optional[Dict[str, Any]] = None
 
 
 class VerificationContextDocumentRequest(BaseModel):
@@ -88,7 +93,8 @@ def _diagnostic_result_from_payload(diagnostic: Any) -> DiagnosticResult:
     The caller's message and developer fields are recorded as given, under
     ``caller_supplied``, and decide nothing; in particular there is no
     ``is_valid``, so the document's admission is DENY unless the attestation
-    signs ADMIT (see ``_attested_admission``).
+    signs ADMIT and the engine, run again, reproduces the result (see
+    ``_admitting_engine`` and ``core.reverification``).
     """
     if not isinstance(diagnostic, dict):
         return _malformed_diagnostic_result()
@@ -113,7 +119,12 @@ def _diagnostic_result_from_payload(diagnostic: Any) -> DiagnosticResult:
         return _malformed_diagnostic_result()
 
 
-ATTESTED_ADMIT = "verification_context.attested_admit"
+# The token signs ADMIT and the engine, run again here, reproduced the
+# attested result: the document is admitted (#733).
+REVERIFIED_ADMIT = "verification_context.reverified_admit"
+# The token signs ADMIT, and the engine was not run again or did not
+# reproduce the result: the signed admission is recorded, not given.
+ATTESTED_NOT_REVERIFIED = "verification_context.attested_not_reverified"
 _ATTESTATION_VERIFICATION_FAILED = "attestation verification failed"
 
 
@@ -204,10 +215,19 @@ def create_verification_context_from_diagnostic(
     (BLOCKED otherwise). The caller's message and developer fields are kept
     under ``developer_fields.caller_supplied``, a blocked one's included, and
     decide nothing: nothing the caller wrote is taken as a server verdict
-    (#321). The admission is DENY unless that token also signs ADMIT, the
-    server's own admission of this verdict (``qwed.admission``). An admitted
-    document names the engine that signed it, and this server's version, as
-    its verifier; the caller's ``verifier`` and ``verifier_version`` are
+    (#321).
+
+    The admission is DENY unless that token also signs ADMIT, the server's
+    own admission of this verdict (``qwed.admission``), and the engine that
+    signed it, run again here on ``query`` with ``engine_inputs``, reproduces
+    the result: VERIFIED, admitted, with the same ``proof_ref`` (#733). The
+    token records the decision; it does not take the place of the check, so
+    a signature alone, however it was obtained, admits nothing. Maths, code
+    and SQL can be run again; a verdict of any other engine (one reached
+    through a model's translation, say) is recorded with the admission the
+    token signs, under ``attested_admission``, and stays DENY. An admitted
+    document names the engine that verified it, and this server's version,
+    as its verifier; the caller's ``verifier`` and ``verifier_version`` are
     kept under ``caller_supplied``.
 
     Every document returned is v1.1, signed by this server (#319): its
@@ -236,26 +256,31 @@ def create_verification_context_from_diagnostic(
                 },
             )
         elif (engine := _admitting_engine(payload.attestation_token)) is not None:
-            # The server signed ADMIT for this verdict, proof_ref and query,
-            # which it does only for a valid result: the document is admitted
-            # on the server's word, not the caller's, and so names the engine
-            # that verified it, not a verifier the caller chose.
-            verifier, verifier_version = engine, None
-            caller_supplied = result.developer_fields["caller_supplied"]
-            result = replace(
-                result,
-                developer_fields={
-                    **result.developer_fields,
-                    "constraint_id": ATTESTED_ADMIT,
+            # The server signed ADMIT for this verdict, proof_ref and query.
+            # That is the record of a decision, not the check: the engine
+            # decides the statement again, and only a result it reproduces
+            # is admitted (#733).
+            reverification = reverify(engine, payload.query, payload.engine_inputs, result.proof_ref)
+            fields = {
+                **result.developer_fields,
+                "constraint_id": ATTESTED_NOT_REVERIFIED,
+                "attested_admission": AdmissionDecision.ADMIT.value,
+                "reverification": reverification.to_dict(),
+            }
+            if reverification.reproduced:
+                # Admitted on the engine's result, so the document names the
+                # engine that verified it, not a verifier the caller chose.
+                verifier, verifier_version = engine, None
+                fields.update({
+                    "constraint_id": REVERIFIED_ADMIT,
                     "is_valid": True,
-                    "attested_admission": AdmissionDecision.ADMIT.value,
                     "caller_supplied": {
-                        **caller_supplied,
+                        **fields["caller_supplied"],
                         "verifier": payload.verifier,
                         "verifier_version": payload.verifier_version,
                     },
-                },
-            )
+                })
+            result = replace(result, developer_fields=fields)
     try:
         document = verification_context_from_diagnostic_result(
             result,

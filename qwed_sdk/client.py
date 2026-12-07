@@ -243,6 +243,7 @@ class QWEDClient:
         verifier: str,
         verifier_version: Optional[str] = None,
         attestation_token: Optional[str] = None,
+        engine_inputs: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Create a schema-valid Verification Context from a DiagnosticResult.
 
@@ -250,9 +251,16 @@ class QWEDClient:
         message and developer fields are kept under
         ``developer_fields.caller_supplied`` and decide nothing. The admission
         is DENY unless ``attestation_token`` signs ADMIT for this verdict
-        (#321), as a token from a maths, code, SQL or natural-language answer,
-        or an agent or batch item's,
-        that the server admitted does.
+        (#321) and the engine that signed it, run again by the server on
+        ``query``, reproduces the result (#733). Maths, code and SQL can be
+        run again; an answer of any other kind (natural language, an agent's)
+        is recorded with the admission its token signs and stays DENY.
+
+        ``engine_inputs`` are what the engine had besides the statement, as
+        its ``/verify`` route takes them: ``{"schema_ddl": ..., "dialect":
+        ...}`` for SQL (the schema is required), ``{"language": ...}`` for
+        code, ``{"context": ...}`` for maths. Other inputs than the answer
+        was verified with give DENY.
 
         The document returned is spec v1.1, signed by the server: its
         ``attestation`` is what validate_verification_context and
@@ -267,6 +275,9 @@ class QWEDClient:
                 "verifier": verifier,
                 "verifier_version": verifier_version,
                 "attestation_token": attestation_token,
+                # Left out when not given, so the request is one an earlier
+                # server accepts.
+                **({} if engine_inputs is None else {"engine_inputs": engine_inputs}),
             },
         )
 
@@ -784,6 +795,7 @@ class QWEDAsyncClient:
         verifier: str,
         verifier_version: Optional[str] = None,
         attestation_token: Optional[str] = None,
+        engine_inputs: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Create a schema-valid Verification Context from a DiagnosticResult.
 
@@ -791,9 +803,16 @@ class QWEDAsyncClient:
         message and developer fields are kept under
         ``developer_fields.caller_supplied`` and decide nothing. The admission
         is DENY unless ``attestation_token`` signs ADMIT for this verdict
-        (#321), as a token from a maths, code, SQL or natural-language answer,
-        or an agent or batch item's,
-        that the server admitted does.
+        (#321) and the engine that signed it, run again by the server on
+        ``query``, reproduces the result (#733). Maths, code and SQL can be
+        run again; an answer of any other kind (natural language, an agent's)
+        is recorded with the admission its token signs and stays DENY.
+
+        ``engine_inputs`` are what the engine had besides the statement, as
+        its ``/verify`` route takes them: ``{"schema_ddl": ..., "dialect":
+        ...}`` for SQL (the schema is required), ``{"language": ...}`` for
+        code, ``{"context": ...}`` for maths. Other inputs than the answer
+        was verified with give DENY.
 
         The document returned is spec v1.1, signed by the server: its
         ``attestation`` is what validate_verification_context and
@@ -808,6 +827,9 @@ class QWEDAsyncClient:
                 "verifier": verifier,
                 "verifier_version": verifier_version,
                 "attestation_token": attestation_token,
+                # Left out when not given, so the request is one an earlier
+                # server accepts.
+                **({} if engine_inputs is None else {"engine_inputs": engine_inputs}),
             },
         )
 

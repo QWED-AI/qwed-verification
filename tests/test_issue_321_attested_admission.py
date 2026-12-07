@@ -11,6 +11,13 @@ Now a route that decides an admission signs it as ``qwed.admission``, the
 trust step checks the fresh token carries it, and from-diagnostic admits a
 VERIFIED diagnostic whose token, checked against its status, ``proof_ref``
 and query, signs ADMIT.
+
+Since #733 the signed ADMIT is necessary and not sufficient: the engine is
+run again, and the document is admitted only if it reproduces the result
+(tests/test_issue_733_reverify_before_admit.py). The tokens made by hand
+here name the "stats" engine, which cannot be run again, so their documents
+record the signed admission and stay DENY; the admitted ones are real
+verdicts of the code engine.
 """
 
 from unittest.mock import MagicMock, patch
@@ -21,7 +28,8 @@ from fastapi.testclient import TestClient
 
 from qwed_new.api import main as api_main
 from qwed_new.api.verification_context_routes import (
-    ATTESTED_ADMIT,
+    ATTESTED_NOT_REVERIFIED,
+    REVERIFIED_ADMIT,
     DiagnosticVerificationContextRequest,
     _admitting_engine,
     create_verification_context_from_diagnostic,
@@ -256,32 +264,64 @@ def _document(diagnostic, attestation_token=None, query=QUERY):
     return create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
 
 
-def test_a_token_that_signs_admit_admits_the_document(fresh_service):
-    document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF}, attestation_token=_token("ADMIT"))
+SAFE_CODE = "x = 1" + chr(10)
+
+
+def _code_verdict():
+    """A real verdict of the code engine, and a token that signs ADMIT for it."""
+    from qwed_new.core.code_verifier import CodeVerifier
+
+    verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
+    issued = create_verification_attestation(
+        status="VERIFIED", verified=True, engine="code", query=SAFE_CODE, proof_hash=verdict.proof_ref, admission="ADMIT",
+    )
+    assert issued.is_issued, issued.error
+    return verdict.proof_ref, issued.token
+
+
+def test_a_token_that_signs_admit_for_a_result_the_engine_reproduces_admits_the_document(fresh_service):
+    proof_ref, token = _code_verdict()
+
+    document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": proof_ref}, token, query=SAFE_CODE)
     fields = document["context"]["evidence"]["evidence"]["developer_fields"]
 
     assert document["verdict"] == "VERIFIED"
     assert document["context"]["decision"]["admission"] == "ADMIT"
-    assert fields["constraint_id"] == ATTESTED_ADMIT
+    assert fields["constraint_id"] == REVERIFIED_ADMIT
     assert fields["attested_admission"] == "ADMIT"
+    assert fields["reverification"] == {"engine": "code", "outcome": "reproduced"}
 
 
-def test_an_admitted_document_names_the_engine_that_signed_it(fresh_service):
+def test_a_token_that_signs_admit_for_an_engine_that_cannot_run_again_is_recorded_and_denied(fresh_service):
+    # #733: the signature records the admission; it does not give it.
+    document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF}, attestation_token=_token("ADMIT"))
+    fields = document["context"]["evidence"]["evidence"]["developer_fields"]
+
+    assert document["verdict"] == "VERIFIED"
+    assert document["context"]["decision"]["admission"] == "DENY"
+    assert fields["constraint_id"] == ATTESTED_NOT_REVERIFIED
+    assert fields["attested_admission"] == "ADMIT"
+    assert fields["reverification"] == {"engine": "stats", "outcome": "engine_not_rerunnable"}
+    assert "is_valid" not in fields
+
+
+def test_an_admitted_document_names_the_engine_that_verified_it(fresh_service):
     # #514 review: the caller chose the verifier, so a genuine token could
     # carry an ADMIT document naming a verifier that never checked it.
+    proof_ref, token = _code_verdict()
     payload = DiagnosticVerificationContextRequest(
-        query=QUERY, verifier="Lean", verifier_version="9.9.9",
-        diagnostic={"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF},
-        attestation_token=_token("ADMIT"),  # signed by the "stats" engine
+        query=SAFE_CODE, verifier="Lean", verifier_version="9.9.9",
+        diagnostic={"status": "VERIFIED", "agent_message": "m", "proof_ref": proof_ref},
+        attestation_token=token,  # signed by the "code" engine
     )
 
     document = create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
     context = document["context"]
 
     assert context["decision"]["admission"] == "ADMIT"
-    assert context["proof"]["verifier"] == "stats"
+    assert context["proof"]["verifier"] == "code"
     assert context["proof"]["verifier_version"] != "9.9.9"  # the server's own
-    assert context["interpretation"]["theory"] == "stats verification"
+    assert context["interpretation"]["theory"] == "code verification"
     caller = context["evidence"]["evidence"]["developer_fields"]["caller_supplied"]
     assert (caller["verifier"], caller["verifier_version"]) == ("Lean", "9.9.9")
 

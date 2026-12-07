@@ -110,8 +110,28 @@ def _document(diagnostic=None, attestation_token=None):
     return create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
 
 
+SAFE_CODE = "x = 1" + chr(10)
+
+
 def _admitted():
-    return _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF}, _verdict_token("ADMIT"))
+    """An admitted document. Since #733 a token alone admits nothing: the
+    engine is run again, so this is a real verdict of the code engine."""
+    from qwed_new.core.code_verifier import CodeVerifier
+
+    verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
+    issued = create_verification_attestation(
+        status="VERIFIED", verified=True, engine="code", query=SAFE_CODE, proof_hash=verdict.proof_ref, admission="ADMIT",
+    )
+    assert issued.is_issued, issued.error
+    payload = DiagnosticVerificationContextRequest(
+        query=SAFE_CODE,
+        verifier="TestVerifier",
+        diagnostic={"status": "VERIFIED", "agent_message": "m", "proof_ref": verdict.proof_ref},
+        attestation_token=issued.token,
+    )
+    document = create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
+    assert document["context"]["decision"]["admission"] == "ADMIT"
+    return document
 
 
 def _unsigned(document):

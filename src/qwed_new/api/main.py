@@ -31,6 +31,7 @@ from qwed_new.core.math_identity import math_parse_error_result
 from qwed_new.core.math_worker import run_math_async
 from qwed_new.core.safe_parser import SafeParserError
 from qwed_new.api.verification_context_routes import router as verification_context_router
+from qwed_new.core.reverification import CODE_VERIFY_TIMEOUT_SECONDS
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -247,7 +248,8 @@ class _BodySizeLimitMiddleware:
 # memory-bound on input size, so the upload is read under this cap and the
 # excess rejected (413) before any parse work starts.
 # Wall-clock bound for a single code verification run on the event loop (#445).
-_CODE_VERIFY_TIMEOUT_SECONDS = float(os.environ.get("QWED_CODE_VERIFY_TIMEOUT", "10"))
+# Read in core.reverification, which bounds a re-run of the code engine by it too.
+_CODE_VERIFY_TIMEOUT_SECONDS = CODE_VERIFY_TIMEOUT_SECONDS
 # The wall-clock bound for a blocking provider (LLM) call run off the loop
 # (#390), _PROVIDER_CALL_TIMEOUT_SECONDS, is the control plane's, imported
 # above, so QWED_PROVIDER_TIMEOUT is read and checked in one place (#519).
@@ -279,6 +281,9 @@ _VERIFY_JSON_PATHS = (
     "/verify/consensus", "/verify/batch",
 )
 _BODY_LIMITS = dict.fromkeys(_VERIFY_JSON_PATHS, _JSON_BODY_LIMIT_BYTES)
+# from-diagnostic runs the maths, code or SQL engine again on its statement
+# (#733), so its body has the cap of the routes that run them.
+_BODY_LIMITS["/verification-context/from-diagnostic"] = _JSON_BODY_LIMIT_BYTES
 _BODY_LIMITS["/verify/stats"] = _STATS_BODY_LIMIT_BYTES
 _BODY_LIMITS["/verify/image"] = _IMAGE_BODY_LIMIT_BYTES
 

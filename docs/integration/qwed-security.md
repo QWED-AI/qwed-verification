@@ -58,8 +58,17 @@ the status, `proof_ref` and query, or the document is `BLOCKED`). The
 caller's message and developer fields are kept under
 `developer_fields.caller_supplied` and decide nothing. The admission is
 `DENY` unless that token also signs `ADMIT` (`qwed.admission`), the server's
-own admission of the verdict: then the document is `ADMIT`. Every document
-it returns is v1.1, signed by the server (`attestation`).
+own admission of the verdict, and the engine that signed it, run again on
+the query, reproduces the result: `VERIFIED`, admitted, with the same
+`proof_ref`. The token records the decision; it does not take the place of
+the check, so a signature alone admits nothing. Maths, code and SQL can be
+run again, with the inputs the engine had besides the query in
+`engine_inputs` (`schema_ddl` and `dialect` for SQL, `language` for code,
+`context` for maths). A verdict of any other engine is recorded with the
+admission its token signs (`attested_admission`) and stays `DENY`;
+`developer_fields.reverification` says which engine was asked and what came
+of it. Every document it returns is v1.1, signed by the server
+(`attestation`).
 
 `QWEDClient.validate_verification_context(...)` and
 `QWEDClient.resolve_verification_context(...)` verify that attestation

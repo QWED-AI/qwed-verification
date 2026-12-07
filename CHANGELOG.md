@@ -6,6 +6,42 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security
+
+- **`/verification-context/from-diagnostic` admits only what the engine
+  reproduces (#733).** The route admitted a document on the attestation
+  alone: a token that verified and signed `ADMIT` was enough, and the
+  engine was not asked. Nothing was wrong with a token the server issued,
+  but whoever could make one (a stolen signing key, a forged signature)
+  could turn any statement, `2 + 2 = 5` included, into a server-signed
+  `VERIFIED` / `ADMIT` document naming the engine as its verifier. A token
+  records a decision; it does not take the place of the check.
+  - The engine the token names is run again on the statement, and the
+    document is admitted only if it reproduces the result: `VERIFIED`,
+    admitted by the admission rule, with the `proof_ref` the token binds.
+    Such a document has `constraint_id`
+    `verification_context.reverified_admit` (it was
+    `verification_context.attested_admit`).
+  - Maths, code and SQL can be run again, under the limits of their
+    `/verify` routes. The request takes `engine_inputs`, what the engine
+    had besides the statement: `schema_ddl` (required) and `dialect` for
+    SQL, `language` for code, `context` for maths. They are not signed and
+    need not be: the `proof_ref` covers them, so other inputs give another
+    `proof_ref` and `DENY`.
+  - A verdict of any other engine, a statement the engine does not
+    reproduce, wrong or unknown inputs and an engine that fails are
+    recorded and not admitted: the document is `VERIFIED` / `DENY`, with
+    `constraint_id` `verification_context.attested_not_reverified`, the
+    signed admission under `attested_admission`, and the engine and the
+    outcome under `reverification`.
+  - The route's body is capped at 1 MB, as the `/verify` routes are.
+  - `QWEDClient` and `QWEDAsyncClient`:
+    `create_verification_context_from_diagnostic(..., engine_inputs=...)`.
+  - **Behaviour change:** a document built from a natural-language, agent
+    or other token that signs `ADMIT` is now `DENY`, and so is one for a
+    SQL answer sent without its schema. Send `engine_inputs` for SQL; for
+    the others, use the answer's own `admission`.
+
 ### Fixed
 
 - **The reasoning verifier's cache no longer serves one validation for

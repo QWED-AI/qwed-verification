@@ -229,13 +229,21 @@ it against the server's keys before asking the server:
 
 ```python
 document = client.create_verification_context_from_diagnostic(
-    diagnostic, query="mean of a == 2", verifier="stats", attestation_token=result.attestation,
+    diagnostic, query="SELECT id FROM users", verifier="sql", attestation_token=result.attestation,
+    engine_inputs={"schema_ddl": schema_ddl},  # what the SQL engine had besides the query
 )
 client.resolve_verification_context(document)        # {"resolved": True}
 client.resolve_verification_context(forged_document) # {"resolved": False, "error": "attestation_invalid"}
 client.validate_verification_context(local_v1_0)     # {"valid": False, "error": "attestation_required"}
 client.validate_verification_context(local_v1_0, require_attestation=False)  # the schema alone
 ```
+
+The document is `ADMIT` only if the token signs `ADMIT` and the server,
+running the engine again on the query, reproduces the result: a token
+records a decision and does not take the place of the check. Maths, code and
+SQL answers can be run again (`engine_inputs`: `schema_ddl` and `dialect`
+for SQL, `language` for code, `context` for maths); any other answer is
+recorded and stays `DENY`.
 
 The server's routes and the CLI check it too, by default:
 
