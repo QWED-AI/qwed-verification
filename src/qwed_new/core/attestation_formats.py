@@ -6,12 +6,14 @@ algorithm, one kind of key and one hash. Nothing is negotiated: a verifier
 reads the format from the token it has verified and holds the token to that
 format's algorithm, and a token of a format it does not know is refused.
 
-So a new algorithm is a new format version, added here beside the old one.
-Both can then be issued and checked for as long as a migration takes, each
-with its own key in the JWKS, and no token can be talked down to a weaker
-algorithm than its format names.
+So a new algorithm is a new format version, added here beside the old one,
+and no token can be talked down to a weaker algorithm than its format names.
+The plan is that both are then issued and checked for as long as a migration
+takes, each with its own key in the JWKS.
 
-ES256 with a P-256 key and SHA-256 is the only algorithm set today.
+ES256 with a P-256 key and SHA-256 is the only algorithm set today, and the
+service has one signing key: a format with another kind of key cannot be
+issued until the service keeps a key for each format (#736).
 """
 
 from __future__ import annotations

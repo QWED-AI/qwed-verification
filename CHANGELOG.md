@@ -24,9 +24,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     where it was accepted. The server has never issued such a token.
   - Each key in `/.well-known/jwks.json` says the algorithm of its kind,
     and a key no format uses is not published (503).
-  - ADR-005 has the decision, and spec v1.1 a section on formats (7). The
-    SDKs still check ES256 as before; they read the format in a later
-    change.
+  - ADR-005 has the decision, and spec v1.1 a section on formats (7).
+  - Not built yet: the SDKs still check ES256 by a literal and do not read
+    the format, and the server has one signing key, so a format with
+    another kind of key cannot be issued until each format has its own.
 
 ### Removed
 

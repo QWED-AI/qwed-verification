@@ -286,9 +286,10 @@ def test_the_key_route_fails_closed_for_a_key_no_format_uses(service):
     assert failed.value.status_code == 503
 
 
-def test_two_formats_of_one_type_can_stand_side_by_side():
-    """What adding an algorithm looks like: a second version of the type,
-    with its own algorithm and key. The first is untouched."""
+def test_a_second_format_of_a_type_is_listed_beside_the_first():
+    """The list only: a second version of a type has its own algorithm and
+    kind of key, and leaves the first untouched. Issuing it needs a key of
+    that kind, which the service does not have yet (#736)."""
     second = AttestationFormat(TOKEN_TYPE, "2.0", "ES384", "EC", "P-384", "sha384")
 
     with patch.dict(attestation_formats.FORMATS, {(TOKEN_TYPE, "2.0"): second}):

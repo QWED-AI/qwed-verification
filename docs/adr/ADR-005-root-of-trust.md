@@ -96,6 +96,11 @@ kind of key and one hash**. The formats are listed in one place
 - **Hash references** keep their tag (`sha256:`). Another hash is another tag.
 - **Not decided here:** which algorithm would come next, a post-quantum one
   included. No algorithm of our own, ever.
+- **Not built yet.** The server has one signing key, a P-256 one, so it can issue
+  only formats that use it. Issuing a format with another kind of key needs a key
+  for each format: chosen by the format when signing and checking, and each
+  published in the JWKS. The SDKs do not read the format yet either. Both are
+  tracked in #736.
 
 This follows the constraint above: the payload is versioned, so a second signature
 scheme, or a co-signature by an external witness, is a new version and not a
