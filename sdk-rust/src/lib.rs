@@ -29,7 +29,7 @@
 pub mod attestation;
 
 pub use attestation::{
-    check_admission, check_audience, check_verifier_version, statement_hash, verify_attestation, AttestationClaims, AttestationError, AttestationOptions,
+    check_admission, check_audience, check_verifier_version, key_fetch_refusal, statement_hash, verify_attestation, AttestationClaims, AttestationError, AttestationOptions,
     AttestedResult, Jwk, Jwks, QwedClaims, DEFAULT_ISSUER, JWKS_PATH,
 };
 
@@ -281,6 +281,10 @@ pub struct QWEDClient {
     client: Client,
     /// The server's attestation keys (#319), fetched one caller at a time.
     jwks: attestation::KeyCache,
+    /// Keys the caller pinned (#735): used in place of fetched ones, always.
+    pinned_jwks: Option<std::sync::Arc<Jwks>>,
+    /// The client keys are fetched with: it follows no redirects.
+    key_client: Client,
 }
 
 impl QWEDClient {
@@ -303,7 +307,26 @@ impl QWEDClient {
                 .build()
                 .expect("Failed to create HTTP client"),
             jwks: Default::default(),
+            pinned_jwks: None,
+            key_client: Client::builder()
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Failed to create HTTP client"),
         }
+    }
+
+    /// Pin the server's attestation keys (#735): a JWKS you got out of band,
+    /// such as the one saved when the server was deployed. The client then
+    /// verifies with these and never fetches keys, so an attestation is
+    /// checked against keys the connection cannot replace. Without it the
+    /// keys come from the base URL, and are as good as that connection: they
+    /// are fetched over https, or from this machine, and never over plain
+    /// http from another. A client of a server reached over plain http pins
+    /// its keys. A JWKS with no key pins none: every token is then refused.
+    pub fn with_jwks(mut self, jwks: Jwks) -> Self {
+        self.pinned_jwks = Some(std::sync::Arc::new(jwks));
+        self
     }
 
     /// Check API health

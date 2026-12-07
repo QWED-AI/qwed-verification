@@ -91,6 +91,36 @@ function requireVersionAtLeast(signedVersion: unknown, minimum: string): void {
     }
 }
 
+/**
+ * Why attestation keys are not fetched from `baseUrl`, or undefined if they
+ * may be (#735). Keys fetched from a server are as good as the connection to
+ * it: over https that is the server's certificate; over plain http it is
+ * nothing, unless the server is this machine ("localhost" or a loopback
+ * address). The URL is read as `fetch` reads it, so the host checked is the
+ * host asked. A URL that cannot be read, or of another scheme, is refused.
+ */
+export function keyFetchRefusal(baseUrl: unknown): string | undefined {
+    const refusal = 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';
+    let url: URL;
+    try {
+        url = new URL(String(baseUrl));
+    } catch {
+        return refusal;
+    }
+    if (url.protocol === 'https:' && url.hostname !== '') {
+        return undefined;
+    }
+    if (url.protocol === 'http:' && isThisMachine(url.hostname)) {
+        return undefined;
+    }
+    return refusal;
+}
+
+/** Whether `hostname`, as URL gives it, is "localhost" or a loopback address. */
+function isThisMachine(hostname: string): boolean {
+    return hostname === 'localhost' || hostname === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
+}
+
 /** The attestation does not verify, or does not attest this answer. */
 export class AttestationError extends Error {
     constructor(message: string) {

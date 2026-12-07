@@ -418,6 +418,9 @@ type Client struct {
 	jwksAttemptedAt time.Time // when the last fetch the server answered ended
 	jwksErr         error
 	now             func() time.Time // tests; time.Now when nil
+
+	// Keys the caller pinned (#735): used in place of fetched ones, always.
+	pinnedJWKS *JWKS
 }
 
 // ClientOption configures the client.
@@ -441,6 +444,25 @@ func WithTimeout(timeout time.Duration) ClientOption {
 func WithHTTPClient(client *http.Client) ClientOption {
 	return func(c *Client) {
 		c.httpClient = client
+	}
+}
+
+// WithJWKS pins the server's attestation keys (#735): a JWKS you got out of
+// band, such as the one saved when the server was deployed. The client then
+// verifies with these and never fetches keys, so an attestation is checked
+// against keys the connection cannot replace. Without it the keys come from
+// the base URL, and are as good as that connection: they are fetched over
+// https, or from this machine, and never over plain http from another
+// (ErrInsecureKeyFetch). A client of a server reached over plain http pins
+// its keys. A nil or empty JWKS pins no key: every token is then refused.
+func WithJWKS(jwks *JWKS) ClientOption {
+	return func(c *Client) {
+		pinned := &JWKS{}
+		if jwks != nil {
+			// A copy: changing the caller's JWKS does not change the keys trusted.
+			pinned.Keys = append([]JWK(nil), jwks.Keys...)
+		}
+		c.pinnedJWKS = pinned
 	}
 }
 

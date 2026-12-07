@@ -5,26 +5,31 @@ Provides synchronous and asynchronous clients for the QWED API.
 """
 
 import asyncio
+import copy
 import functools
-import threading
-import httpx
-import time
-from typing import List, Dict, Any, Optional
 import os
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+import httpx
 
 from qwed_sdk.attestation import (
     DEFAULT_ISSUER,
     JWKS_PATH,
     AttestationError,
+    InsecureKeyFetchError,
     KeyMismatchError,
     KeysUnavailableError,
     check_admission,
     document_attestation,
+    key_fetch_refusal,
+    pinned_keys,
     require_answer,
     verify_attestation,
     verify_document_attestation,
 )
-from qwed_sdk.models import VerificationResult, BatchResult, advisory_result
+from qwed_sdk.models import BatchResult, VerificationResult, advisory_result
 
 # How long a fetched JWKS is reused, as the server's Cache-Control says.
 _JWKS_MAX_AGE_SECONDS = 300.0
@@ -81,6 +86,16 @@ def _attestation_of(
     return token, proof_ref, admission
 
 
+def _require_safe_key_fetch(base_url: str) -> None:
+    """Raise InsecureKeyFetchError, before any request, unless keys may be
+    fetched from ``base_url`` (see ``key_fetch_refusal``). There is no
+    option that turns this off: a client that cannot fetch keys safely is
+    given them (``jwks=``)."""
+    refusal = key_fetch_refusal(base_url)
+    if refusal is not None:
+        raise InsecureKeyFetchError(refusal)
+
+
 class QWEDClient:
     """
     Synchronous QWED API client.
@@ -99,6 +114,7 @@ class QWEDClient:
         base_url: str = "http://localhost:8000",
         timeout: float = DEFAULT_TIMEOUT,
         issuer: str = DEFAULT_ISSUER,
+        jwks: Optional[Dict[str, Any]] = None,
     ):
         """
         Initialize the QWED client.
@@ -110,9 +126,19 @@ class QWEDClient:
             issuer: The issuer the server's attestations name: its
                 QWED_ISSUER_DID where it sets one (#734). Every check of a
                 token or a signed document expects it.
+            jwks: The server's attestation keys, pinned (#735): a JWKS you
+                got out of band, such as the one saved when the server was
+                deployed. The client then verifies with these and never
+                fetches keys, so an attestation is checked against keys the
+                connection cannot replace. Without it the keys come from
+                ``base_url``, and are as good as that connection: they are
+                fetched over https, or from this machine, and never over
+                plain http from another (InsecureKeyFetchError). A client of
+                a server reached over plain http pins its keys.
         """
         self.api_key = api_key
         self.issuer = issuer
+        self._pinned_jwks = None if jwks is None else pinned_keys(jwks)
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._client = httpx.Client(timeout=timeout)
@@ -136,6 +162,7 @@ class QWEDClient:
                 from self._jwks_error
 
     def _fetch_jwks(self) -> dict[str, Any]:
+        _require_safe_key_fetch(self.base_url)
         try:
             response = self._client.get(f"{self.base_url}{JWKS_PATH}")
             response.raise_for_status()
@@ -148,10 +175,17 @@ class QWEDClient:
         return jwks
 
     def get_jwks(self, refresh: bool = False) -> Dict[str, Any]:
-        """The server's attestation keys (GET /.well-known/jwks.json, no API
-        key), reused for five minutes as the server's Cache-Control says.
-        Raises KeysUnavailableError if they cannot be fetched, and for
-        _JWKS_MIN_REFRESH_SECONDS after, unless ``refresh``."""
+        """The keys attestations are verified with: the pinned ones where
+        the client was given any (never fetched, ``refresh`` or not), else
+        the server's (GET /.well-known/jwks.json, no API key), reused for
+        five minutes as the server's Cache-Control says. Raises
+        KeysUnavailableError if they cannot be fetched, and for
+        _JWKS_MIN_REFRESH_SECONDS after, unless ``refresh``;
+        InsecureKeyFetchError, with no request made, if they would come over
+        plain http from another machine."""
+        if self._pinned_jwks is not None:
+            # A copy: what the caller does with it does not change the pins.
+            return copy.deepcopy(self._pinned_jwks)
         if not refresh and self._jwks_fresh():
             return self._jwks
         with self._jwks_lock:
@@ -167,7 +201,9 @@ class QWEDClient:
         those another caller fetched meanwhile, else a fresh fetch if the
         last one ended at least _JWKS_MIN_REFRESH_SECONDS ago. Within that,
         the last fetch's failure if it failed (not a missing key, #513), else
-        None."""
+        None. With pinned keys there are no others: None."""
+        if self._pinned_jwks is not None:
+            return None
         with self._jwks_lock:
             if self._jwks is not None and self._jwks is not used:
                 return self._jwks
@@ -688,10 +724,13 @@ class QWEDAsyncClient:
         base_url: str = "http://localhost:8000",
         timeout: float = DEFAULT_TIMEOUT,
         issuer: str = DEFAULT_ISSUER,
+        jwks: Optional[Dict[str, Any]] = None,
     ):
         self.api_key = api_key
         # The issuer the server's attestations name; see QWEDClient.
         self.issuer = issuer
+        # Pinned keys (#735); see QWEDClient.
+        self._pinned_jwks = None if jwks is None else pinned_keys(jwks)
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._client: Optional[httpx.AsyncClient] = None
@@ -715,6 +754,7 @@ class QWEDAsyncClient:
                 from self._jwks_error
 
     async def _fetch_jwks(self) -> dict[str, Any]:
+        _require_safe_key_fetch(self.base_url)
         if not self._client:
             raise RuntimeError("Client not initialized. Use 'async with' context.")
         # Recorded when the fetch ends; a cancelled task records nothing.
@@ -731,6 +771,9 @@ class QWEDAsyncClient:
 
     async def get_jwks(self, refresh: bool = False) -> Dict[str, Any]:
         """The server's attestation keys; see QWEDClient.get_jwks."""
+        if self._pinned_jwks is not None:
+            # A copy: what the caller does with it does not change the pins.
+            return copy.deepcopy(self._pinned_jwks)
         if not refresh and self._jwks_fresh():
             return self._jwks
         async with self._jwks_lock:
@@ -742,6 +785,8 @@ class QWEDAsyncClient:
 
     async def _jwks_after_mismatch(self, used: dict[str, Any]) -> dict[str, Any] | None:
         """See QWEDClient._jwks_after_mismatch."""
+        if self._pinned_jwks is not None:
+            return None
         async with self._jwks_lock:
             if self._jwks is not None and self._jwks is not used:
                 return self._jwks

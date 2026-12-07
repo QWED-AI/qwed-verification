@@ -40,7 +40,9 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -82,7 +84,41 @@ var (
 	// can be verified. The client asks again at most once every 30 seconds.
 	// It wraps ErrAttestation.
 	ErrKeysUnavailable = fmt.Errorf("%w: attestation keys unavailable", ErrAttestation)
+	// ErrInsecureKeyFetch: the keys would be fetched over plain http from
+	// another machine, where whoever controls the connection can serve their
+	// own (#735). No request is made, and no option turns this off: pin the
+	// keys (WithJWKS), or use https. It wraps ErrKeysUnavailable.
+	ErrInsecureKeyFetch = fmt.Errorf("%w: not fetched over plain http from a host that is not this machine", ErrKeysUnavailable)
 )
+
+// KeyFetchRefusal returns ErrInsecureKeyFetch unless attestation keys may be
+// fetched from baseURL (#735). Keys fetched from a server are as good as the
+// connection to it: over https that is the server's certificate; over plain
+// http it is nothing, unless the server is this machine ("localhost" or a
+// loopback address). The URL is read as net/http reads it, so the host
+// checked is the host asked. A URL that cannot be read, or of another scheme,
+// is refused.
+func KeyFetchRefusal(baseURL string) error {
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return ErrInsecureKeyFetch
+	}
+	host := parsed.Hostname()
+	switch parsed.Scheme {
+	case "https":
+		if host != "" {
+			return nil
+		}
+	case "http":
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return ErrInsecureKeyFetch
+}
 
 func rejected(reason string) error {
 	return fmt.Errorf("%w: %s", ErrAttestation, reason)
@@ -494,11 +530,19 @@ func (c *Client) fetchJWKS(ctx context.Context) (*JWKS, error) {
 }
 
 func (c *Client) requestJWKS(ctx context.Context) (*JWKS, error) {
+	// Not over plain http from another machine (#735): no request is made.
+	if err := KeyFetchRefusal(c.baseURL); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+JWKSPath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}
-	resp, err := c.httpClient.Do(req)
+	// No redirects: one from an allowed server could lead to plain http on
+	// another machine. The redirect itself is the answer, and it is refused.
+	noRedirects := *c.httpClient
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirects.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}
@@ -507,7 +551,7 @@ func (c *Client) requestJWKS(ctx context.Context) (*JWKS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%w: HTTP %d", ErrKeysUnavailable, resp.StatusCode)
 	}
 	var jwks JWKS
@@ -521,6 +565,10 @@ func (c *Client) requestJWKS(ctx context.Context) (*JWKS, error) {
 // missing or past their age (or when refresh). Fresh keys are returned
 // without waiting for a fetch in flight.
 func (c *Client) cachedJWKS(ctx context.Context, refresh bool) (*JWKS, error) {
+	// Pinned keys are the keys: never fetched, refresh or not (#735).
+	if c.pinnedJWKS != nil {
+		return c.pinnedJWKS, nil
+	}
 	if !refresh {
 		if fresh, _ := c.cached(); fresh != nil {
 			return fresh, nil
@@ -564,6 +612,10 @@ func (c *Client) GetJWKS(ctx context.Context, refresh bool) (*JWKS, error) {
 // fetch if the last one ended at least 30 seconds ago. Within those 30
 // seconds it returns the last fetch's failure if it failed, else nil.
 func (c *Client) jwksAfterMismatch(ctx context.Context, used *JWKS) (*JWKS, error) {
+	// With pinned keys there are no others to try.
+	if c.pinnedJWKS != nil {
+		return nil, nil
+	}
 	if err := c.acquireFetch(ctx); err != nil {
 		return nil, err
 	}

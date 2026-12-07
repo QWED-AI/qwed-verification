@@ -583,7 +583,7 @@ def _client(jwks, endpoint_calls):
         endpoint_calls.append((request.url.path, json.loads(request.content)))
         return httpx.Response(200, json={"valid": True, "resolved": True})
 
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="https://qwed.test")
     client._client = httpx.Client(transport=httpx.MockTransport(handler))
     return client
 
@@ -652,7 +652,7 @@ def test_the_client_fetches_the_keys_again_after_a_rotation(jwks):
         fetched.append(request.url.path)
         return httpx.Response(200, json=jwks)
 
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="https://qwed.test")
     client._client = httpx.Client(transport=httpx.MockTransport(handler))
     client._jwks = stale
     client._jwks_fetched_at = client._jwks_attempted_at = time.monotonic() - 60
@@ -678,7 +678,7 @@ def test_the_async_client_requires_an_attestation_too(jwks):
         return httpx.Response(200, json={"valid": True, "resolved": True})
 
     async def run():
-        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        client = QWEDAsyncClient(api_key="k", base_url="https://qwed.test")
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         try:
             return (
@@ -704,7 +704,7 @@ def test_the_async_client_refetches_after_a_rotation(jwks):
     stale = {"keys": [{**jwks["keys"][0], **_other_coordinates()}]}
 
     async def run():
-        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        client = QWEDAsyncClient(api_key="k", base_url="https://qwed.test")
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=jwks)))
         client._jwks = stale
         client._jwks_fetched_at = client._jwks_attempted_at = time.monotonic() - 60
@@ -718,7 +718,7 @@ def test_the_async_client_refetches_after_a_rotation(jwks):
 
 def test_the_async_client_reports_keys_it_cannot_fetch(fresh_service):
     async def run():
-        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        client = QWEDAsyncClient(api_key="k", base_url="https://qwed.test")
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
         try:
             return await client.resolve_verification_context(document)
@@ -743,7 +743,7 @@ def test_a_key_mismatch_within_30_seconds_is_invalid_without_a_fetch(jwks):
         fetched.append(request.url.path)
         return httpx.Response(200, json=jwks)
 
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="https://qwed.test")
     client._client = httpx.Client(transport=httpx.MockTransport(handler))
     client._jwks = stale
     client._jwks_fetched_at = client._jwks_attempted_at = time.monotonic() - 10
@@ -761,7 +761,7 @@ def test_the_async_client_does_not_refetch_within_30_seconds(jwks):
         return httpx.Response(200, json=jwks)
 
     async def run():
-        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        client = QWEDAsyncClient(api_key="k", base_url="https://qwed.test")
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         client._jwks = stale
         client._jwks_fetched_at = client._jwks_attempted_at = time.monotonic() - 10

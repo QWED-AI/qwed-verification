@@ -218,6 +218,32 @@ To verify offline, or against keys you pinned, use
 JWKS you hold. A token says the server reached the verdict; whether to act
 on it is still the answer's admission.
 
+#### Pin the server's keys in production
+
+By default the client fetches the keys from the server it asked, so the
+check is as good as that connection: whoever controls it can replace the
+answer, sign it with their own key, and serve that key. Give the client the
+keys instead, and it never fetches any:
+
+```python
+import json
+
+# Saved once, over a path you trust: when the server was deployed, or from
+# the public half of its QWED_SIGNING_KEY.
+#   curl https://qwed.example.com/.well-known/jwks.json > qwed-jwks.json
+with open("qwed-jwks.json") as handle:
+    client = QWEDClient(api_key="qwed_...", base_url="https://qwed.example.com", jwks=json.load(handle))
+```
+
+A token no pinned key verifies is refused, and so is every token after the
+server's key changes, until you pin the new one.
+
+Keys are not fetched over plain `http://` from another machine: the check
+fails with `InsecureKeyFetchError` and nothing is requested. `https://`, and
+`http://` on this machine (`localhost`, a loopback address), are fetched as
+before, and a redirect is never followed. No option turns the refusal off: a
+client of a server it reaches over plain http pins the server's keys.
+
 A token also says which QWED version decided the result
 (`qwed.verifier_version`) and which deployment issued it (`iss`):
 

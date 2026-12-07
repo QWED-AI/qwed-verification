@@ -441,3 +441,113 @@ async fn the_client_checks_the_attested_admission() {
 fn times_before_the_epoch_are_negative() {
     assert_eq!(unix_nanos(UNIX_EPOCH - Duration::from_secs(5)), -5 * NANOS);
 }
+
+// #735: keys from the connection are the connection's.
+
+#[tokio::test]
+async fn pinned_keys_are_used_and_never_fetched() {
+    let (genuine, genuine_jwks) = key("genuine", KID);
+    let (attacker, attacker_jwks) = key("attacker", KID);
+    let served = body(&attacker_jwks);
+    let (url, count) = key_server(Duration::ZERO, move |_| (200, served.clone())).await;
+    let options = AttestationOptions::new();
+
+    // Without pinned keys the connection says whose keys to trust.
+    let fetching = client(&url);
+    let forged = fetching
+        .verify_attestation(&answer(&attacker), &options)
+        .await;
+    assert!(forged.is_ok(), "{forged:?}");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+
+    let pinned = client(&url).with_jwks(genuine_jwks.clone());
+    let real = pinned
+        .verify_attestation(&answer(&genuine), &options)
+        .await;
+    assert!(real.is_ok(), "{real:?}");
+    for _ in 0..3 {
+        let refused = pinned
+            .verify_attestation(&answer(&attacker), &options)
+            .await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+    assert_eq!(pinned.get_jwks(true).await.unwrap(), genuine_jwks);
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        1,
+        "pinned keys are never fetched"
+    );
+}
+
+#[tokio::test]
+async fn keys_are_not_fetched_in_the_clear_from_another_machine() {
+    let (signing, jwks) = key("genuine", KID);
+    let response = answer(&signing);
+    let options = AttestationOptions::new();
+
+    for url in [
+        "http://qwed.example.com",
+        "http://qwed:8000",
+        "http://10.0.0.5:8000",
+    ] {
+        let refused = client(url).verify_attestation(&response, &options).await;
+        match refused {
+            Err(AttestationError::KeysUnavailable(reason)) => {
+                assert!(reason.contains("plain http"), "{reason}")
+            }
+            other => panic!("{url}: {other:?}"),
+        }
+        // With pinned keys nothing is fetched, so the same client verifies.
+        let pinned = client(url).with_jwks(jwks.clone());
+        let verified = pinned.verify_attestation(&response, &options).await;
+        assert!(verified.is_ok(), "{url}: {verified:?}");
+    }
+}
+
+#[test]
+fn keys_are_fetched_over_https_and_from_this_machine_only() {
+    for url in [
+        "https://qwed.example.com",
+        "https://qwed.example.com:8443/base/",
+        "https://10.0.0.5",
+        "HTTPS://QWED.EXAMPLE.COM",
+        "http://localhost:8000",
+        "http://localhost",
+        "http://LOCALHOST:8000",
+        "HTTP://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://127.5.5.5:9000",
+        "http://[::1]:8000",
+    ] {
+        assert!(key_fetch_refusal(url).is_none(), "{url}");
+    }
+    for url in [
+        "http://qwed.example.com",
+        "http://qwed:8000",
+        "http://10.0.0.5:8000",
+        "http://192.168.1.10",
+        concat!("http://0.0.0", ".0:8000"),
+        "http://[fe80::1]:8000",
+        "http://localhost.evil.example",
+        "http://evil-localhost",
+        "http://127.0.0.1.evil.example",
+        concat!("http://localhost", "@evil.example"),
+        concat!("http://localhost:8000", "@evil.example"),
+        "http://evil.example/localhost",
+        "http://evil.example#localhost",
+        "http://evil.example?next=http://localhost",
+        "http://localhost.:8000",
+        "http://l\u{43e}calhost:8000",
+        "ftp://localhost",
+        "ws://localhost:8000",
+        "file:///etc/passwd",
+        "localhost:8000",
+        "//localhost:8000",
+        "https://",
+        "http://",
+        "",
+        " ",
+    ] {
+        assert!(key_fetch_refusal(url).is_some(), "{url}");
+    }
+}

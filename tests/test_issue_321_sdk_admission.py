@@ -52,7 +52,7 @@ def _token(service, admission=None):
 
 
 def _client(jwks):
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="https://qwed.test")
     client._client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=jwks)))
     return client
 
@@ -106,7 +106,7 @@ def test_the_async_client_checks_the_admission_too(server):
     edited = _answer(_token(service, "BLOCKED"), "ADMIT")
 
     async def run():
-        async with QWEDAsyncClient(api_key="k", base_url="http://qwed.test") as client:
+        async with QWEDAsyncClient(api_key="k", base_url="https://qwed.test") as client:
             await client._client.aclose()
             client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=jwks)))
             client._jwks_fetched_at = time.monotonic()
@@ -158,7 +158,7 @@ def live(isolated_audit_chain, monkeypatch):
     api_main.app.dependency_overrides[api_main.get_current_tenant] = lambda: tenant
     api_main.app.dependency_overrides[api_main.get_session] = lambda: None
     monkeypatch.setattr(api_main, "check_rate_limit", lambda *a, **k: None)
-    client = QWEDClient(api_key="k", base_url="http://testserver")
+    client = QWEDClient(api_key="k", base_url="https://testserver")
     client._client = TestClient(api_main.app)
     try:
         yield client

@@ -393,12 +393,12 @@ describe('client', () => {
         return fetchMock;
     }
 
-    const client = new QWEDClient({ apiKey: 'test-key', baseUrl: 'http://qwed.test' });
+    const client = new QWEDClient({ apiKey: 'test-key', baseUrl: 'https://qwed.test' });
 
     it('verifyMath returns an admitted result for a true identity', async () => {
         const fetchMock = serve('math_verified');
         const r = await client.verifyMath('2 + 2 = 4');
-        expect(fetchMock).toHaveBeenCalledWith('http://qwed.test/verify/math', expect.anything());
+        expect(fetchMock).toHaveBeenCalledWith('https://qwed.test/verify/math', expect.anything());
         expect(r.status).toBe(VerificationStatus.Verified);
         expect(isAdmitted(r)).toBe(true);
     });
