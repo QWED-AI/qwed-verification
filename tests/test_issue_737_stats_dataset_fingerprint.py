@@ -226,7 +226,7 @@ def test_a_numpy_value_with_no_plain_value_is_refused_without_recursing():
         pytest.skip("on this platform numpy gives an extended float a plain value")
 
     error = _assert_unfingerprintable(_one_cell(cell))
-    assert "TypeError" in str(error), "refused as a value, not by running out of stack"
+    assert isinstance(error.__cause__, TypeError), "refused as a value, not by running out of stack"
 
 
 def test_a_zone_name_of_a_derived_text_type_is_refused():
