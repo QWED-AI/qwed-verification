@@ -11,6 +11,14 @@ Now a route that decides an admission signs it as ``qwed.admission``, the
 trust step checks the fresh token carries it, and from-diagnostic admits a
 VERIFIED diagnostic whose token, checked against its status, ``proof_ref``
 and query, signs ADMIT.
+
+Since #733 the token is necessary and not sufficient: the engine is run
+again, the verdict stands only if it reproduces it, and the document is
+admitted only if the token signs ADMIT and the fresh result is admitted
+(tests/test_issue_733_reverify_before_admit.py). The tokens made by hand
+here name the "stats" engine, which cannot be run again, so their documents
+are BLOCKED and record what the token attests; the VERIFIED ones are real
+verdicts of the code engine.
 """
 
 from unittest.mock import MagicMock, patch
@@ -21,9 +29,11 @@ from fastapi.testclient import TestClient
 
 from qwed_new.api import main as api_main
 from qwed_new.api.verification_context_routes import (
-    ATTESTED_ADMIT,
+    ATTESTED_NOT_REVERIFIED,
+    REVERIFIED,
+    REVERIFIED_ADMIT,
     DiagnosticVerificationContextRequest,
-    _admitting_engine,
+    _signed_verdict,
     create_verification_context_from_diagnostic,
 )
 from qwed_new.core import attestation
@@ -256,32 +266,65 @@ def _document(diagnostic, attestation_token=None, query=QUERY):
     return create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
 
 
-def test_a_token_that_signs_admit_admits_the_document(fresh_service):
-    document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF}, attestation_token=_token("ADMIT"))
+SAFE_CODE = "x = 1" + chr(10)
+
+
+def _code_verdict(admission="ADMIT"):
+    """A real verdict of the code engine, and a token for it that signs ``admission``."""
+    from qwed_new.core.code_verifier import CodeVerifier
+
+    verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
+    issued = create_verification_attestation(
+        status="VERIFIED", verified=True, engine="code", query=SAFE_CODE, proof_hash=verdict.proof_ref, admission=admission,
+    )
+    assert issued.is_issued, issued.error
+    return verdict.proof_ref, issued.token
+
+
+def test_a_token_that_signs_admit_for_a_result_the_engine_reproduces_admits_the_document(fresh_service):
+    proof_ref, token = _code_verdict()
+
+    document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": proof_ref}, token, query=SAFE_CODE)
     fields = document["context"]["evidence"]["evidence"]["developer_fields"]
 
     assert document["verdict"] == "VERIFIED"
     assert document["context"]["decision"]["admission"] == "ADMIT"
-    assert fields["constraint_id"] == ATTESTED_ADMIT
+    assert fields["constraint_id"] == REVERIFIED_ADMIT
     assert fields["attested_admission"] == "ADMIT"
+    assert fields["reverification"] == {"engine": "code", "outcome": "reproduced", "engine_admission": "ADMIT"}
 
 
-def test_an_admitted_document_names_the_engine_that_signed_it(fresh_service):
+def test_a_token_that_signs_admit_for_an_engine_that_cannot_run_again_is_recorded_and_blocked(fresh_service):
+    # #733: the signature records the verdict and the admission; it gives neither.
+    document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF}, attestation_token=_token("ADMIT"))
+    fields = document["context"]["evidence"]["evidence"]["developer_fields"]
+
+    assert document["verdict"] == "BLOCKED"
+    assert document["context"]["decision"]["admission"] == "DENY"
+    assert fields["attested_proof_ref"] == PROOF
+    assert fields["constraint_id"] == ATTESTED_NOT_REVERIFIED
+    assert fields["attested_admission"] == "ADMIT"
+    assert fields["reverification"] == {"engine": "stats", "outcome": "engine_not_rerunnable"}
+    assert "is_valid" not in fields
+
+
+def test_an_admitted_document_names_the_engine_that_verified_it(fresh_service):
     # #514 review: the caller chose the verifier, so a genuine token could
     # carry an ADMIT document naming a verifier that never checked it.
+    proof_ref, token = _code_verdict()
     payload = DiagnosticVerificationContextRequest(
-        query=QUERY, verifier="Lean", verifier_version="9.9.9",
-        diagnostic={"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF},
-        attestation_token=_token("ADMIT"),  # signed by the "stats" engine
+        query=SAFE_CODE, verifier="Lean", verifier_version="9.9.9",
+        diagnostic={"status": "VERIFIED", "agent_message": "m", "proof_ref": proof_ref},
+        attestation_token=token,  # signed by the "code" engine
     )
 
     document = create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
     context = document["context"]
 
     assert context["decision"]["admission"] == "ADMIT"
-    assert context["proof"]["verifier"] == "stats"
+    assert context["proof"]["verifier"] == "code"
     assert context["proof"]["verifier_version"] != "9.9.9"  # the server's own
-    assert context["interpretation"]["theory"] == "stats verification"
+    assert context["interpretation"]["theory"] == "code verification"
     caller = context["evidence"]["evidence"]["developer_fields"]["caller_supplied"]
     assert (caller["verifier"], caller["verifier_version"]) == ("Lean", "9.9.9")
 
@@ -290,13 +333,14 @@ def test_an_admitted_document_names_the_engine_that_signed_it(fresh_service):
 def test_no_token_names_no_admitting_engine(fresh_service, token):
     # The route asks only once the trust step has accepted a token; without
     # one there is nothing to read, and nothing is admitted.
-    assert _admitting_engine(token) is None
+    assert _signed_verdict(token) == (None, None)
 
 
 def test_only_a_token_that_signs_admit_names_its_engine(fresh_service):
-    assert _admitting_engine(_token("ADMIT")) == "stats"
-    assert _admitting_engine(_token("BLOCKED")) is None
-    assert _admitting_engine(_token()) is None
+    # The engine is named whatever the token signs, and the admission is as signed.
+    assert _signed_verdict(_token("ADMIT")) == ("stats", "ADMIT")
+    assert _signed_verdict(_token("BLOCKED")) == ("stats", "BLOCKED")
+    assert _signed_verdict(_token()) == ("stats", None)
 
 
 def test_a_token_that_no_longer_verifies_on_the_second_read_fails_loudly(fresh_service, monkeypatch):
@@ -322,24 +366,29 @@ def test_a_token_that_no_longer_verifies_on_the_second_read_fails_loudly(fresh_s
     assert len(calls) == 2
 
 
-def test_a_denied_document_keeps_the_callers_verifier(fresh_service):
-    # Not admitted, it vouches for nothing, so it records what was asked.
+def test_a_document_the_engine_did_not_reproduce_keeps_the_callers_verifier(fresh_service):
+    # Blocked, it vouches for nothing, so it records what was asked.
     document = _document({"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF}, attestation_token=_token())
 
+    assert document["verdict"] == "BLOCKED"
     assert document["context"]["decision"]["admission"] == "DENY"
     assert document["context"]["proof"]["verifier"] == "TestVerifier"
 
 
 @pytest.mark.parametrize("admission", ["BLOCKED", None])
 def test_a_token_that_does_not_sign_admit_leaves_the_document_denied(fresh_service, admission):
-    # The caller's is_valid is still ignored (#509).
+    # The caller's is_valid is still ignored (#509). A real verdict of the
+    # code engine, which the engine reproduces and would admit: without the
+    # token's ADMIT it is VERIFIED and denied.
+    proof_ref, token = _code_verdict(admission)
     document = _document(
-        {"status": "VERIFIED", "agent_message": "m", "proof_ref": PROOF, "developer_fields": {"is_valid": True}},
-        attestation_token=_token(admission),
+        {"status": "VERIFIED", "agent_message": "m", "proof_ref": proof_ref, "developer_fields": {"is_valid": True}},
+        attestation_token=token, query=SAFE_CODE,
     )
 
     assert document["verdict"] == "VERIFIED"
     assert document["context"]["decision"]["admission"] == "DENY"
+    assert document["context"]["evidence"]["evidence"]["developer_fields"]["constraint_id"] == REVERIFIED
 
 
 def test_a_signed_admit_for_another_answer_admits_nothing(fresh_service):

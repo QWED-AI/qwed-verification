@@ -84,14 +84,43 @@ def test_the_callers_message_and_fields_are_recorded_not_adopted():
 def test_an_attested_verified_diagnostic_is_not_admitted_on_the_callers_is_valid():
     # Before #321 the bridge read the caller's is_valid, which the token does
     # not bind, and this document said ADMIT.
+    # Since #733 a VERIFIED status stands only if the engine reproduces it,
+    # so this is a real verdict of the code engine, with a token that signs
+    # no ADMIT: the caller's is_valid still admits nothing.
+    from qwed_new.core.code_verifier import CodeVerifier
+
+    code = "x = 1" + chr(10)
+    verdict = CodeVerifier().verify_code(code, language="python")
+    token = create_verification_attestation(
+        status="VERIFIED", verified=True, engine="code", query=code, proof_hash=verdict.proof_ref,
+    ).token
+    payload = DiagnosticVerificationContextRequest(
+        query=code,
+        verifier="TestVerifier",
+        diagnostic={
+            "status": "VERIFIED", "agent_message": PERSUASIVE, "developer_fields": {"is_valid": True},
+            "proof_ref": verdict.proof_ref,
+        },
+        attestation_token=token,
+    )
+    document = create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
+
+    assert document["verdict"] == "VERIFIED"  # the token binds it, and the engine reproduces it
+    assert document["context"]["decision"]["admission"] == "DENY"
+    assert _evidence(document)["proof_ref"] == verdict.proof_ref
+    assert _evidence(document)["agent_message"] != PERSUASIVE
+
+
+def test_an_attested_verified_diagnostic_the_engine_cannot_reproduce_is_blocked():
+    # #733: the token alone no longer makes the document VERIFIED.
     document = _document(
         {"status": "VERIFIED", "agent_message": PERSUASIVE, "developer_fields": {"is_valid": True}, "proof_ref": PROOF},
         attestation_token=_server_token(),
     )
 
-    assert document["verdict"] == "VERIFIED"  # the token binds the status, proof_ref and query
+    assert document["verdict"] == "BLOCKED"
     assert document["context"]["decision"]["admission"] == "DENY"
-    assert _evidence(document)["proof_ref"] == PROOF
+    assert _evidence(document)["developer_fields"]["attested_proof_ref"] == PROOF
     assert _evidence(document)["agent_message"] != PERSUASIVE
 
 

@@ -228,14 +228,25 @@ carry `attestation`: its signature over every other field of the document
 it against the server's keys before asking the server:
 
 ```python
+# The maths answer above, restated as a document: its own query and token.
 document = client.create_verification_context_from_diagnostic(
-    diagnostic, query="mean of a == 2", verifier="stats", attestation_token=result.attestation,
+    diagnostic, query="2+2=4", verifier="math", attestation_token=result.attestation,
 )
+# For a SQL answer, send what the engine had besides the query as well:
+#   engine_inputs={"schema_ddl": schema_ddl}
 client.resolve_verification_context(document)        # {"resolved": True}
 client.resolve_verification_context(forged_document) # {"resolved": False, "error": "attestation_invalid"}
 client.validate_verification_context(local_v1_0)     # {"valid": False, "error": "attestation_required"}
 client.validate_verification_context(local_v1_0, require_attestation=False)  # the schema alone
 ```
+
+A token records a decision and does not take the place of the check: the
+server runs the engine again on the query. If it reproduces the verdict, the
+document is `VERIFIED`, and `ADMIT` if the token also signs `ADMIT` and the
+fresh result is admitted. If it does not, or cannot be run again, the
+document is `BLOCKED`. Maths, code and SQL answers can be run again
+(`engine_inputs`: `schema_ddl` and `dialect` for SQL, `language` for code,
+`context` for maths); any other answer cannot.
 
 The server's routes and the CLI check it too, by default:
 

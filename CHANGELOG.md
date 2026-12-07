@@ -6,6 +6,53 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security
+
+- **`/verification-context/from-diagnostic` restates only what the engine
+  reproduces (#733).** The route took a verdict on the attestation alone: a
+  token that verified was enough for `VERIFIED`, one that also signed
+  `ADMIT` was enough for `ADMIT`, and the engine was not asked. Nothing was
+  wrong with a token the server issued, but whoever could make one (a
+  stolen signing key, a forged signature) could turn any statement,
+  `2 + 2 = 5` included, into a server-signed `VERIFIED` / `ADMIT` document
+  naming the engine as its verifier. A token records a decision; it does
+  not take the place of the check.
+  - For a `VERIFIED` diagnostic whose token checks out, the engine the
+    token names is run again on the statement.
+    - It reproduces the verdict (`VERIFIED`, the `proof_ref` the token
+      binds): the document is `VERIFIED` and names the engine as its
+      verifier. It is `ADMIT` if the token also signs `ADMIT` and the
+      admission rule admits the fresh result (`constraint_id`
+      `verification_context.reverified_admit`; it was
+      `verification_context.attested_admit`), and `DENY` otherwise
+      (`verification_context.reverified`).
+    - It does not, or cannot be run again: the document is `BLOCKED`
+      (`verification_context.attested_not_reverified`), and records what
+      the token attests under `attested_proof_ref` and
+      `attested_admission`.
+    - Both record the engine and the outcome under `reverification`.
+  - Maths, code and SQL can be run again, under the limits of their
+    `/verify` routes, four runs of each engine at a time; a run past that
+    is refused at once (`engine_busy`), not queued. The request takes
+    `engine_inputs`, what the engine had besides the statement:
+    `schema_ddl` (required) and `dialect` for SQL, `language` for code,
+    `context` for maths. They are not signed and need not be: what counts
+    is whether the engine, given them, reproduces the verdict and its
+    `proof_ref`. Inputs that lead it to another result block the document;
+    inputs it reads the same way (`py` for `python`, or any maths `context`
+    for a statement with `=`, whose verdict does not depend on it)
+    reproduce the same result.
+  - The route's body is capped at 1 MB plus room for the diagnostic and
+    its token; the statement and the engine's inputs are held to 1 MB.
+  - `QWEDClient` and `QWEDAsyncClient`:
+    `create_verification_context_from_diagnostic(..., engine_inputs=...)`.
+  - **Behaviour change:** a `VERIFIED` diagnostic from a natural-language,
+    agent, stats or other answer whose engine cannot be run again now
+    gives a `BLOCKED` document, where it gave `VERIFIED`; so does a SQL
+    answer sent without its schema. Send `engine_inputs` for SQL; for the
+    others, use the answer itself, with its own `admission` and
+    attestation.
+
 ### Fixed
 
 - **The reasoning verifier's cache no longer serves one validation for
