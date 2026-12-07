@@ -4,13 +4,14 @@ import copy
 import hashlib
 import json
 import math
-import re
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import lru_cache
 from importlib import resources
 from types import MappingProxyType
 from typing import Any, Dict, Mapping, Optional, Tuple
+
+from qwed_new.core.attestation_formats import CONTEXT_V1_1, hash_reference_pattern
 
 SPEC_VERSION = "1.0"
 # A document the issuing server signed (#319): v1.0 plus ``attestation``.
@@ -19,7 +20,9 @@ _SCHEMA_FILES = {
     SPEC_VERSION: "verification-context.schema.json",
     ATTESTED_SPEC_VERSION: "verification-context-1.1.schema.json",
 }
-_PROOF_REF_PATTERN = re.compile(r"sha256:[a-f0-9]{64}")
+# A document's proof_ref: a hash reference with the tag of the document
+# format (attestation_formats, #736).
+_PROOF_REF_PATTERN = hash_reference_pattern(CONTEXT_V1_1)
 _SHA256_PREFIX = "sha256:"
 _NOT_A_DOCUMENT = "Verification Context document must be a JSON object"
 

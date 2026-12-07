@@ -13,7 +13,6 @@ Security contract (Issue #188):
 
 import hashlib
 import os
-import re
 import json
 import base64
 import logging
@@ -346,8 +345,9 @@ class IssuerKeyPair:
         return {**_jwk_coordinates(self._public_key), "kid": self.key_id}
 
 
-# A DiagnosticResult proof_ref, the only proof_hash form that is signed (#320).
-_PROOF_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+# A DiagnosticResult proof_ref, the only proof_hash form that is signed
+# (#320): a hash reference with the tag of the formats this service signs
+# (attestation_formats, #736). Set below, once the formats are imported.
 
 # The admission decisions a token can sign as qwed.admission (#321), the
 # values of diagnostics.AdmissionDecision.
@@ -378,7 +378,10 @@ from qwed_new.core.attestation_formats import (  # noqa: E402
     UnknownAttestationFormat,
     algorithms_of,
     format_of,
+    hash_reference_pattern,
 )
+
+_PROOF_HASH = hash_reference_pattern(VERDICT_V1_0, CONTEXT_V1_1)
 _CONTEXT_VERDICTS = frozenset({"VERIFIED", "UNVERIFIABLE", "BLOCKED"})
 
 

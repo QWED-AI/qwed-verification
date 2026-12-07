@@ -338,3 +338,71 @@ def test_the_sdk_holds_a_token_to_its_formats_algorithm(service):
     other = patch.dict(sdk._FORMAT_ALGORITHMS, {(TOKEN_TYPE, "1.0"): "ES512"})
     with other, pytest.raises(sdk.AttestationError, match="format's algorithm"):
         sdk.verify_attestation(token, jwks, proof_ref=PROOF)
+
+
+# ---------------------------------------------------------------------------
+# Hash references: only the tags a format lists
+# ---------------------------------------------------------------------------
+
+HEX = "a" * 64
+NOT_A_REFERENCE = {
+    "the tag in upper case": "SHA256:" + HEX,
+    "the tag with a hyphen": "sha-256:" + HEX,
+    "another hash's tag": "sha512:" + "a" * 128,
+    "another hash's tag with 64 digits": "sha512:" + HEX,
+    "no tag": HEX,
+    "no colon": "sha256" + HEX,
+    "two colons": "sha256::" + HEX,
+    "a space after the colon": "sha256: " + HEX,
+    "one digit short": "sha256:" + HEX[:-1],
+    "one digit more": "sha256:" + HEX + "a",
+    "upper-case digits": "sha256:" + HEX.upper(),
+    "a digit that is not hex": "sha256:" + HEX[:-1] + "g",
+    "fullwidth digits": "sha256:" + chr(0xFF11) * 64,
+    "a trailing newline": "sha256:" + HEX + NL,
+    "a leading space": " sha256:" + HEX,
+    "a zero-width space": "sha256:" + HEX[:-1] + ZWSP,
+    "empty": "",
+}
+
+
+@pytest.mark.parametrize("value", NOT_A_REFERENCE.values(), ids=NOT_A_REFERENCE.keys())
+def test_what_is_not_a_listed_tag_and_its_digits_is_no_hash_reference(value):
+    from qwed_new.core.attestation_formats import hash_reference_pattern
+
+    pattern = hash_reference_pattern(VERDICT_V1_0, CONTEXT_V1_1)
+
+    assert pattern.fullmatch("sha256:" + HEX)
+    assert pattern.fullmatch(value) is None
+    assert attestation._is_proof_hash(value) is False
+
+
+@pytest.mark.parametrize("value", [None, 7, b"sha256:" + b"a" * 64, ["sha256:" + HEX]], ids=repr)
+def test_a_hash_reference_that_is_not_text_is_refused(value):
+    assert attestation._is_proof_hash(value) is False
+
+
+def test_the_server_and_the_document_take_the_tag_from_the_format():
+    from qwed_new.core import verification_context
+    from qwed_new.core.attestation_formats import hash_reference_pattern
+
+    assert attestation._PROOF_HASH.pattern == "sha256:[0-9a-f]{64}"
+    assert verification_context._PROOF_REF_PATTERN.pattern == hash_reference_pattern(CONTEXT_V1_1).pattern
+
+
+def test_another_hash_is_another_tag_for_the_format_that_lists_it():
+    from qwed_new.core.attestation_formats import hash_reference_pattern
+
+    longer = AttestationFormat(TOKEN_TYPE, "2.0", "ES384", "EC", "P-384", "sha384")
+    with pytest.raises(UnknownAttestationFormat):
+        hash_reference_pattern(longer)
+
+    with patch.dict(attestation_formats.HASH_HEX_DIGITS, {"sha384": 96}):
+        pattern = hash_reference_pattern(longer)
+        both = hash_reference_pattern(VERDICT_V1_0, longer)
+    assert pattern.fullmatch("sha384:" + "b" * 96)
+    assert pattern.fullmatch("sha256:" + HEX) is None, "the new format does not take the old tag"
+    assert pattern.fullmatch("sha384:" + "b" * 64) is None
+    assert both.fullmatch("sha256:" + HEX) and both.fullmatch("sha384:" + "b" * 96)
+    with pytest.raises(UnknownAttestationFormat):
+        hash_reference_pattern()
