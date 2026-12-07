@@ -514,6 +514,23 @@ describe('the attested admission (#321)', () => {
             .rejects.toThrow(/another admission/);
     });
 
+    it.each([
+        ['a later version', '2.0'], ['a document\'s version', '1.1'], ['without its minor part', '1'],
+        ['with a zero more', '1.00'], ['with a v', 'v1.0'], ['with a trailing space', '1.0 '], ['empty', ''],
+        ['a number', 1.0], ['a list', ['1.0']], ['null', null], ['none', undefined],
+    ])('refuses a token of another format though its signature is good: version %s', async (_name, version) => {
+        const { privateKey, jwks } = await keyPair();
+        const base = await claims();
+        const qwed: Record<string, unknown> = { ...base.qwed, version };
+        if (version === undefined) {
+            delete qwed.version;
+        }
+
+        await expect(verifyAttestation(await sign(privateKey, base), jwks, { proofRef: PROOF })).resolves.toBeTruthy();
+        await expect(verifyAttestation(await sign(privateKey, { ...base, qwed }), jwks, { proofRef: PROOF }))
+            .rejects.toThrow(/format this client does not know/);
+    });
+
     it('checks an admission given to verifyAttestation', async () => {
         const { privateKey, jwks } = await keyPair();
         const token = await signed(privateKey, 'BLOCKED');

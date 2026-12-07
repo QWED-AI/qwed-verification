@@ -178,7 +178,7 @@ fn refusals() {
                 &with(
                     claims(),
                     "qwed",
-                    json!({"result": {"status": "BLOCKED"}, "proof_hash": PROOF}),
+                    json!({"version": "1.0", "result": {"status": "BLOCKED"}, "proof_hash": PROOF}),
                 ),
                 false,
             ),
@@ -554,6 +554,40 @@ fn jwks_keys_that_cannot_verify() {
         matches!(error, AttestationError::KeyMismatch(_)),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_token_of_another_format_is_refused_though_its_signature_is_good() {
+    // #736: a good signature, and a qwed.version this client does not know.
+    let (signing, jwks) = key("genuine", KID);
+    let options = AttestationOptions::new();
+    let control = sign(&signing, &header(), &claims(), false);
+    assert!(verify_attestation(&control, &jwks, PROOF, &options).is_ok());
+
+    for version in [
+        json!("2.0"),
+        json!("1.1"),
+        json!("1"),
+        json!("1.00"),
+        json!("v1.0"),
+        json!("1.0 "),
+        json!(""),
+        json!(1.0),
+        json!(["1.0"]),
+        Value::Null,
+    ] {
+        let mut signed = claims();
+        signed["qwed"]["version"] = version.clone();
+        let token = sign(&signing, &header(), &signed, false);
+        assert!(
+            verify_attestation(&token, &jwks, PROOF, &options).is_err(),
+            "version {version}"
+        );
+    }
+    let mut missing = claims();
+    missing["qwed"].as_object_mut().unwrap().remove("version");
+    let token = sign(&signing, &header(), &missing, false);
+    assert!(verify_attestation(&token, &jwks, PROOF, &options).is_err());
 }
 
 #[test]

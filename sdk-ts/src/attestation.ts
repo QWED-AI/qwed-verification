@@ -30,6 +30,9 @@ import type { AttestationClaims } from './types';
 export const DEFAULT_ISSUER = 'did:qwed:node:local';
 export const JWKS_PATH = '/.well-known/jwks.json';
 const TOKEN_TYPE = 'qwed-attestation+jwt';
+// A token's format is named by its typ and its qwed.version, and names its
+// one algorithm, ES256, which is checked before any key is used (#736).
+const TOKEN_VERSION = '1.0';
 
 /** The attestation does not verify, or does not attest this answer. */
 export class AttestationError extends Error {
@@ -251,8 +254,13 @@ export async function verifyAttestation(
         throw new AttestationError('attestation is not yet valid (nbf)');
     }
 
-    const qwed = claims.qwed as { result?: { status?: unknown }; proof_hash?: unknown; query_hash?: unknown } | undefined;
-    if (!qwed || typeof qwed !== 'object' || qwed.result?.status !== 'VERIFIED') {
+    const qwed = claims.qwed as
+        { version?: unknown; result?: { status?: unknown }; proof_hash?: unknown; query_hash?: unknown } | undefined;
+    // A format this client does not know is refused (#736).
+    if (!qwed || typeof qwed !== 'object' || qwed.version !== TOKEN_VERSION) {
+        throw new AttestationError('attestation is of a format this client does not know');
+    }
+    if (qwed.result?.status !== 'VERIFIED') {
         throw new AttestationError('attestation does not attest a VERIFIED result');
     }
     if (qwed.proof_hash !== options.proofRef) {

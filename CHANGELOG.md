@@ -24,9 +24,13 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     where it was accepted. The server has never issued such a token.
   - Each key in `/.well-known/jwks.json` says the algorithm of its kind,
     and a key no format uses is not published (503).
-  - ADR-005 has the decision, and spec v1.1 a section on formats (7).
-  - Not built yet: the SDKs still check ES256 by a literal and do not read
-    the format, and the server has one signing key, so a format with
+  - ADR-005 has the decision, and spec v1.1 a section on formats (7) and
+    a conformance point: refuse a format you do not know.
+  - The four SDKs check the format as well. The Python SDK holds a
+    verdict's and a document's token to their formats; the TypeScript, Go
+    and Rust SDKs, which verify verdicts' tokens, refuse one whose
+    `qwed.version` is not `1.0`. Each already accepted ES256 only.
+  - Not built yet: the server has one signing key, so a format with
     another kind of key cannot be issued until each format has its own.
 
 ### Removed

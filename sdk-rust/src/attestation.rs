@@ -42,6 +42,9 @@ pub const DEFAULT_ISSUER: &str = "did:qwed:node:local";
 /// Where a QWED server publishes its attestation keys.
 pub const JWKS_PATH: &str = "/.well-known/jwks.json";
 const TOKEN_TYPE: &str = "qwed-attestation+jwt";
+/// A token's format is named by its `typ` and its `qwed.version`, and names
+/// its one algorithm, ES256, which is checked before any key is used (#736).
+const TOKEN_VERSION: &str = "1.0";
 
 /// How long a fetched JWKS is reused, as the server's Cache-Control says.
 const JWKS_MAX_AGE: Duration = Duration::from_secs(300);
@@ -359,6 +362,12 @@ pub fn verify_attestation(
         .is_some_and(|nbf| now + leeway < i128::from(nbf) * NANOS)
     {
         return Err(rejected("attestation is not yet valid (nbf)"));
+    }
+    // A format this client does not know is refused (#736).
+    if claims.qwed.version.as_deref() != Some(TOKEN_VERSION) {
+        return Err(rejected(
+            "attestation is of a format this client does not know",
+        ));
     }
     if claims.qwed.result.status != "VERIFIED" {
         return Err(rejected("attestation does not attest a VERIFIED result"));
