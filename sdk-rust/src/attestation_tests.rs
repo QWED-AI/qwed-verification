@@ -37,7 +37,7 @@ fn answer_with(
     let header = json!({"alg": "ES256", "typ": TOKEN_TYPE, "kid": KID});
     let mut claims = json!({
         "iss": DEFAULT_ISSUER, "sub": "s", "iat": now, "exp": now + 3600, "jti": "att_test",
-        "qwed": {"result": {"status": "VERIFIED"}, "proof_hash": PROOF},
+        "qwed": {"version": "1.0", "result": {"status": "VERIFIED"}, "proof_hash": PROOF},
     });
     if let Some(admission) = signed {
         claims["qwed"]["admission"] = json!(admission);

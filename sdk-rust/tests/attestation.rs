@@ -178,7 +178,7 @@ fn refusals() {
                 &with(
                     claims(),
                     "qwed",
-                    json!({"result": {"status": "BLOCKED"}, "proof_hash": PROOF}),
+                    json!({"version": "1.0", "result": {"status": "BLOCKED"}, "proof_hash": PROOF}),
                 ),
                 false,
             ),

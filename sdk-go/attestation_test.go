@@ -167,7 +167,7 @@ func TestRefusals(t *testing.T) {
 		{"another answer's token", genuine, "sha256:" + strings.Repeat("f", 64), AttestationOptions{}, ErrAttestation, "another answer"},
 		{"another statement", genuine, testProof, AttestationOptions{Query: "2+2=5"}, ErrAttestation, "another statement"},
 		{"not VERIFIED", sign(t, key.private, defaultHeader(), testClaims(map[string]interface{}{
-			"qwed": map[string]interface{}{"result": map[string]interface{}{"status": "BLOCKED"}, "proof_hash": testProof},
+			"qwed": map[string]interface{}{"version": "1.0", "result": map[string]interface{}{"status": "BLOCKED"}, "proof_hash": testProof},
 		}), false), testProof, AttestationOptions{}, ErrAttestation, "VERIFIED"},
 		{"expired", sign(t, key.private, defaultHeader(), testClaims(map[string]interface{}{"exp": now - 30}), false),
 			testProof, AttestationOptions{}, ErrAttestation, "expired"},

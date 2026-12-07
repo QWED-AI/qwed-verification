@@ -26,7 +26,7 @@ const now = Math.floor(Date.now() / 1000);
 const header = { alg: 'ES256', typ: 'qwed-attestation+jwt', kid: KID };
 const claims = {
     iss: sdk.DEFAULT_ISSUER, sub: hash, iat: now, exp: now + 60, jti: 'att_smoke',
-    qwed: { result: { status: 'VERIFIED' }, query_hash: hash, proof_hash: PROOF },
+    qwed: { version: '1.0', result: { status: 'VERIFIED' }, query_hash: hash, proof_hash: PROOF },
 };
 const input = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(claims))}`;
 const signature = await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, Buffer.from(input));
