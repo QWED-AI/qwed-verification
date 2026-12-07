@@ -878,3 +878,31 @@ def test_the_size_bound_counts_characters_not_their_json_escapes():
 
     assert outcome == NOT_REPRODUCED
     assert ran == [len(schema)]
+
+
+# ---------------------------------------------------------------------------
+# The math worker's own refusals are recorded as what they were
+# ---------------------------------------------------------------------------
+
+def _pool_answers():
+    from qwed_new.core import math_worker
+
+    return {
+        "at capacity": (math_worker.capacity_result, ENGINE_BUSY),
+        "timed out": (lambda: math_worker.timeout_result(1.0), ENGINE_FAILED),
+        "worker error": (math_worker._worker_error_result, ENGINE_FAILED),
+        "out of memory": (math_worker._out_of_memory_result, ENGINE_FAILED),
+    }
+
+
+@pytest.mark.parametrize("name", ["at capacity", "timed out", "worker error", "out of memory"])
+def test_a_math_job_the_pool_could_not_run_is_busy_or_failed_not_another_verdict(fresh_service, name):
+    answer, outcome = _pool_answers()[name]
+    engine, query, inputs, verdict = _math()
+    token = _sign(engine, query, verdict.proof_ref)
+
+    with patch("qwed_new.core.math_worker.run_math", lambda *args, **kwargs: answer()):
+        document = _document(query, verdict.proof_ref, token, inputs)
+
+    assert _decision(document) == ("BLOCKED", "DENY", outcome)
+    assert _slots_come_free(reverification._ENGINES["math"].slots)

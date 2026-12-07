@@ -114,9 +114,25 @@ def _run_math(query: str, inputs: Mapping[str, Any]) -> Any:
     # In the math worker, under its limits, as /verify/math runs it
     # (GHSA-qgjc). The deadline bounds the wait for a worker and the run
     # together, so the request's thread is held for one time limit, not two.
-    from qwed_new.core.math_worker import TIMEOUT_SECONDS, run_math
+    from qwed_new.core.math_worker import (
+        MATH_CAPACITY,
+        MATH_OUT_OF_MEMORY,
+        MATH_TIMEOUT,
+        MATH_WORKER_ERROR,
+        TIMEOUT_SECONDS,
+        run_math,
+    )
 
-    return run_math("request", (query, inputs.get("context", {})), deadline=time.monotonic() + TIMEOUT_SECONDS)
+    result = run_math("request", (query, inputs.get("context", {})), deadline=time.monotonic() + TIMEOUT_SECONDS)
+    # The worker pool answers with a result when it could not run the job.
+    # That is not the engine reaching another verdict, and is recorded as
+    # what it was: busy, or failed.
+    reason = result.developer_fields.get("constraint_id") if isinstance(result, DiagnosticResult) else None
+    if reason == MATH_CAPACITY:
+        raise _Busy
+    if reason in (MATH_TIMEOUT, MATH_WORKER_ERROR, MATH_OUT_OF_MEMORY):
+        raise RuntimeError(reason)
+    return result
 
 
 def _run_sql(query: str, inputs: Mapping[str, Any]) -> Any:
