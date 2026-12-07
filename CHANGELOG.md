@@ -27,8 +27,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     where the minimum is not a version.
   - **`QWED_ISSUER_DID`.** The issuer a deployment's tokens name; the
     default is `did:qwed:node:local` as before. A value that is not a DID
-    stops the server at startup. Consumers pass it as the issuer when they
-    verify, as they could already.
+    stops the server at startup. A consumer says which deployment it
+    expects: `QWEDClient(..., issuer=...)` and `QWEDAsyncClient`, for every
+    check of a token or a signed document, and `--issuer` on
+    `qwed context validate` and `resolve`. The TypeScript, Go and Rust
+    SDKs already take an issuer when they verify.
   - A released SDK (14.0.0 or earlier) accepts the new tokens: it reads no
     `qwed.version`.
   - Not in this change: an audience (`aud`) for a token.

@@ -97,7 +97,8 @@ class QWEDClient:
         self,
         api_key: str,
         base_url: str = "http://localhost:8000",
-        timeout: float = DEFAULT_TIMEOUT
+        timeout: float = DEFAULT_TIMEOUT,
+        issuer: str = DEFAULT_ISSUER,
     ):
         """
         Initialize the QWED client.
@@ -106,8 +107,12 @@ class QWEDClient:
             api_key: Your QWED API key (starts with qwed_)
             base_url: QWED API base URL
             timeout: Request timeout in seconds
+            issuer: The issuer the server's attestations name: its
+                QWED_ISSUER_DID where it sets one (#734). Every check of a
+                token or a signed document expects it.
         """
         self.api_key = api_key
+        self.issuer = issuer
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._client = httpx.Client(timeout=timeout)
@@ -176,7 +181,7 @@ class QWEDClient:
         result: VerificationResult | dict[str, Any],
         query: Optional[str] = None,
         *,
-        issuer: str = DEFAULT_ISSUER,
+        issuer: Optional[str] = None,
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -187,7 +192,7 @@ class QWEDClient:
         carries none, #321).
 
         ``query``, when given, must be the statement the verdict covers.
-        ``issuer`` is the server's ``QWED_ISSUER_DID`` where it sets one.
+        ``issuer``, when given, is expected in place of the client's.
         ``min_verifier_version``, when given ("X.Y.Z"), refuses a token
         decided by an older QWED version, or one that signs no version
         (#734). To verify against keys you pinned, use
@@ -195,7 +200,8 @@ class QWEDClient:
         """
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
-            verify_attestation, token, proof_ref=proof_ref, query=query, issuer=issuer, leeway=leeway,
+            verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
+            issuer=self.issuer if issuer is None else issuer,
             min_verifier_version=min_verifier_version,
         )
         jwks = self.get_jwks()
@@ -294,7 +300,7 @@ class QWEDClient:
         self,
         document: Dict[str, Any],
         *,
-        issuer: str = DEFAULT_ISSUER,
+        issuer: Optional[str] = None,
         leeway: int = 0,
     ) -> Dict[str, Any]:
         """Verify a Verification Context document's ``attestation`` against
@@ -304,7 +310,9 @@ class QWEDClient:
         pinned, use qwed_sdk.attestation.verify_document_attestation.
         """
         _require_document_attestation(document)
-        verify = functools.partial(verify_document_attestation, document, issuer=issuer, leeway=leeway)
+        verify = functools.partial(
+            verify_document_attestation, document, leeway=leeway, issuer=self.issuer if issuer is None else issuer,
+        )
         jwks = self.get_jwks()
         try:
             return verify(jwks)
@@ -675,9 +683,12 @@ class QWEDAsyncClient:
         self,
         api_key: str,
         base_url: str = "http://localhost:8000",
-        timeout: float = DEFAULT_TIMEOUT
+        timeout: float = DEFAULT_TIMEOUT,
+        issuer: str = DEFAULT_ISSUER,
     ):
         self.api_key = api_key
+        # The issuer the server's attestations name; see QWEDClient.
+        self.issuer = issuer
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._client: Optional[httpx.AsyncClient] = None
@@ -741,14 +752,15 @@ class QWEDAsyncClient:
         result: VerificationResult | dict[str, Any],
         query: Optional[str] = None,
         *,
-        issuer: str = DEFAULT_ISSUER,
+        issuer: Optional[str] = None,
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation; see QWEDClient.verify_attestation."""
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
-            verify_attestation, token, proof_ref=proof_ref, query=query, issuer=issuer, leeway=leeway,
+            verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
+            issuer=self.issuer if issuer is None else issuer,
             min_verifier_version=min_verifier_version,
         )
         jwks = await self.get_jwks()
@@ -852,13 +864,15 @@ class QWEDAsyncClient:
         self,
         document: Dict[str, Any],
         *,
-        issuer: str = DEFAULT_ISSUER,
+        issuer: Optional[str] = None,
         leeway: int = 0,
     ) -> Dict[str, Any]:
         """Verify a Verification Context document's attestation; see
         QWEDClient.verify_document_attestation."""
         _require_document_attestation(document)
-        verify = functools.partial(verify_document_attestation, document, issuer=issuer, leeway=leeway)
+        verify = functools.partial(
+            verify_document_attestation, document, leeway=leeway, issuer=self.issuer if issuer is None else issuer,
+        )
         jwks = await self.get_jwks()
         try:
             return verify(jwks)

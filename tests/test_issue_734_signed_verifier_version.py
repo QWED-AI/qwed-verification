@@ -57,6 +57,10 @@ def service(monkeypatch):
     return get_attestation_service()
 
 
+def _session():
+    return MagicMock()
+
+
 def _token():
     issued = create_verification_attestation(
         status="VERIFIED", verified=True, engine="math", query=QUERY, proof_hash=PROOF,
@@ -192,7 +196,7 @@ def test_a_verdicts_token_signs_the_version_that_decided_it(service):
 
 def test_a_live_answers_token_signs_the_servers_version(isolated_audit_chain, service):
     api_main.app.dependency_overrides[api_main.get_current_tenant] = lambda: TENANT
-    api_main.app.dependency_overrides[api_main.get_session] = lambda: MagicMock()
+    api_main.app.dependency_overrides[api_main.get_session] = _session
     try:
         with patch("qwed_new.api.main.check_rate_limit"):
             response = TestClient(api_main.app).post("/verify/math", json={"expression": "2+2=4"})
@@ -384,6 +388,7 @@ def test_the_minimum_through_verify_attestation_and_the_clients(service, monkeyp
 ISSUERS = [
     "did:qwed:node:local", "did:qwed:node:eu-1", "did:web:qwed.example.com", "did:web:example.com%3A8443",
     "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK", "did:x:" + "a" * 194,
+    "did:web:example.com%3a8443:path", "did:qwed::node",  # a lower-case escape; an empty part that is not the last
 ]
 
 NOT_ISSUERS = {
@@ -410,6 +415,12 @@ NOT_ISSUERS = {
     "a URL": "https://qwed.example.com",
     "one character over the bound": "did:x:" + "a" * 195,
     "a quote": 'did:qwed:node"',
+    "a percent sign with no escape": "did:web:example.com%",
+    "an escape of one digit": "did:web:example.com%3",
+    "an escape that is not hex": "did:web:example.com%zz",
+    "an escape cut by a colon": "did:web:example.com%3:A",
+    "a trailing colon": "did:qwed:node:",
+    "only colons": "did:qwed:::",
 }
 
 
@@ -477,3 +488,99 @@ def test_the_sdk_refuses_a_token_of_another_issuer_than_the_one_asked(monkeypatc
 
     with pytest.raises(AttestationError):
         verify_attestation(token, jwks, proof_ref=PROOF, issuer=other)
+
+
+# ---------------------------------------------------------------------------
+# A client of a deployment that names itself checks documents too
+# ---------------------------------------------------------------------------
+
+EU = "did:qwed:node:eu-1"
+
+
+@pytest.fixture
+def eu(monkeypatch):
+    """A deployment whose issuer is set, a token and a signed document of it."""
+    from qwed_new.api.verification_context_routes import (
+        DiagnosticVerificationContextRequest,
+        create_verification_context_from_diagnostic,
+    )
+
+    for name in (attestation.SIGNING_KEY_ENV, attestation.SIGNING_KEY_FILE_ENV, attestation.TTL_ENV):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(attestation, "_default_service", None)
+    monkeypatch.setenv(ISSUER_DID_ENV, EU)
+    service = get_attestation_service()
+    payload = DiagnosticVerificationContextRequest(
+        query=QUERY, verifier="v", diagnostic={"status": "UNVERIFIABLE", "agent_message": "m"},
+    )
+    document = create_verification_context_from_diagnostic(payload, tenant=TENANT, session=None)
+    return {"jwks": _jwks(service), "answer": {"attestation": _token(), "proof_ref": PROOF}, "document": document}
+
+
+def test_a_client_told_the_deployments_issuer_checks_its_tokens_and_documents(eu, monkeypatch):
+    from qwed_sdk import QWEDClient
+
+    named = QWEDClient(api_key="k", base_url="http://qwed.test", issuer=EU)
+    default = QWEDClient(api_key="k", base_url="http://qwed.test")
+    for client in (named, default):
+        monkeypatch.setattr(client, "get_jwks", lambda: eu["jwks"])
+
+    assert named.verify_attestation(eu["answer"])["iss"] == EU
+    assert named.verify_document_attestation(eu["document"])["iss"] == EU
+    assert named._document_refusal(eu["document"]) is None
+
+    # A client that expects the default issuer refuses both, as before.
+    with pytest.raises(AttestationError):
+        default.verify_attestation(eu["answer"])
+    assert default._document_refusal(eu["document"]) == "attestation_invalid"
+    # An issuer given to one call is the one expected for that call.
+    assert default.verify_attestation(eu["answer"], issuer=EU)
+    assert default.verify_document_attestation(eu["document"], issuer=EU)
+    with pytest.raises(AttestationError):
+        named.verify_attestation(eu["answer"], issuer="")
+
+
+def test_the_async_client_takes_the_issuer_too(eu, monkeypatch):
+    import asyncio
+
+    from qwed_sdk import QWEDAsyncClient
+
+    async def keys():
+        return eu["jwks"]
+
+    async def run():
+        named = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", issuer=EU)
+        default = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        for client in (named, default):
+            monkeypatch.setattr(client, "get_jwks", keys)
+        assert (await named.verify_attestation(eu["answer"]))["iss"] == EU
+        assert await named._document_refusal(eu["document"]) is None
+        assert await default._document_refusal(eu["document"]) == "attestation_invalid"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("command", ["validate", "resolve"])
+def test_the_cli_checks_a_document_of_a_deployment_that_names_itself(eu, tmp_path, command):
+    import json
+
+    from click.testing import CliRunner
+
+    from qwed_sdk.cli import cli
+
+    document, keys = tmp_path / "document.json", tmp_path / "jwks.json"
+    document.write_text(json.dumps(eu["document"]), encoding="utf-8")
+    keys.write_text(json.dumps(eu["jwks"]), encoding="utf-8")
+    base = ["context", command, str(document), "--jwks-file", str(keys)]
+
+    named = CliRunner().invoke(cli, [*base, "--issuer", EU])
+    default = CliRunner().invoke(cli, base)
+    another = CliRunner().invoke(cli, [*base, "--issuer", "did:qwed:node:eu-2"])
+
+    assert named.exit_code == 0, named.output
+    # The attestation is accepted. (This document is UNVERIFIABLE, with no
+    # proof_ref to resolve, so resolve answers false for that, with no error.)
+    assert json.loads(named.output) == ({"valid": True} if command == "validate" else {"resolved": False})
+    for refused in (default, another):
+        assert refused.exit_code == 1
+        assert json.loads(refused.output)["error"] == "attestation_invalid"

@@ -79,11 +79,13 @@ _MAX_TTL_SECONDS = 30 * 24 * 60 * 60
 # tell from a token which one issued it; the default is the same everywhere.
 ISSUER_DID_ENV = "QWED_ISSUER_DID"
 DEFAULT_ISSUER_DID = "did:qwed:node:local"
-# A DID: "did:", a method name, and an identifier of the characters RFC 3986
-# leaves unreserved, ":" and "%". No "#", "?" or "/": the key ID is the DID,
-# "#" and the key's name, and a DID with one of those would name something
-# else. ASCII only, so no look-alike of another deployment's DID.
-_ISSUER_DID = re.compile(r"did:[a-z0-9]+:[A-Za-z0-9._:%-]+")
+# A DID as DID Core writes one: "did:", a method name, and an identifier of
+# parts joined by ":", the last not empty, each of letters, digits, ".", "-",
+# "_" and percent escapes of two hex digits. No "#", "?" or "/": the key ID
+# is the DID, "#" and the key's name, and a DID with one of those would name
+# something else. ASCII only, so no look-alike of another deployment's DID.
+_DID_CHARACTER = r"(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})"
+_ISSUER_DID = re.compile(rf"did:[a-z0-9]+:(?:{_DID_CHARACTER}*:)*{_DID_CHARACTER}+")
 _MAX_ISSUER_DID_CHARS = 200
 
 
