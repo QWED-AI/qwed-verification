@@ -1,0 +1,81 @@
+"""The formats of QWED's attestation tokens (#736).
+
+A token's format is named by two things it carries: its header ``typ`` and
+its ``qwed.version`` claim. Each format names exactly one signature
+algorithm, one kind of key and one hash. Nothing is negotiated: a verifier
+reads the format from the token it has verified and holds the token to that
+format's algorithm, and a token of a format it does not know is refused.
+
+So a new algorithm is a new format version, added here beside the old one.
+Both can then be issued and checked for as long as a migration takes, each
+with its own key in the JWKS, and no token can be talked down to a weaker
+algorithm than its format names.
+
+ES256 with a P-256 key and SHA-256 is the only algorithm set today.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+class UnknownAttestationFormat(ValueError):
+    """No format has this ``typ`` and ``qwed.version``."""
+
+
+@dataclass(frozen=True)
+class AttestationFormat:
+    """One format of token: what names it, and the one algorithm set it uses."""
+
+    token_type: str   # the JWS header "typ"
+    version: str      # the "qwed.version" claim
+    algorithm: str    # the JWS "alg": the only one a token of this format may have
+    key_type: str     # the JWK "kty" of a key that signs it
+    curve: str        # the JWK "crv" of that key
+    hash_tag: str     # the tag of every hash reference it carries ("sha256:...")
+
+
+# The header typ of a verdict's token, and of a token that signs a
+# Verification Context document (#319).
+TOKEN_TYPE = "qwed-attestation+jwt"
+CONTEXT_TOKEN_TYPE = "qwed-context+jwt"
+
+VERDICT_V1_0 = AttestationFormat(TOKEN_TYPE, "1.0", "ES256", "EC", "P-256", "sha256")
+CONTEXT_V1_1 = AttestationFormat(CONTEXT_TOKEN_TYPE, "1.1", "ES256", "EC", "P-256", "sha256")
+
+# Every format this release issues and accepts, by (typ, qwed.version).
+FORMATS = {(known.token_type, known.version): known for known in (VERDICT_V1_0, CONTEXT_V1_1)}
+
+
+def format_of(token_type: object, version: object) -> AttestationFormat:
+    """The format with this ``typ`` and ``qwed.version``.
+
+    Raises UnknownAttestationFormat for any other pair, values that are not
+    text included: an unknown format is refused, never read as a known one.
+    """
+    if isinstance(token_type, str) and isinstance(version, str):
+        known = FORMATS.get((token_type, version))
+        if known is not None:
+            return known
+    raise UnknownAttestationFormat("unknown attestation format")
+
+
+def algorithms_of(token_type: object) -> list[str]:
+    """The algorithms of the known formats with this ``typ``, in a fixed
+    order: what a signature check for a token of that type may accept
+    before the token's claims, and so its version, can be read."""
+    return sorted({known.algorithm for known in FORMATS.values() if known.token_type == token_type})
+
+
+def key_algorithm(jwk: object) -> str:
+    """The one algorithm a published key verifies, by its kind: the JWK
+    ``alg`` of a key in the JWKS. Raises UnknownAttestationFormat for a key
+    no format uses."""
+    if isinstance(jwk, dict):
+        found = {
+            known.algorithm for known in FORMATS.values()
+            if (known.key_type, known.curve) == (jwk.get("kty"), jwk.get("crv"))
+        }
+        if len(found) == 1:
+            return found.pop()
+    raise UnknownAttestationFormat("no attestation format uses this key")

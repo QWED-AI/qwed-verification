@@ -16,6 +16,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 
+from qwed_new.core.attestation_formats import UnknownAttestationFormat, key_algorithm
 from qwed_new.core.attestation import get_attestation_service
 
 router = APIRouter(tags=["Attestation"])
@@ -38,6 +39,11 @@ def attestation_jwks(response: Response) -> dict[str, Any]:
         # key is loaded at startup, so this is not expected; never say why,
         # and never serve a key that is not the one in use.
         raise HTTPException(status_code=503, detail="attestation key unavailable") from None
-    keys = [{**jwk, "alg": "ES256", "use": "sig"} for jwk in info["public_keys"]]
+    # Each key says the one algorithm it verifies, by its kind (#736), so a
+    # second format's key can stand beside this one.
+    try:
+        keys = [{**jwk, "alg": key_algorithm(jwk), "use": "sig"} for jwk in info["public_keys"]]
+    except UnknownAttestationFormat:
+        raise HTTPException(status_code=503, detail="attestation key unavailable") from None
     response.headers["Cache-Control"] = _CACHE_CONTROL
     return {"keys": keys}

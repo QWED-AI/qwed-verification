@@ -101,3 +101,28 @@ in place of the v1.0 schema for v1.1 documents, and:
 2. When it verifies a v1.1 document, it performs every check in §4 and fails
    closed on any failure.
 3. It never accepts a verdict's attestation as a document's, nor the reverse.
+4. It refuses an attestation whose `typ` and `qwed.version` name a format it
+   does not know (§7).
+
+## 7. Formats and algorithms
+
+An attestation's **format** is named by its header `typ` and its
+`qwed.version` claim: a document's attestation in this version is
+`qwed-context+jwt`, `"1.1"`. A format names exactly one signature algorithm,
+one kind of key and one hash. For this format they are ES256, an EC P-256
+key, and SHA-256 (the `sha256:` tag of every hash reference).
+
+- Nothing is negotiated. A verifier reads the format from the attestation it
+  has verified, and holds the attestation to that format's algorithm. It
+  never chooses an algorithm from the header alone, and it refuses a format
+  it does not know.
+- Another algorithm is another format version, with its own `qwed.version`
+  and its own key in the issuer's JWKS, where each key's `alg` says the one
+  algorithm it verifies. An issuer may issue two formats side by side while
+  consumers move from one to the other.
+- A hash reference is `<tag>:<hex>`. Only the tags a format lists are
+  accepted for it; another hash is another tag, not another field.
+
+This section adds no requirement to an attestation that §2 to §4 already
+describe: it says how the format is named, so that a later version can use
+another algorithm without changing what this one means.
