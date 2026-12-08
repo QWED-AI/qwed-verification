@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 14.0.x (latest release) | :white_check_mark: |
-| < 14.0  | :x: |
+| 15.0.x (latest release) | :white_check_mark: |
+| < 15.0  | :x: |
 
 Security fixes are released for the latest version only.
 
@@ -64,13 +64,13 @@ The full list of published advisories, with affected and fixed versions, is on t
 
 ## Verifying the server image
 
-From the release after 14.0.0, each `qwedai/qwed-verification` image is signed
+From 15.0.0, each `qwedai/qwed-verification` image is signed
 when it is pushed, with a short-lived certificate that names the workflow that
 built it and the ref it ran on. No signing key is stored anywhere. Check a
 release's image with [cosign](https://docs.sigstore.dev/cosign/):
 
 ```bash
-VERSION=14.1.0   # the release you mean to run
+VERSION=15.0.0   # the release you mean to run
 cosign verify "docker.io/qwedai/qwed-verification:$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity "https://github.com/QWED-AI/qwed-verification/.github/workflows/docker-publish.yml@refs/tags/v$VERSION" \
