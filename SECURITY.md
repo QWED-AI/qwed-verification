@@ -70,7 +70,7 @@ built it and the ref it ran on. No signing key is stored anywhere. Check a
 release's image with [cosign](https://docs.sigstore.dev/cosign/):
 
 ```bash
-VERSION=15.0.0   # the release you mean to run
+VERSION=15.0.1   # the release you mean to run
 cosign verify "docker.io/qwedai/qwed-verification:$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity "https://github.com/QWED-AI/qwed-verification/.github/workflows/docker-publish.yml@refs/tags/v$VERSION" \

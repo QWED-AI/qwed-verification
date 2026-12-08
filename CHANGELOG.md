@@ -7,17 +7,30 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
-### Security
+## [15.0.1] - 2026-12-08
+
+A patch release. It fixes one advisory found in the project's own review:
+one authenticated `/verify/sql` request could hold the server for minutes
+or hours, because `SQLVerifier` took time more than linear in the query in
+several places and a lot of time in its length everywhere. A query longer
+than 20,000 characters, or whose syntax tree has more than 5,000 nodes, is
+now `BLOCKED` unread. Read "Upgrading to 15.0.1" below. No verdict on a
+query that is read changes, and no `proof_ref` changes. The soundness eval
+has 207 known-answer claims, 0 accepted wrongly.
+
+### Security fixes (advisories)
+
+One advisory, found in the project's own review. It is published on the
+repository Security tab once 15.0.1 is on PyPI, so its link opens from
+then. It affects versions 7.2.3 to 15.0.0; upgrading is recommended.
 
 - **One `/verify/sql` request can no longer hold the server for minutes or
   hours
   ([GHSA-9973-rqj8-466h](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-9973-rqj8-466h),
-  medium).** `SQLVerifier` took time more than linear in the query in
-  several places, and a lot of time in its length everywhere.
-  `/verify/sql` runs the verifier on the event loop, so one authenticated
-  request stopped every route; `/verify/batch`, `/verify/code` with SQL,
-  `/verification-context/from-diagnostic` and `SQLGuard` each held a
-  thread. It affects 7.2.3 to 15.0.0.
+  medium).** `/verify/sql` runs the verifier on the event loop, so one
+  authenticated request stopped every route; `/verify/batch`,
+  `/verify/code` with SQL, `/verification-context/from-diagnostic` and
+  `SQLGuard` each held a thread.
   - **Executable comments.** MySQL executable comments (`/*!`, `/*!NNNNN`,
     `/*M!`) were found with a pattern whose lazy body, at an opener with no
     `*/` after it, read to the end of the query, and again at each later
@@ -39,13 +52,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     has more than 5,000 nodes, is now `BLOCKED` unread
     (`sql_verifier.query_too_large`); `SQLGuard` refuses one longer than
     20,000 characters (`QUERY_TOO_LARGE`). The largest query read took at
-    most 1.5 seconds on a laptop. `SQLVerifier(max_query_chars=..., max_ast_nodes=...)`
-    and `SQLGuard(max_query_chars=...)` change the bounds. They are not
-    part of a verdict's proof, so a `proof_ref` of 15.0.0 is unchanged.
-  - **Behaviour change:** a query past either bound, which was analysed
-    before, is `BLOCKED` and not admitted.
+    most 1.5 seconds on a laptop with sqlglot 30, and 6 with sqlglot 28.0.0,
+    the oldest `pyproject.toml` allows. The bounds are not part of a
+    verdict's proof, so a `proof_ref` of 15.0.0 is unchanged.
   - Regression tests: `tests/test_ghsa_9973_sql_executable_comment_linear.py`
     and `tests/test_ghsa_9973_sql_work_bounds.py`.
+
+### Upgrading to 15.0.1
+
+- **A SQL query past the size bounds** is `BLOCKED` and not admitted, where
+  it was analysed: longer than 20,000 characters, or with more than 5,000
+  syntax tree nodes (about 15 KB of SQL), after executable comments are
+  expanded. The constraint is `sql_verifier.query_too_large`; `SQLGuard`
+  answers `QUERY_TOO_LARGE`. To change the bounds:
+  `SQLVerifier(max_query_chars=..., max_ast_nodes=...)` and
+  `SQLGuard(max_query_chars=...)`. A larger bound costs time on every
+  query that large.
+- Nothing else changes: the same verdicts and `proof_ref`s for every query
+  that is read. The SDK clients (Python, TypeScript, Go, Rust) have no API
+  changes; `SQLVerifier` and `SQLGuard` take the new bounds as optional
+  arguments. The Go module path stays `/v15`.
 
 ## [15.0.0] - 2026-12-08
 
