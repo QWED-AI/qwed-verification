@@ -7,7 +7,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
-## [15.0.1] - 2026-12-08
+## [15.0.1] - 2026-12-09
 
 A patch release. It fixes one advisory found in the project's own review:
 one authenticated `/verify/sql` request could hold the server for minutes
@@ -61,9 +61,10 @@ then. It affects versions 7.2.3 to 15.0.0; upgrading is recommended.
 ### Upgrading to 15.0.1
 
 - **A SQL query past the size bounds** is `BLOCKED` and not admitted, where
-  it was analysed: longer than 20,000 characters, or with more than 5,000
-  syntax tree nodes (about 15 KB of SQL), after executable comments are
-  expanded. The constraint is `sql_verifier.query_too_large`; `SQLGuard`
+  it was analysed: longer than 20,000 characters as sent, before executable
+  comments are expanded, or whose parsed tree, after they are expanded, has
+  more than 5,000 nodes (about 15 KB of SQL). The constraint is
+  `sql_verifier.query_too_large`; `SQLGuard`
   answers `QUERY_TOO_LARGE`. To change the bounds:
   `SQLVerifier(max_query_chars=..., max_ast_nodes=...)` and
   `SQLGuard(max_query_chars=...)`. A larger bound costs time on every
