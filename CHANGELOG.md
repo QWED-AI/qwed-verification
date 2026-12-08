@@ -169,7 +169,8 @@ has 207 known-answer claims, 0 accepted wrongly.
   - The four SDKs check the format as well. The Python SDK holds a
     verdict's and a document's token to their formats; the TypeScript, Go
     and Rust SDKs, which verify verdicts' tokens, refuse one whose
-    `qwed.version` is not `1.0`. Each already accepted ES256 only.
+    `qwed.version` is not `1.0` or `1.1` (#734). Each already accepted
+    ES256 only.
   - A hash reference (`proof_ref`, `proof_hash`, `document_hash`) is
     checked against the tags its format lists, in place of a `sha256:`
     literal. Another hash is another tag in that list, not another field.
