@@ -35,7 +35,8 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - SQL schemas checked by every name part and column, write mode limited to data changes, maths on every route in the math worker, and every field of an MCP tool definition read (v13.0.0)
 - The SDK's verification cache answers only for the exact claim it stored (v13.0.1, in packages from v13.0.2)
 - A verdict is restated in a Verification Context document only if its engine reproduces it; the stats dataset fingerprint covers the whole dataset (v14.0.0)
-- Security and soundness fixes (v7.2.0 to v14.0.0)
+- Attestations sign the deciding version, the issuer and the organisation; SDKs pin the server's keys; the server image is signed (v15.0.0)
+- Security and soundness fixes (v7.2.0 to v15.0.0)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust
 

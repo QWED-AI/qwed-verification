@@ -7,6 +7,49 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [15.0.0] - 2026-12-08
+
+A major release. It finishes the review of where QWED depends on
+cryptography (#741). An SDK client can pin the server's keys, and no longer
+fetches them over plain http from another machine, so a client of a remote
+server over `http://` must pin them to verify an attestation. A verdict's
+token says which QWED version decided it, which deployment issued it and for
+which organisation, and the SDKs can ask for each. Each token format names
+its one algorithm, and a format a release does not know is refused. The
+server image is signed. The Go module path ends in `/v15`. Read "Upgrading
+to 15.0.0" below. No advisory is fixed in this release. The soundness eval
+has 207 known-answer claims, 0 accepted wrongly.
+
+### Upgrading to 15.0.0
+
+- **An SDK client of a server over `http://` on another machine** (#735)
+  can no longer verify an attestation or a signed document: the key fetch
+  is refused before any request (`InsecureKeyFetchError` in Python,
+  `QWED-ATTEST-002` in TypeScript, `ErrInsecureKeyFetch` in Go,
+  `KeysUnavailable` in Rust). Use `https://`, or save the server's keys
+  out of band and pin them (`jwks`, `WithJWKS`, `with_jwks`). No option
+  turns the refusal off. `http://` to `localhost` or a loopback address,
+  the default, is fetched as before. Its other requests are unchanged.
+  - `qwed context validate` and `resolve` refuse `--server` over plain
+    http to another machine; use https or `--jwks-file`.
+  - In production, pin the keys over https too: without them the keys are
+    only as good as the connection. The SDK README says how.
+- **Tokens** (#734, #736). A verdict's token is format 1.1. A released SDK
+  (14.0.0 or earlier) accepts it. A token whose `qwed.version` this release
+  does not know is refused by the server and the SDKs; the server has never
+  issued one.
+- **`/verification-context/from-diagnostic`** refuses a token issued for
+  another organisation than the caller's
+  (`verification_context.attested_for_another_audience`). Tokens of 14.0.0
+  and earlier name no organisation, and are restated as before.
+- **`QWED_ISSUER_DID`** is optional; the default is the issuer of earlier
+  releases. A value that is not a DID stops the server at startup.
+- **Docker:** images from 15.0.0 are signed. `SECURITY.md`, "Verifying
+  the server image", says how to check one and pin its digest.
+- **Go:** import `github.com/QWED-AI/qwed-verification/sdk-go/v15`.
+- **The `qwed/` directory** is removed (#740). It was in no package, so no
+  installation had it.
+
 ### Security
 
 - **An SDK client can pin the server's keys, and does not fetch them in the
