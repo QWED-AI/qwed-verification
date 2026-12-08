@@ -7,6 +7,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security
+
+- **`SQLVerifier` reads a query with many unclosed executable comments in
+  linear time
+  ([GHSA-9973-rqj8-466h](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-9973-rqj8-466h),
+  medium).** MySQL executable comments (`/*!`, `/*!NNNNN`, `/*M!`) were
+  found with a pattern whose lazy body, at an opener with no `*/` after it,
+  read to the end of the query, and did the same at each later opener: a
+  query of 80,000 characters took 23 seconds, and twice the query four
+  times as long. `/verify/sql` runs the verifier on the event loop, so one
+  authenticated request near the 1 MB body limit stopped the server for
+  about an hour; `/verify/batch`, `/verify/code` with SQL,
+  `/verification-context/from-diagnostic` and `SQLGuard` each held a thread.
+  It affects 7.2.3 to 15.0.0.
+  - The comments are found by a scan that stops at the first opener with
+    no `*/` after it. What is expanded is unchanged: the same openers and
+    digits, and the body up to the first `*/`. A query of 1 MB takes well
+    under a second.
+  - Regression tests: `tests/test_ghsa_9973_sql_executable_comment_linear.py`.
+
 ## [15.0.0] - 2026-12-08
 
 A major release. It finishes the review of where QWED depends on

@@ -30,6 +30,7 @@ from .sql_filter_check import (
     _unrestricted_or_operand,
     setting_dependent_tokens,
 )
+from .sql_executable_comments import expand_executable_comments, has_executable_comment
 from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
 from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
@@ -69,13 +70,7 @@ UNRESTRICTED_OR = "unrestricted_or_operand"
 # /*M! ... */ comments; other engines, and SQLGlot, treat them as comments, so
 # SQL inside one escaped analysis (GHSA-q5g6-6cw2-cjm3). They are expanded
 # before analysis whatever the declared dialect: if the query reaches MySQL,
-# that body is what runs.
-_EXECUTABLE_COMMENT = re.compile(r"/\*M?!(?:\d{5,6})?(.*?)\*/", re.DOTALL)
-
-
-def expand_executable_comments(query: str) -> str:
-    """Replace each MySQL/MariaDB executable comment with the SQL inside it."""
-    return _EXECUTABLE_COMMENT.sub(lambda m: f" {m.group(1)} ", query)
+# that body is what runs (sql_executable_comments).
 
 
 # Forms where sqlglot and the database can split a query into statements
@@ -1266,7 +1261,7 @@ class SQLVerifier:
             True
         """
         # 1. Parse Query, with MySQL/MariaDB executable comments expanded.
-        executable_comments = bool(_EXECUTABLE_COMMENT.search(query))
+        executable_comments = has_executable_comment(query)
         analysed = expand_executable_comments(query) if executable_comments else query
         # Where sqlglot and the database may split the query into tokens
         # differently (MySQL reads "--1 OR 1=1" as code, sqlglot as a
