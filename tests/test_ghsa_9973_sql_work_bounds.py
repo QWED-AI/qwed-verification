@@ -52,10 +52,12 @@ from qwed_new.guards.sql_guard import SQLGuard
 
 SCHEMA = "CREATE TABLE t (a INT, b INT, password TEXT); CREATE TABLE u (a INT, c INT, token TEXT);"
 BOUND_SECONDS = 2.0
-READ_BOUND_SECONDS = 5.0
+# The largest query read took 1.5 seconds with sqlglot 30 and 6 with sqlglot
+# 28, the oldest pyproject.toml allows; the quadratic paths took 25 and more.
+READ_BOUND_SECONDS = 10.0
 if "coverage" in sys.modules:
-    # CI measures coverage, which makes the analysis three to five times
-    # slower; the quadratic paths took minutes, so they still fail.
+    # GitHub CI measures coverage, which makes the analysis three to five
+    # times slower; the quadratic paths still fail.
     READ_BOUND_SECONDS *= 4
 NL, ZWSP = chr(10), chr(0x200B)
 E_ACUTE, EMOJI, CYRILLIC_A = chr(0xE9), chr(0x1F600), chr(0x430)
@@ -78,7 +80,12 @@ def _string_query(length, fill="x"):
 
 
 def _nodes(query, dialect="mysql"):
-    return sum(1 for _ in _parse_query(query, dialect).walk())
+    """The parsed tree's size; a tree too deep for this sqlglot to parse
+    counts as past the bound (verify_sql refuses it as a parse error)."""
+    try:
+        return sum(1 for _ in _parse_query(query, dialect).walk())
+    except RecursionError:
+        return MAX_AST_NODES + 1
 
 
 # ---------------------------------------------------------------------------
@@ -461,7 +468,13 @@ def _visits(function, *args):
 def test_the_star_check_reads_the_tree_a_few_times_not_once_per_star(query):
     """Deterministic, whatever the machine: before, each star read its SELECT
     again (millions of nodes here)."""
-    parsed = sqlglot.parse_one(query, read="mysql")
+    try:
+        parsed = sqlglot.parse_one(query, read="mysql")
+    except RecursionError:
+        # sqlglot 28 nests "*!*" one level per term and cannot parse this
+        # chain; verify_sql refuses it as a parse error.
+        assert SQLVerifier().verify_sql(query, SCHEMA, "mysql").status is DiagnosticStatus.BLOCKED
+        return
     size = sum(1 for _ in parsed.walk())
     tables = declared_schema(SCHEMA, "mysql").by_name
 

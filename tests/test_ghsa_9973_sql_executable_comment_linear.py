@@ -42,12 +42,12 @@ from qwed_new.guards.sql_guard import SQLGuard
 # that a linear one takes a few milliseconds on a slow machine.
 LONG = 60_000
 BOUND_SECONDS = 2.0
-# A query the verifier reads costs time in its size; at the size bound, under
-# a second on a laptop. The quadratic paths took minutes.
-READ_BOUND_SECONDS = 5.0
+# The largest query read took 1.5 seconds with sqlglot 30 and 6 with sqlglot
+# 28, the oldest pyproject.toml allows; the quadratic paths took 25 and more.
+READ_BOUND_SECONDS = 10.0
 if "coverage" in sys.modules:
-    # CI measures coverage, which makes the analysis three to five times
-    # slower; the quadratic paths took minutes, so they still fail.
+    # GitHub CI measures coverage, which makes the analysis three to five
+    # times slower; the quadratic paths still fail.
     READ_BOUND_SECONDS *= 4
 SCHEMA = "CREATE TABLE t (a INT);"
 NL, TAB, NBSP, ZWSP = chr(10), chr(9), chr(0xA0), chr(0x200B)
