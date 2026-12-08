@@ -15,6 +15,7 @@ from qwed_new.core.sql_verifier import (
     substituted_variables,
 )
 from qwed_new.core.sql_extension_operators import extension_operators
+from qwed_new.core.sql_work_bounds import MAX_QUERY_CHARS, query_too_long
 from qwed_new.core.sql_write_mode import statement_root, write_mode_refusal
 
 
@@ -48,14 +49,22 @@ class SQLGuard:
     server's SQLVerifier's. A query that must be admitted goes through the
     server (``QWEDClient.verify_sql``), which also checks the schema.
     """
-    def __init__(self, allow_mutation: bool = False):
+    def __init__(self, allow_mutation: bool = False, max_query_chars: int = MAX_QUERY_CHARS):
         self.allow_mutation = allow_mutation
+        # A longer query is refused unread (sql_work_bounds).
+        self.max_query_chars = max_query_chars
 
     def verify_query(self, sql_query: str, dialect: str = "postgres") -> Dict[str, Any]:
         """
         Validates SQL syntax and ensures it adheres to mutation policies.
         Source: QWED-MCP Tools Reference
         """
+        if query_too_long(sql_query, self.max_query_chars):
+            return {
+                "verified": False,
+                "risk": "QUERY_TOO_LARGE",
+                "message": f"The query has more than {self.max_query_chars:,} characters; it is not read.",
+            }
         try:
             # A query sqlglot and the database may split into tokens
             # differently is not read at all: MySQL reads "--1" as code, so

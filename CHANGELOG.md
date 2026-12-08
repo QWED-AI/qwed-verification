@@ -9,23 +9,43 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Security
 
-- **`SQLVerifier` reads a query with many unclosed executable comments in
-  linear time
+- **One `/verify/sql` request can no longer hold the server for minutes or
+  hours
   ([GHSA-9973-rqj8-466h](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-9973-rqj8-466h),
-  medium).** MySQL executable comments (`/*!`, `/*!NNNNN`, `/*M!`) were
-  found with a pattern whose lazy body, at an opener with no `*/` after it,
-  read to the end of the query, and did the same at each later opener: a
-  query of 80,000 characters took 23 seconds, and twice the query four
-  times as long. `/verify/sql` runs the verifier on the event loop, so one
-  authenticated request near the 1 MB body limit stopped the server for
-  about an hour; `/verify/batch`, `/verify/code` with SQL,
-  `/verification-context/from-diagnostic` and `SQLGuard` each held a thread.
-  It affects 7.2.3 to 15.0.0.
-  - The comments are found by a scan that stops at the first opener with
-    no `*/` after it. What is expanded is unchanged: the same openers and
-    digits, and the body up to the first `*/`. A query of 1 MB takes well
-    under a second.
-  - Regression tests: `tests/test_ghsa_9973_sql_executable_comment_linear.py`.
+  medium).** `SQLVerifier` took time more than linear in the query in
+  several places, and a lot of time in its length everywhere.
+  `/verify/sql` runs the verifier on the event loop, so one authenticated
+  request stopped every route; `/verify/batch`, `/verify/code` with SQL,
+  `/verification-context/from-diagnostic` and `SQLGuard` each held a
+  thread. It affects 7.2.3 to 15.0.0.
+  - **Executable comments.** MySQL executable comments (`/*!`, `/*!NNNNN`,
+    `/*M!`) were found with a pattern whose lazy body, at an opener with no
+    `*/` after it, read to the end of the query, and again at each later
+    opener: 80,000 characters took 23 seconds. They are found by a scan
+    that stops at the first opener with no `*/` after it
+    (`qwed_new.core.sql_executable_comments`). What is expanded is
+    unchanged.
+  - **Stars.** With a schema, the check of `*` against sensitive columns
+    read every table of the SELECT again for each `*`: `SELECT *, *, ...`
+    of 12,000 characters took 18 seconds. Each SELECT's tables are worked
+    out once; what is found is unchanged.
+  - **CTE names.** The table check walked up from each table to see whether
+    a CTE of its name was in scope, also where no CTE has that name. A name
+    no CTE has is no longer looked up.
+  - **A bound on the work.** sqlglot's column qualification, which the
+    schema check runs, is itself more than linear in the syntax tree, and
+    every step costs time in the query's length: a 1 MB list of values took
+    47 seconds. A query longer than 20,000 characters, or whose syntax tree
+    has more than 5,000 nodes, is now `BLOCKED` unread
+    (`sql_verifier.query_too_large`); `SQLGuard` refuses one longer than
+    20,000 characters (`QUERY_TOO_LARGE`). The largest query read took at
+    most 1.5 seconds on a laptop. `SQLVerifier(max_query_chars=..., max_ast_nodes=...)`
+    and `SQLGuard(max_query_chars=...)` change the bounds. They are not
+    part of a verdict's proof, so a `proof_ref` of 15.0.0 is unchanged.
+  - **Behaviour change:** a query past either bound, which was analysed
+    before, is `BLOCKED` and not admitted.
+  - Regression tests: `tests/test_ghsa_9973_sql_executable_comment_linear.py`
+    and `tests/test_ghsa_9973_sql_work_bounds.py`.
 
 ## [15.0.0] - 2026-12-08
 

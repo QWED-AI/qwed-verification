@@ -155,8 +155,11 @@ def _is_cte_in_scope(table: exp.Table, family: str) -> bool:
 def _table_issues(query: exp.Expression, declared: DeclaredSchema, dialect: str) -> List[SchemaIssue]:
     issues: List[SchemaIssue] = []
     family = _family(dialect)
+    # Only a name some CTE has can name one: the walk up from each table is
+    # quadratic in a deep query (GHSA-9973-rqj8-466h).
+    cte_names = {cte.alias_or_name for with_ in query.find_all(exp.With) for cte in with_.expressions}
     for table in query.find_all(exp.Table):
-        if _is_cte_in_scope(table, family):
+        if table.name in cte_names and _is_cte_in_scope(table, family):
             continue
         name = _parts(table)
         if name in declared.tables:

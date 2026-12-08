@@ -9,10 +9,13 @@ the same at each later opener: time quadratic in the number of openers.
 query stopped the server.
 
 The comments are now found by a scan that stops at the first opener with no
-"*/" after it. What is expanded has not changed.
+"*/" after it. What is expanded has not changed. A query past the size bound
+of sql_work_bounds is refused unread; see test_ghsa_9973_sql_work_bounds for
+the bounds and the other quadratic paths.
 """
 
 import re
+import sys
 import time
 
 import pytest
@@ -32,12 +35,20 @@ from qwed_new.core.sql_verifier import (
     has_executable_comment,
     has_stacked_statements,
 )
+from qwed_new.core.sql_work_bounds import CONSTRAINT_QUERY_TOO_LARGE, MAX_QUERY_CHARS
 from qwed_new.guards.sql_guard import SQLGuard
 
 # Long enough that the quadratic search took several seconds, short enough
 # that a linear one takes a few milliseconds on a slow machine.
 LONG = 60_000
 BOUND_SECONDS = 2.0
+# A query the verifier reads costs time in its size; at the size bound, under
+# a second on a laptop. The quadratic paths took minutes.
+READ_BOUND_SECONDS = 5.0
+if "coverage" in sys.modules:
+    # CI measures coverage, which makes the analysis three to five times
+    # slower; the quadratic paths took minutes, so they still fail.
+    READ_BOUND_SECONDS *= 4
 SCHEMA = "CREATE TABLE t (a INT);"
 NL, TAB, NBSP, ZWSP = chr(10), chr(9), chr(0xA0), chr(0x200B)
 ARABIC_INDIC_FIVE, FULLWIDTH_FIVE = chr(0x0665), chr(0xFF15)
@@ -109,28 +120,43 @@ def test_a_long_query_is_expanded_in_time(query):
 
 @pytest.mark.parametrize("query", LONG_QUERIES.values(), ids=LONG_QUERIES.keys())
 @pytest.mark.parametrize("dialect", ["mysql", "postgres", "sqlite"])
-def test_a_long_query_is_verified_in_time(query, dialect):
+def test_a_long_query_is_refused_unread_in_time(query, dialect):
+    """Past the size bound (sql_work_bounds), nothing reads the query."""
     verifier = SQLVerifier()
 
     assert _seconds(verifier.verify_sql, query, SCHEMA, dialect) < BOUND_SECONDS
     assert _seconds(verifier.verify_sql, query, None, dialect) < BOUND_SECONDS
+    assert verifier.verify_sql(query, SCHEMA, dialect).developer_fields["constraint_id"] == CONSTRAINT_QUERY_TOO_LARGE
 
 
 @pytest.mark.parametrize("query", LONG_QUERIES.values(), ids=LONG_QUERIES.keys())
 def test_every_other_caller_reads_a_long_query_in_time(query):
     """SQLGuard (library and MCP callers), /verify/code's SQL verdict, and the
-    two helpers verify_sql and SQLGuard call."""
+    two helpers verify_sql and SQLGuard call, which have no size bound."""
     assert _seconds(SQLGuard().verify_query, query, "mysql") < BOUND_SECONDS
     assert _seconds(code_languages.sql_verdict, query) < BOUND_SECONDS
     assert _seconds(has_ambiguous_tokenization, query, "mysql") < BOUND_SECONDS
     assert _seconds(has_stacked_statements, query, "mysql") < BOUND_SECONDS
 
 
-def test_a_query_at_the_body_limit_is_verified_in_time():
+@pytest.mark.serial
+@pytest.mark.parametrize("query", LONG_QUERIES.values(), ids=LONG_QUERIES.keys())
+def test_the_longest_query_that_is_read_is_read_in_time(query):
+    """Cut to the size bound, so the verifier reads it: the parse and the
+    analysis, with the default bound on the syntax tree."""
+    query = query[:MAX_QUERY_CHARS]
+
+    assert _seconds(SQLVerifier().verify_sql, query, SCHEMA, "mysql") < READ_BOUND_SECONDS
+    assert _seconds(SQLVerifier().verify_sql, query, None, "mysql") < READ_BOUND_SECONDS
+    assert _seconds(SQLGuard().verify_query, query, "mysql") < READ_BOUND_SECONDS
+
+
+def test_a_query_at_the_body_limit_is_refused_in_time():
     """About 1 MB, the body limit of /verify/sql: about an hour before."""
     query = "SELECT 1 /*!" + "/*!a" * 250_000
 
-    assert _seconds(SQLVerifier().verify_sql, query, SCHEMA, "mysql") < 4 * BOUND_SECONDS
+    assert _seconds(SQLVerifier().verify_sql, query, SCHEMA, "mysql") < BOUND_SECONDS
+    assert _seconds(SQLGuard().verify_query, query, "mysql") < BOUND_SECONDS
 
 
 def test_ten_times_the_query_takes_about_ten_times_as_long_not_a_hundred():
@@ -151,8 +177,7 @@ def test_a_long_query_is_expanded_as_before(query):
 
 
 @pytest.mark.parametrize("query", LONG_QUERIES.values(), ids=LONG_QUERIES.keys())
-def test_a_long_query_is_still_not_admitted(query):
-    """None of these is a query to admit; the verdict is not what changed."""
+def test_a_long_query_is_not_admitted(query):
     result = SQLVerifier().verify_sql(query, SCHEMA, "mysql")
 
     assert result.status is DiagnosticStatus.BLOCKED

@@ -21,6 +21,7 @@ from sqlglot import exp, parse_one
 from qwed_new.core.diagnostics import admission_decision
 from qwed_new.core.sql_extension_operators import extension_operators
 from qwed_new.core.sql_verifier import SQLVerifier
+from qwed_new.core.sql_work_bounds import CONSTRAINT_QUERY_TOO_LARGE
 from qwed_new.guards.sql_guard import SQLGuard
 
 DDL = "CREATE TABLE users (id INT, name TEXT, password TEXT, tags TEXT); CREATE TABLE orders (id INT, user_id INT, total INT);"
@@ -365,6 +366,11 @@ def test_a_refusal_reports_at_most_twenty_reasons():
     assert message.count("; ") <= 19
 
 
+# These two are about the message, not the size of the query: the size
+# bounds (GHSA-9973-rqj8-466h) are raised so the query is read.
+UNBOUNDED = {"max_query_chars": 10**7, "max_ast_nodes": 10**7}
+
+
 @pytest.mark.timeout(60)
 def test_a_refusal_names_what_it_refuses_briefly():
     # Each reason names the call, not the SQL under it, so a deep query with
@@ -373,18 +379,20 @@ def test_a_refusal_names_what_it_refuses_briefly():
     for _ in range(25):
         query = f"(SELECT * FROM f({query}))"
     query = f"SELECT * FROM f({query})"
-    result = SQLVerifier().verify_sql(query, None, dialect="postgres")
+    result = SQLVerifier(**UNBOUNDED).verify_sql(query, None, dialect="postgres")
     assert admission_decision(result).value == "BLOCKED"
+    assert result.developer_fields["constraint_id"] != CONSTRAINT_QUERY_TOO_LARGE
     assert len(str(result.developer_fields)) < 20_000
-    assert len(SQLGuard().verify_query(query, dialect="postgres").get("message", "")) < 5_000
+    assert len(SQLGuard(max_query_chars=UNBOUNDED["max_query_chars"]).verify_query(query, dialect="postgres").get("message", "")) < 5_000
 
 
 def test_a_long_unknown_name_is_named_briefly():
     query = "SELECT " + "a" * 300_000 + "(1) FROM users"
-    result = SQLVerifier().verify_sql(query, None, dialect="postgres")
+    result = SQLVerifier(**UNBOUNDED).verify_sql(query, None, dialect="postgres")
     assert admission_decision(result).value == "BLOCKED"
+    assert result.developer_fields["constraint_id"] != CONSTRAINT_QUERY_TOO_LARGE
     assert len(str(result.developer_fields)) < 20_000
-    assert len(SQLGuard().verify_query(query, dialect="postgres").get("message", "")) < 5_000
+    assert len(SQLGuard(max_query_chars=UNBOUNDED["max_query_chars"]).verify_query(query, dialect="postgres").get("message", "")) < 5_000
 
 
 THIRD_REVIEW_READS = [

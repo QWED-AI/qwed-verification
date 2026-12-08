@@ -34,6 +34,14 @@ from .sql_executable_comments import expand_executable_comments, has_executable_
 from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
 from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
+from .sql_work_bounds import (
+    MAX_AST_NODES,
+    MAX_QUERY_CHARS,
+    enclosing_selects,
+    query_too_long,
+    too_large,
+    tree_too_large,
+)
 from .sql_write_mode import statement_root, write_mode_refusal
 
 from .verification_context import VerificationContextDocument
@@ -1009,14 +1017,6 @@ def _unevaluated_data_free_predicates(parsed: exp.Expression):
             yield predicate
 
 
-def _enclosing_select(node: exp.Expression) -> Optional[exp.Expression]:
-    """The nearest ancestor Select of *node*, or None."""
-    parent = node.parent
-    while parent is not None and not isinstance(parent, exp.Select):
-        parent = parent.parent
-    return parent
-
-
 def _passes_columns_through(query: Optional[exp.Expression]) -> bool:
     """Whether the subquery or bracketed join *query* gives its alias every
     column of the tables in it: anything but a SELECT, or a set operation
@@ -1181,7 +1181,9 @@ class SQLVerifier:
         self, 
         blocked_columns: Optional[Set[str]] = None,
         complexity_limits: Optional[Dict[str, int]] = None,
-        allow_destructive: bool = False
+        allow_destructive: bool = False,
+        max_query_chars: int = MAX_QUERY_CHARS,
+        max_ast_nodes: int = MAX_AST_NODES,
     ):
         """
         Initialize SQL Verifier.
@@ -1190,6 +1192,7 @@ class SQLVerifier:
             blocked_columns: Additional columns to block.
             complexity_limits: Override default complexity limits.
             allow_destructive: If True, allow UPDATE/INSERT (for admin contexts).
+            max_query_chars, max_ast_nodes: see sql_work_bounds.
 
         Example:
             >>> verifier = SQLVerifier(blocked_columns={"ssn", "password"})
@@ -1197,6 +1200,8 @@ class SQLVerifier:
         self.blocked_columns = self.DEFAULT_SENSITIVE_COLUMNS.union(blocked_columns or set())
         self.limits = {**self.DEFAULT_LIMITS, **(complexity_limits or {})}
         self.allow_destructive = allow_destructive
+        self.max_query_chars = max_query_chars
+        self.max_ast_nodes = max_ast_nodes
 
     @staticmethod
     def _constraint_id(issue_types: Set[str], malicious: bool, is_valid: bool) -> str:
@@ -1260,6 +1265,8 @@ class SQLVerifier:
             >>> print(result.developer_fields.get("is_valid"))
             True
         """
+        if query_too_long(query, self.max_query_chars):
+            return too_large("characters", self.max_query_chars)
         # 1. Parse Query, with MySQL/MariaDB executable comments expanded.
         executable_comments = has_executable_comment(query)
         analysed = expand_executable_comments(query) if executable_comments else query
@@ -1319,6 +1326,9 @@ class SQLVerifier:
                     "engine": "SQLGlot-AST-Scanner",
                 },
             )
+
+        if tree_too_large(parsed_query, self.max_ast_nodes):
+            return too_large("syntax tree nodes", self.max_ast_nodes)
 
         # 2..7 Analysis — unexpected failures fail closed as execution errors.
         try:
@@ -2001,22 +2011,28 @@ class SQLVerifier:
         # alias (and bare name) -> real table names, for resolving stars
         # (GHSA-xpfc): see _aliases_to_tables.
         alias_to_tables = _aliases_to_tables(parsed_query)
+        enclosing = enclosing_selects(parsed_query)
+        tables = list(parsed_query.find_all(exp.Table))
+        by_select: Dict[int, List[exp.Table]] = {}
+        for t in tables:
+            by_select.setdefault(id(enclosing[id(t)]), []).append(t)
+        covered_by: Dict[int, List[str]] = {}
 
         for star in parsed_query.find_all(exp.Star):
             parent = star.parent
             if isinstance(parent, exp.Column) and parent.table:
                 covered = sorted(alias_to_tables.get(parent.table.lower(), set()))
             else:
-                select = _enclosing_select(star)
-                scope = select if select is not None else parsed_query
+                select = enclosing[id(star)]
                 # Each table of the SELECT, and every table its alias or name
                 # stands for anywhere in the query, as main read it.
-                covered = sorted({
-                    name
-                    for t in scope.find_all(exp.Table)
-                    if select is None or _enclosing_select(t) is select
-                    for name in {t.name.lower()} | alias_to_tables.get((t.alias or t.name).lower(), set())
-                })
+                if id(select) not in covered_by:
+                    covered_by[id(select)] = sorted({
+                        name
+                        for t in (tables if select is None else by_select.get(id(select), []))
+                        for name in {t.name.lower()} | alias_to_tables.get((t.alias or t.name).lower(), set())
+                    })
+                covered = covered_by[id(select)]
 
             for t_name in covered:
                 if not t_name:
