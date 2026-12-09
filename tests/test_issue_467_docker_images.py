@@ -27,7 +27,6 @@ SERVER_LOCK = (ROOT / "requirements-server.txt").read_text(encoding="utf-8")
 
 SERVER_SECRETS = (
     "QWED_CORS_ORIGINS",
-    "API_KEY_SECRET",
     "QWED_JWT_SECRET_KEY",
     "QWED_API_KEY_LOOKUP_SECRET",
     "QWED_AUDIT_SECRET_KEY",

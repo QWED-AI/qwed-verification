@@ -671,8 +671,8 @@ def test_qwed_verify_reads_a_blank_model_flag_as_none(monkeypatch):
 
 def test_qwed_verify_reads_the_model_qwed_init_saved_without_server_settings(monkeypatch, tmp_path):
     """`qwed verify` loads the .env `qwed init` writes, as `qwed interactive`
-    does, without the server's settings: they raise without API_KEY_SECRET,
-    which a command that calls the model provider directly does not use."""
+    does, without the server's settings, which a command that calls the
+    model provider directly does not use."""
     (tmp_path / ".env").write_text(f"OLLAMA_MODEL={ANY_MODEL}\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

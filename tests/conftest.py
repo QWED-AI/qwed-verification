@@ -9,7 +9,6 @@ def _test_secret_material(prefix: str) -> str:
 
 
 TEST_JWT_MATERIAL = _test_secret_material("unit-test-jwt")
-TEST_API_KEY_MATERIAL = _test_secret_material("unit-test-api")
 # Fixed, not uuid-derived, so verification runs are byte-for-byte
 # reproducible (CodeRabbit on PR #345 round 3). Deliberately distinct from
 # TEST_JWT_MATERIAL: security.py refuses to boot when the two are equal.
@@ -19,7 +18,8 @@ TEST_AUDIT_MATERIAL = _test_secret_material("unit-test-audit")
 # Inject test secrets before any module imports happen
 os.environ["QWED_JWT_SECRET_KEY"] = TEST_JWT_MATERIAL
 os.environ["QWED_CORS_ORIGINS"] = "http://localhost:3000"
-os.environ["API_KEY_SECRET"] = TEST_API_KEY_MATERIAL
+# API_KEY_SECRET is no longer required (#670): tests run without it.
+os.environ.pop("API_KEY_SECRET", None)
 # Required at import by qwed_new.auth.security (fail closed — no JWT-secret
 # fallback, CodeRabbit on PR #345 round 2)
 os.environ["QWED_API_KEY_LOOKUP_SECRET"] = TEST_LOOKUP_MATERIAL
@@ -39,7 +39,7 @@ def setup_test_env():
     """Ensure environment is deterministic for all tests."""
     os.environ["QWED_JWT_SECRET_KEY"] = TEST_JWT_MATERIAL
     os.environ["QWED_CORS_ORIGINS"] = "http://localhost:3000"
-    os.environ["API_KEY_SECRET"] = TEST_API_KEY_MATERIAL
+    os.environ.pop("API_KEY_SECRET", None)
     os.environ["QWED_API_KEY_LOOKUP_SECRET"] = TEST_LOOKUP_MATERIAL
     os.environ["QWED_AUDIT_SECRET_KEY"] = TEST_AUDIT_MATERIAL
 

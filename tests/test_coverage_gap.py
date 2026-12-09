@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 def _build_test_env():
     return {
-        "API_KEY_SECRET": f"unit-test-api-{uuid4().hex}",
         "QWED_JWT_SECRET_KEY": f"unit-test-jwt-{uuid4().hex}",
         "QWED_CORS_ORIGINS": "http://localhost:3000",
     }
@@ -77,7 +76,8 @@ class TestCoverageGap(unittest.TestCase):
             reset_time_api = limiter.get_reset_time(api_key)
             self.assertGreaterEqual(reset_time_api, 0)
 
-    def test_config_missing_api_key(self):
+    def test_config_loads_without_api_key_secret(self):
+        # API_KEY_SECRET was required and read by nothing (#670).
         config_module_name = "src.qwed_new.config"
         cached_module = sys.modules.pop(config_module_name, None)
 
@@ -85,9 +85,8 @@ class TestCoverageGap(unittest.TestCase):
             with patch.dict(os.environ, {"QWED_CORS_ORIGINS": "http://localhost:3000"}):
                 os.environ.pop("API_KEY_SECRET", None)
                 with patch("dotenv.load_dotenv", return_value=False):
-                    with self.assertRaises(RuntimeError) as cm:
-                        importlib.import_module(config_module_name)
-            self.assertIn("API_KEY_SECRET", str(cm.exception))
+                    config = importlib.import_module(config_module_name)
+            self.assertFalse(hasattr(config.Settings, "API_KEY_SECRET"))
         finally:
             sys.modules.pop(config_module_name, None)
             if cached_module is not None:
@@ -115,7 +114,7 @@ class TestCoverageGap(unittest.TestCase):
         cached_module = sys.modules.pop(main_module_name, None)
 
         try:
-            with patch.dict(os.environ, {"API_KEY_SECRET": TEST_ENV["API_KEY_SECRET"]}):
+            with patch.dict(os.environ, {"QWED_JWT_SECRET_KEY": TEST_ENV["QWED_JWT_SECRET_KEY"]}):
                 os.environ.pop("QWED_CORS_ORIGINS", None)
                 with self.assertRaises(RuntimeError) as cm:
                     importlib.import_module(main_module_name)

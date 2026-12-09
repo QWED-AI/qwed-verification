@@ -80,7 +80,6 @@ def _settings(run):
 
 def test_the_server_starts_with_its_secrets_only_in_dotenv(tmp_path):
     dotenv = {
-        "API_KEY_SECRET": secrets.token_urlsafe(32),
         "QWED_JWT_SECRET_KEY": secrets.token_urlsafe(32),
         "QWED_API_KEY_LOOKUP_SECRET": secrets.token_urlsafe(32),
         "QWED_AUDIT_SECRET_KEY": secrets.token_urlsafe(32),

@@ -9,6 +9,17 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Removed
 
+- **`API_KEY_SECRET` is no longer required (#670).** `Settings` refused to
+  load without it, and nothing read it: API keys and agent tokens are keyed
+  with `QWED_API_KEY_LOOKUP_SECRET`, sessions with `QWED_JWT_SECRET_KEY` and
+  the audit chain with `QWED_AUDIT_SECRET_KEY`, each still required where it
+  is used. On a fresh install `qwed init` and `qwed doctor` import the
+  settings first, so both stopped before init could generate the server's
+  secrets. The variable is ignored if set, so an existing `.env`, Compose
+  file or Kubernetes secret keeps working; it is gone from the examples,
+  Compose, the Kubernetes secret example, the Dockerfile's notes, the README
+  and CI.
+
 - **The unused `passlib` dependency.** Nothing imports it: passwords are
   hashed with `bcrypt` directly, and API keys with keyed HMAC-SHA256
   (`hash_api_key`). Dependabot offered passlib 1.9.6, whose

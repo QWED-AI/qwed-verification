@@ -40,7 +40,6 @@ jobs:
           pg_password="$(gen)"
           {
             echo "QWED_CORS_ORIGINS=http://localhost:3000"
-            echo "API_KEY_SECRET=$(gen)"
             echo "QWED_JWT_SECRET_KEY=$(gen)"
             echo "QWED_API_KEY_LOOKUP_SECRET=$(gen)"
             echo "QWED_AUDIT_SECRET_KEY=$(gen)"
@@ -177,7 +176,6 @@ jobs:
           pg_password="$(gen)"
           {
             echo "QWED_CORS_ORIGINS=http://localhost:3000"
-            echo "API_KEY_SECRET=$(gen)"
             echo "QWED_JWT_SECRET_KEY=$(gen)"
             echo "QWED_API_KEY_LOOKUP_SECRET=$(gen)"
             echo "QWED_AUDIT_SECRET_KEY=$(gen)"

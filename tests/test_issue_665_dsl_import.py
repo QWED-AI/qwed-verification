@@ -1,7 +1,7 @@
 """Importing the DSL verifier loads neither the settings nor a provider (#665).
 
 dsl_logic_verifier imported TranslationLayer at the top of the module, and
-the translator loads qwed_new.config (which reads .env and needs
+the translator loads qwed_new.config (which reads .env, and then needed
 API_KEY_SECRET) and every provider module. verify_from_dsl and
 prove_from_dsl need only the parser and Z3, so a provider module that could
 not be imported, or a missing setting, made them fail although no model was
@@ -30,8 +30,18 @@ from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier
 from qwed_new.core.failure_cause import TRANSLATION_FAILED
 
 SRC = Path(__file__).resolve().parents[1] / "src"
-# What tests/conftest.py sets; qwed_new.config refuses to load without the first.
+# The server's secrets, which tests/conftest.py sets.
 SETTINGS = ("API_KEY_SECRET", "QWED_JWT_SECRET_KEY", "QWED_API_KEY_LOOKUP_SECRET", "QWED_AUDIT_SECRET_KEY")
+# Settings that refuse to load: a stand-in for qwed_new.config. The real one
+# needs no secret since #670, so the refusal is made here.
+REFUSING_SETTINGS = (
+    "import sys, types\n"
+    "refusing = types.ModuleType('qwed_new.config')\n"
+    "def _refuse(name):\n"
+    "    raise RuntimeError('QWED_SETTING_UNDER_TEST must be set')\n"
+    "refusing.__getattr__ = _refuse\n"
+    "sys.modules['qwed_new.config'] = refusing\n"
+)
 # base holds ProviderConfigError, which the DSL verifier raises; it loads no
 # settings and no provider. Every other module of the package is checked.
 PROVIDER_MODULES = sorted(
@@ -91,10 +101,10 @@ def test_a_provider_module_that_cannot_be_imported_leaves_proofs_working(module,
 
 
 def test_a_missing_setting_is_a_failed_translation_not_an_exception(tmp_path):
-    # Without API_KEY_SECRET the settings refuse to load, so the translator
-    # does. No model is asked anything: the caller reads the bridge's ERROR,
-    # and only the log names the setting to fix.
-    code = (
+    # The settings refuse to load, so the translator does. No model is asked
+    # anything: the caller reads the bridge's ERROR, and only the log names
+    # the setting to fix.
+    code = REFUSING_SETTINGS + (
         "import json\n"
         "from pathlib import Path\n"
         "from qwed_new.core.dsl_logic_verifier import DSLLogicVerifier\n"
@@ -108,8 +118,8 @@ def test_a_missing_setting_is_a_failed_translation_not_an_exception(tmp_path):
     assert Path(home).resolve() == tmp_path.resolve()
     assert json.loads(outcome) == FAILED_TRANSLATION
     assert STOPPED in result.stderr
-    assert "API_KEY_SECRET" in result.stderr
-    assert "API_KEY_SECRET" not in result.stdout
+    assert "QWED_SETTING_UNDER_TEST" in result.stderr
+    assert "QWED_SETTING_UNDER_TEST" not in result.stdout
 
 
 def test_a_translator_that_cannot_be_imported_is_a_failed_translation(monkeypatch, caplog):
