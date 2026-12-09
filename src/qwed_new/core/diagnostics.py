@@ -660,6 +660,22 @@ class DiagnosticResult:
             legacy_source=self.legacy_source,
         )
 
+    def with_proof_origin(self, proof_encoding: Optional[str], legacy_source: Any) -> "DiagnosticResult":
+        """This result, naming how its proof_ref was computed and what the
+        pre-#578 proof_ref hashes (#578). For the server's own steps only:
+        the control plane and the route that rebuilds its diagnostic. Built
+        field by field, as ``with_attestation`` is."""
+        return DiagnosticResult(
+            status=self.status,
+            agent_message=self.agent_message,
+            developer_fields=self.developer_fields,
+            proof_ref=self.proof_ref,
+            attestation=self.attestation,
+            raw_llm_output=self.raw_llm_output,
+            proof_encoding=proof_encoding,
+            legacy_source=legacy_source,
+        )
+
     @property
     def legacy_proof_ref(self) -> Optional[str]:
         """The proof_ref releases before #578 computed for this result's
@@ -1613,6 +1629,11 @@ __all__ = [
     "AdvisoryCheck",
     "AdmissionDecision",
     "compute_proof_ref",
+    "proof_ref_and_encoding",
+    "proof_ref_and_encoding_of_json",
+    "legacy_proof_ref",
+    "PROOF_ENCODING",
+    "PROOF_ENCODING_KEY",
     "enforce_trust_decision",
     "admission_decision",
     "merge_diagnostic_result",

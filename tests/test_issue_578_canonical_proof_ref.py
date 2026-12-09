@@ -416,32 +416,48 @@ def test_natural_language_maths_keeps_its_earlier_ref_as_the_repr():
 
 # ---------------------------------------------------------------- too deep to encode (CodeRabbit)
 
-def _nested(depth):
-    value = "leaf"
-    for _ in range(depth):
-        value = [value]
-    return {"value": value}
+# How deep an interpreter can encode depends on its version and its stack
+# (Python 3.15 encodes 100,000 levels), so running out of stack is simulated:
+# what matters is that it is refused, never hashed the earlier way.
+_OUT_OF_STACK = RecursionError("maximum recursion depth exceeded")
 
 
 def test_evidence_nested_too_deeply_is_refused_not_hashed_the_earlier_way():
-    evidence = _nested(100_000)
+    evidence = {"value": [[["leaf"]]]}
 
-    with pytest.raises(ValueError, match="too deeply"):
-        proof_ref_and_encoding(evidence)
-    with pytest.raises(ValueError, match="too deeply"):
-        legacy_proof_ref(evidence)
+    with patch("qwed_new.core.verification_context.canonical_json", side_effect=_OUT_OF_STACK):
+        with pytest.raises(ValueError, match="too deeply"):
+            proof_ref_and_encoding(evidence)
+    with patch("qwed_new.core.diagnostics.json.dumps", side_effect=_OUT_OF_STACK):
+        with pytest.raises(ValueError, match="too deeply"):
+            legacy_proof_ref(evidence)
 
 
 def test_json_text_nested_too_deeply_is_refused():
     from qwed_new.core.diagnostics import proof_ref_and_encoding_of_json
 
-    text = "[" * 100_000 + "]" * 100_000
-
-    with pytest.raises(ValueError, match="too deeply"):
-        proof_ref_and_encoding_of_json(text)
+    with patch("qwed_new.core.verification_context.canonical_json_of_json_text", side_effect=_OUT_OF_STACK):
+        with pytest.raises(ValueError, match="too deeply"):
+            proof_ref_and_encoding_of_json('[["leaf"]]')
 
 
 def test_schema_evidence_nested_too_deeply_is_blocked_not_raised():
-    result = SchemaVerifier().verify(_nested(100_000), {"type": "object"})
+    verifier = SchemaVerifier()
+    with patch("qwed_new.core.verification_context.canonical_json_of_json_text", side_effect=_OUT_OF_STACK):
+        result = verifier.verify({"value": [["leaf"]]}, {"type": "object"})
 
     assert result.status.value == "BLOCKED"
+
+
+def test_evidence_an_interpreter_can_encode_however_deep_is_canonical_or_refused():
+    # Never the earlier hash because of depth: on any interpreter, either the
+    # canonical encoding holds it or it is refused.
+    value = "leaf"
+    for _ in range(5_000):
+        value = [value]
+    try:
+        _ref, encoding = proof_ref_and_encoding({"value": value})
+    except ValueError as exc:
+        assert "too deeply" in str(exc)
+    else:
+        assert encoding == PROOF_ENCODING

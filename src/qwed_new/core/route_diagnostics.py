@@ -12,7 +12,6 @@ same way in both places.
 ``/verify/rag`` and ``/verify/process`` build theirs with ``guard_diagnostic``.
 """
 
-from dataclasses import replace
 from typing import Any
 
 from qwed_new.core.attestation_formats import PROOF_ENCODING
@@ -197,7 +196,7 @@ def _with_proof_encoding(dr: DiagnosticResult, result: dict) -> DiagnosticResult
     encoding = result.get(PROOF_ENCODING_KEY)
     if encoding != PROOF_ENCODING or dr.proof_ref is None:
         return dr
-    return replace(dr, proof_encoding=PROOF_ENCODING)
+    return dr.with_proof_origin(PROOF_ENCODING, dr.legacy_source)
 
 
 def _natural_language_verdict(result: Any) -> DiagnosticResult:

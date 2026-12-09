@@ -11,7 +11,6 @@ import math
 import os
 import time
 import logging
-from dataclasses import replace
 from typing import Dict, Any, Optional, Tuple
 from qwed_new.core.router import Router
 from qwed_new.core.policy import PolicyEngine
@@ -236,7 +235,7 @@ class ControlPlane:
                 evidence=evidence,
             )
         # Releases before #578 hashed this path's evidence as its repr.
-        return replace(dr, legacy_source=str(evidence))
+        return dr.with_proof_origin(dr.proof_encoding, str(evidence))
 
     def _enforce_math_verdict(
         self,
