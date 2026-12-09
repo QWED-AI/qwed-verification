@@ -13,6 +13,7 @@ the server's secrets or a provider's settings in the environment.
 """
 
 import os
+import site
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,9 @@ DROPPED = ("SECRET", "QWED_", "OPENAI", "ANTHROPIC", "OLLAMA", "GEMINI", "AZURE"
 def _fresh_env(home: Path, **extra: str) -> dict:
     env = {name: value for name, value in os.environ.items() if not any(part in name for part in DROPPED)}
     env.update(HOME=str(home), USERPROFILE=str(home), PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(ROOT)]))
+    # Home moves, but user site-packages stay where they were: CircleCI
+    # installs there (pip install --user).
+    env["PYTHONUSERBASE"] = site.getuserbase()
     env.update(extra)
     return env
 
