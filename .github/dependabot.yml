@@ -42,6 +42,8 @@ updates:
         exclude-patterns:
           - "z3-solver"
           - "mpmath"
+          - "sympy"
+          - "sqlglot"
       # z3-solver is grouped alone because it decides logic verdicts, and its
       # 5.4 changed them where the suite did not look: a power of Int terms
       # got an Int sort (with Int x = 2, x ** -1 == 0 became satisfiable).
@@ -59,6 +61,18 @@ updates:
       mpmath:
         patterns:
           - "mpmath"
+      # SymPy and SQLGlot are grouped alone because they decide verdicts:
+      # pyproject.toml caps each below its next major, and CI tests the
+      # release requirements-server.txt pins, so a new release reaches CI and
+      # the image only through its own pull request, which runs the suite,
+      # the evals and the catalogue test that fails on a function kind it has
+      # not sorted (#583).
+      sympy:
+        patterns:
+          - "sympy"
+      sqlglot:
+        patterns:
+          - "sqlglot"
 
   - package-ecosystem: "npm"
     directory: "/sdk-ts"

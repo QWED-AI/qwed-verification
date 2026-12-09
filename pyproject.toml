@@ -41,7 +41,11 @@ dependencies = [
     "openai>=1.0.0",
     "anthropic>=0.1.0",
     "python-dotenv>=1.0.0",
-    "sympy>=1.12",
+    # The parsers that decide verdicts: each is capped below its next major,
+    # CI tests the release requirements-server.txt pins, and the engine-floors
+    # job tests the floors (#583). SymPy 1.12 read a claimed 0.0 as the
+    # integer 0, so a matrix claim decided otherwise than on 1.13.
+    "sympy>=1.13,<2",
     "click>=8.1.0",  # CLI framework
     "z3-solver==5.4.1.0",
     "networkx>=3.0",
@@ -54,7 +58,7 @@ dependencies = [
     "pandas>=2.0.0",
     "numpy>=1.24.0",
     "scipy>=1.10.0",
-    "sqlglot>=28.0.0",
+    "sqlglot>=28.0.0,<31",
     "requests>=2.31.0",
     "httpx>=0.24.0",
     "pyyaml>=6.0.1",

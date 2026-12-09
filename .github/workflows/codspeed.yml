@@ -29,7 +29,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          # The engines the server image's lock pins, so a benchmark compares
+          # QWED's code, not two parser releases (#583).
+          python scripts/engine_versions.py pins > "${RUNNER_TEMP}/engines.txt"
+          pip install -e ".[dev]" -c "${RUNNER_TEMP}/engines.txt"
           pip install pytest-codspeed
 
       - name: Run benchmarks
