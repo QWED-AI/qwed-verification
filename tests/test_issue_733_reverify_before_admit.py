@@ -49,6 +49,7 @@ from qwed_new.core.attestation import (
     create_verification_attestation,
     get_attestation_service,
 )
+from qwed_new.core.attestation_formats import PROOF_ENCODING
 from qwed_new.core.code_verifier import CodeVerifier
 from qwed_new.core.diagnostics import (
     AdmissionDecision,
@@ -104,10 +105,12 @@ def client(isolated_audit_chain, fresh_service):
         api_main.app.dependency_overrides.clear()
 
 
-def _sign(engine, query, proof_ref, admission="ADMIT"):
-    """A token from the service's own signer: what a holder of the key can make."""
+def _sign(engine, query, proof_ref, admission="ADMIT", proof_encoding=PROOF_ENCODING):
+    """A token from the service's own signer: what a holder of the key can make.
+    It names the proof_ref's encoding as tokens since #578 do."""
     issued = create_verification_attestation(
         status="VERIFIED", verified=True, engine=engine, query=query, proof_hash=proof_ref, admission=admission,
+        proof_encoding=proof_encoding,
     )
     assert issued.is_issued, issued.error
     return issued.token
@@ -906,3 +909,55 @@ def test_a_math_job_the_pool_could_not_run_is_busy_or_failed_not_another_verdict
 
     assert _decision(document) == ("BLOCKED", "DENY", outcome)
     assert _slots_come_free(reverification._ENGINES["math"].slots)
+
+
+# ---------------------------------------------------------------------------
+# The token says how its proof_ref was computed (#578)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("make", VERDICTS.values(), ids=VERDICTS.keys())
+def test_a_token_from_before_578_is_checked_against_the_earlier_proof_ref(fresh_service, make):
+    # Signed as releases before #578 signed it: the earlier proof_ref, and
+    # no qwed.proof_encoding. The engine now computes another proof_ref,
+    # but still the earlier one beside it, and that is compared.
+    engine, query, inputs, verdict = make()
+    assert verdict.legacy_proof_ref != verdict.proof_ref
+
+    token = _sign(engine, query, verdict.legacy_proof_ref, proof_encoding=None)
+    document = _document(query, verdict.legacy_proof_ref, token, inputs)
+
+    assert _decision(document) == ("VERIFIED", "ADMIT", REPRODUCED)
+
+
+@pytest.mark.parametrize("make", VERDICTS.values(), ids=VERDICTS.keys())
+def test_the_encodings_cannot_be_mixed(fresh_service, make):
+    engine, query, inputs, verdict = make()
+    mixed = {
+        "the new proof_ref, no encoding named": _sign(engine, query, verdict.proof_ref, proof_encoding=None),
+        "the earlier proof_ref, the encoding named": _sign(engine, query, verdict.legacy_proof_ref),
+    }
+    refs = {
+        "the new proof_ref, no encoding named": verdict.proof_ref,
+        "the earlier proof_ref, the encoding named": verdict.legacy_proof_ref,
+    }
+
+    for name, token in mixed.items():
+        document = _document(query, refs[name], token, inputs)
+        assert _decision(document)[0] == "BLOCKED", name
+
+
+@pytest.mark.parametrize("claim", [
+    None, "", "Canonical-json-1", "canonical-json-1 ", "canonical_json_1", "canonical-json-2",
+    "\u0441anonical-json-1", "canonical-json-1\u200b", 1, ["canonical-json-1"],
+], ids=["null", "empty", "capital", "trailing space", "underscores", "another version", "cyrillic c",
+        "zero-width", "a number", "a list"])
+def test_a_token_that_names_another_encoding_reproduces_nothing(claim):
+    verdict = CodeVerifier().verify_code(SAFE_CODE, "python")
+    assert verdict.status.value == "VERIFIED"
+
+    assert not reverification._reproduces(verdict, verdict.proof_ref, claim)
+    assert not reverification._reproduces(verdict, verdict.legacy_proof_ref, claim)
+    # The two the token can say:
+    assert reverification._reproduces(verdict, verdict.proof_ref, PROOF_ENCODING)
+    assert reverification._reproduces(verdict, verdict.legacy_proof_ref, reverification.UNNAMED_ENCODING)
+

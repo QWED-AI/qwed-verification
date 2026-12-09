@@ -437,6 +437,19 @@ def _canonical_json(value: Any) -> str:
     )
 
 
+def canonical_json(value: Any) -> str:
+    """``value`` in the canonical encoding of spec v1.0 section 3.3: no
+    whitespace, keys sorted by UTF-16 code units, non-ASCII kept as is,
+    numbers as RFC 8785 writes them. Since #578 engine ``proof_ref``s use it
+    too (``diagnostics.compute_proof_ref``).
+
+    Raises VerificationContextValidationError (a ValueError) for what the
+    encoding cannot hold: a non-finite number, an integer no IEEE-754 double
+    holds exactly, a lone surrogate, a non-string key, or a type JSON has not.
+    """
+    return _canonical_json(value)
+
+
 def compute_context_proof_ref(
     formal_statement: str,
     context: VerificationContext,

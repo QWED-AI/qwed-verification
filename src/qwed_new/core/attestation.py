@@ -410,6 +410,7 @@ def is_admission_claim(value: Any) -> bool:
 from qwed_new.core.attestation_formats import (  # noqa: E402
     CONTEXT_TOKEN_TYPE,
     CONTEXT_V1_1,
+    PROOF_ENCODING,
     TOKEN_TYPE,
     VERDICT_V1_0,
     VERDICT_V1_1,
@@ -609,8 +610,10 @@ class AttestationService:
         proof_data: str | None,
         proof_hash: str | None,
         admission: str | None,
+        proof_encoding: str | None = None,
     ) -> dict[str, Any]:
-        """The claims that bind a token to its answer: ``proof_hash``, and
+        """The claims that bind a token to its answer: ``proof_hash``, how
+        it was computed (``proof_encoding``, #578) where it names one, and
         ``admission`` where the route decides one (#321). Checked here, at
         the signing boundary, not only by the wrapper; a value that is not
         allowed raises ValueError."""
@@ -623,6 +626,12 @@ class AttestationService:
             claims["proof_hash"] = proof_hash
         elif proof_data:
             claims["proof_hash"] = self._hash_content(proof_data)
+        if proof_encoding is not None:
+            # Only a proof_hash bound as is can name how it was computed: a
+            # hash of proof_data is of a string the caller serialized.
+            if proof_encoding != PROOF_ENCODING or proof_hash is None:
+                raise ValueError(f"proof_encoding must be {PROOF_ENCODING!r}, with a proof_hash")
+            claims["proof_encoding"] = proof_encoding
         refusal = _admission_refusal(
             admission,
             status=verification_result.status,
@@ -648,6 +657,7 @@ class AttestationService:
         store: bool = True,
         admission: str | None = None,
         audience: str | None = None,
+        proof_encoding: str | None = None,
     ) -> Attestation:
         """
         Create a signed attestation for a verification result.
@@ -676,6 +686,10 @@ class AttestationService:
                                  that decides none; any other value is
                                  refused, and so is ADMIT for a result that
                                  is not VERIFIED, verified and proven.
+            proof_encoding:      How proof_hash was computed, signed as
+                                 qwed.proof_encoding (#578): PROOF_ENCODING
+                                 or None. Any other value, or one without a
+                                 proof_hash, is refused.
 
         Returns:
             Attestation object with signed JWT.
@@ -697,7 +711,7 @@ class AttestationService:
                 "confidence": verification_result.confidence,
             },
             "query_hash": self._hash_content(original_query),
-            **self._binding_claims(verification_result, proof_data, proof_hash, admission),
+            **self._binding_claims(verification_result, proof_data, proof_hash, admission, proof_encoding),
         }
 
         # Who the token is issued for (#734); None for a caller with no
@@ -1025,6 +1039,7 @@ def create_verification_attestation(
     proof_hash: Optional[str] = None,
     admission: str | None = None,
     audience: str | None = None,
+    proof_encoding: str | None = None,
 ) -> AttestationResult:
     """Create a signed attestation for a verification result.
 
@@ -1055,6 +1070,10 @@ def create_verification_attestation(
                      signed as ``qwed.admission`` (#321); None where the route
                      decides none. Any other value is BLOCKED, and so is ADMIT
                      for a result that is not VERIFIED, verified and proven.
+        proof_encoding: How ``proof_hash`` was computed, signed as
+                     ``qwed.proof_encoding`` (#578): a DiagnosticResult's
+                     ``proof_encoding``. A value that is not PROOF_ENCODING,
+                     or one given without ``proof_hash``, is BLOCKED.
 
     Returns:
         AttestationResult with status "ISSUED", "BLOCKED", or "UNVERIFIABLE".
@@ -1081,6 +1100,18 @@ def create_verification_attestation(
             token=None,
             error_code="INVALID_PROOF_HASH",
             error="proof_hash must be sha256:<64 hex>",
+        )
+
+    if proof_encoding is not None and (proof_encoding != PROOF_ENCODING or proof_hash is None):
+        logger.warning(
+            "attestation.blocked query_hash=%s reason=INVALID_PROOF_ENCODING",
+            hashlib.sha256(query.encode()).hexdigest()[:16],
+        )
+        return AttestationResult(
+            status=AttestationStatus.BLOCKED,
+            token=None,
+            error_code="INVALID_PROOF_ENCODING",
+            error=f"proof_encoding must be {PROOF_ENCODING!r}, with a proof_hash",
         )
 
     refusal = _admission_refusal(
@@ -1123,7 +1154,7 @@ def create_verification_attestation(
         # every VERIFIED response (#320).
         attestation = service.create_attestation(
             result, query, proof_data, proof_hash=proof_hash, store=False, admission=admission,
-            audience=audience,
+            audience=audience, proof_encoding=proof_encoding,
         )
         return AttestationResult(
             status=AttestationStatus.ISSUED,

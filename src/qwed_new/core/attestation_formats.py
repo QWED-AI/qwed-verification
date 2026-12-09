@@ -50,6 +50,15 @@ VERDICT_V1_0 = AttestationFormat(TOKEN_TYPE, "1.0", "ES256", "EC", "P-256", "sha
 VERDICT_V1_1 = AttestationFormat(TOKEN_TYPE, "1.1", "ES256", "EC", "P-256", "sha256")
 CONTEXT_V1_1 = AttestationFormat(CONTEXT_TOKEN_TYPE, "1.1", "ES256", "EC", "P-256", "sha256")
 
+# How a verdict token's qwed.proof_hash was computed (#578), signed as
+# qwed.proof_encoding: SHA-256 of the evidence in the canonical encoding of
+# spec v1.0 section 3.3. A token without the claim (any token issued before
+# #578, and one whose evidence that encoding cannot hold) has a proof_hash
+# in the earlier, Python-specific encoding. The claim changes no algorithm,
+# so it is part of format 1.1, not a new format; a verifier that does not
+# know it ignores it.
+PROOF_ENCODING = "canonical-json-1"
+
 # Every format this release accepts, by (typ, qwed.version).
 FORMATS = {
     (known.token_type, known.version): known for known in (VERDICT_V1_0, VERDICT_V1_1, CONTEXT_V1_1)

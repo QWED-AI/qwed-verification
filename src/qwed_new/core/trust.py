@@ -154,8 +154,10 @@ def attest_and_enforce(
         engine=engine,
         query=statement,
         confidence=_confidence(dr),
-        # The proof_ref is already the hash of the evidence: bind it as is.
+        # The proof_ref is already the hash of the evidence: bind it as is,
+        # with how it was computed (#578).
         proof_hash=dr.proof_ref,
+        proof_encoding=dr.proof_encoding,
         admission=decision,
         audience=audience,
     )
