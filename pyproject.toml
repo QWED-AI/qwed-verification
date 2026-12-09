@@ -51,7 +51,6 @@ dependencies = [
     "networkx>=3.0",
     "sqlmodel>=0.0.14",
     "bcrypt>=4.0.1",
-    "passlib[bcrypt]>=1.7.4",
     "pyjwt>=2.8.0,!=2.12.1",
     "cryptography>=41.0.0",
     "python-multipart>=0.0.6",

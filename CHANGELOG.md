@@ -7,6 +7,16 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Removed
+
+- **The unused `passlib` dependency.** Nothing imports it: passwords are
+  hashed with `bcrypt` directly, and API keys with keyed HMAC-SHA256
+  (`hash_api_key`). Dependabot offered passlib 1.9.6, whose
+  PyPI project now points to a fork (`notypecheck/passlib`) that published
+  its first releases on that name in November 2026, after 1.7.4 in 2020. A
+  password-hashing package that QWED does not use should not take that
+  change into the server image.
+
 ### Changed
 
 - **SymPy and SQLGlot are bounded, and CI tests the releases the image runs
