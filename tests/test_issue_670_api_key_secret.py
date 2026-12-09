@@ -21,11 +21,17 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-DROPPED = ("SECRET", "QWED_", "OPENAI", "ANTHROPIC", "OLLAMA", "GEMINI", "AZURE", "ACTIVE_PROVIDER", "CUSTOM_")
+# Only what an interpreter needs to run; nothing a provider or the server
+# reads (a list of names to drop missed GOOGLE_API_KEY, which the settings
+# read as the Gemini key: CodeAnt).
+KEPT = (
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "WINDIR",
+    "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "VIRTUAL_ENV",
+)
 
 
 def _fresh_env(home: Path, **extra: str) -> dict:
-    env = {name: value for name, value in os.environ.items() if not any(part in name for part in DROPPED)}
+    env = {name: os.environ[name] for name in KEPT if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(ROOT)]))
     # Home moves, but user site-packages stay where they were: CircleCI
     # installs there (pip install --user).
