@@ -561,15 +561,17 @@ def _plain_json(value: Any) -> Any:
     if kind is float:
         return _plain_float_value(value)
     if kind is dict:
-        plain = {}
-        for key, item in value.items():
-            if type(key) is not str or (not key.isascii() and max(key) > "\uffff"):
-                raise _NotPlain
-            plain[key] = _plain_json(item)
-        return plain
+        return {_plain_key(key): _plain_json(item) for key, item in value.items()}
     if kind is list or kind is tuple:
         return [_plain_json(item) for item in value]
     raise _NotPlain
+
+
+def _plain_key(key: Any) -> str:
+    """A str key with no character beyond U+FFFF, or _NotPlain."""
+    if type(key) is not str or (not key.isascii() and max(key) > "\uffff"):
+        raise _NotPlain
+    return key
 
 
 def compute_context_proof_ref(
