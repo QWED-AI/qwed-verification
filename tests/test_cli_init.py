@@ -145,13 +145,13 @@ def _gemini_provider_map():
     }
 
 
-@patch("qwed_sdk.cli._import_init_dependencies", side_effect=RuntimeError("API_KEY_SECRET missing"))
+@patch("qwed_sdk.cli._import_init_dependencies", side_effect=RuntimeError("QWED_JWT_SECRET_KEY must be set"))
 def test_init_exits_cleanly_when_core_config_invalid(
     _mock_imports,
     runner,
 ):
-    """Sentry on #375: config import-time failures (e.g. missing
-    API_KEY_SECRET) must fail closed with guidance, not a traceback."""
+    """Sentry on #375: config import-time failures must fail closed with
+    guidance, not a traceback."""
     result = runner.invoke(init, ["--non-interactive", "--skip-tests"])
     assert result.exit_code == 1
     assert "QWED core misconfigured" in result.output

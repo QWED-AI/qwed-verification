@@ -23,7 +23,6 @@ services:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4317}
       - QWED_CORS_ORIGINS=${QWED_CORS_ORIGINS:?set QWED_CORS_ORIGINS}
-      - API_KEY_SECRET=${API_KEY_SECRET:?set API_KEY_SECRET}
       # Keep these three stable across restarts: changing the JWT or lookup
       # secret invalidates issued tokens and API keys, and the audit secret
       # signs the audit chain. The lookup secret must differ from the JWT one.

@@ -18,7 +18,6 @@ import pytest
 # Ensure test environment variables are set before importing qwed modules
 os.environ.setdefault("QWED_JWT_SECRET_KEY", "bench-jwt-secret")
 os.environ.setdefault("QWED_CORS_ORIGINS", "http://localhost:3000")
-os.environ.setdefault("API_KEY_SECRET", "bench-api-secret")
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 

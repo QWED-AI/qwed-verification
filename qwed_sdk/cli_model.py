@@ -128,8 +128,8 @@ def load_saved_env() -> None:
     """Load the .env files `qwed init` writes, as load_dotenv_ordered does,
     without overriding the shell.
 
-    It does not import qwed_new.config, whose Settings raise without the
-    server's API_KEY_SECRET: a local session has no server secrets.
+    It does not import qwed_new.config, which reads the server's settings:
+    a local session has no server secrets.
     """
     try:
         from dotenv import load_dotenv

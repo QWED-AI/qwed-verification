@@ -59,8 +59,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["python", "-c", "import os, sys, urllib.request; port = os.environ.get('UVICORN_PORT', '8000'); sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=4).status == 200 else 1)"]
 
 # The server refuses to start without QWED_CORS_ORIGINS, QWED_JWT_SECRET_KEY
-# or QWED_API_KEY_LOOKUP_SECRET. It also needs API_KEY_SECRET, and
-# QWED_AUDIT_SECRET_KEY to sign the audit chain.
+# or QWED_API_KEY_LOOKUP_SECRET. It also needs QWED_AUDIT_SECRET_KEY to sign
+# the audit chain.
 ENTRYPOINT ["python", "-m", "uvicorn", "qwed_new.api.main:app"]
 
 

@@ -1404,7 +1404,7 @@ def init(
         click.echo(f"QWED core not found: {type(exc).__name__}", err=True)
         sys.exit(1)
     except RuntimeError as exc:
-        # e.g. qwed_new.config.Settings requires API_KEY_SECRET at import.
+        # A setting the core refuses to load without.
         # Fail closed with guidance, not a traceback (Sentry on #375).
         click.echo(f"QWED core misconfigured: {exc}", err=True)
         sys.exit(1)
