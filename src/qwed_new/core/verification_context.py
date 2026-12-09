@@ -446,8 +446,68 @@ def canonical_json(value: Any) -> str:
     Raises VerificationContextValidationError (a ValueError) for what the
     encoding cannot hold: a non-finite number, an integer no IEEE-754 double
     holds exactly, a lone surrogate, a non-string key, or a type JSON has not.
+
+    Values the C ``json`` encoder writes exactly as this encoding does are
+    written by it, about twenty times faster than ``_canonical_json`` (an
+    engine's evidence, such as a SQL parse tree, is hashed on every
+    verdict); everything else goes through ``_canonical_json``.
     """
-    return _canonical_json(value)
+    try:
+        plain = _plain_json(value)
+    except (_NotPlain, RecursionError):
+        return _canonical_json(value)
+    text = json.dumps(plain, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    try:
+        # A lone surrogate is written as is, and has no UTF-8 encoding.
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return _canonical_json(value)
+    return text
+
+
+class _NotPlain(Exception):
+    """A value the C encoder may not write as the canonical encoding does."""
+
+
+_LARGEST_EXACT_INT = 2**53
+
+
+def _plain_json(value: Any) -> Any:
+    """``value`` with only what ``json.dumps`` writes canonically.
+
+    - str, bool, None; and int within +-2**53, which both write as its digits.
+    - A float that is a whole number within +-2**53, as that int: RFC 8785
+      writes 1000.0 as "1000", Python as "1000.0". Any other float (and NaN
+      or an infinity) is not plain: the two spell fractions and exponents
+      differently.
+    - A dict with str keys of no character beyond U+FFFF (Python sorts keys
+      by code point, the encoding by UTF-16 code unit; the two orders differ
+      only for such characters), and a list or tuple, of plain values.
+
+    Anything else raises _NotPlain. Subclasses too: their own __str__ or
+    iteration is not what the C encoder reads.
+    """
+    kind = type(value)
+    if kind is str or kind is bool or value is None:
+        return value
+    if kind is int:
+        if -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
+            return value
+        raise _NotPlain
+    if kind is float:
+        if value.is_integer() and -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
+            return int(value)
+        raise _NotPlain
+    if kind is dict:
+        plain = {}
+        for key, item in value.items():
+            if type(key) is not str or (not key.isascii() and max(key) > "\uffff"):
+                raise _NotPlain
+            plain[key] = _plain_json(item)
+        return plain
+    if kind is list or kind is tuple:
+        return [_plain_json(item) for item in value]
+    raise _NotPlain
 
 
 def compute_context_proof_ref(
