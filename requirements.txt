@@ -61,9 +61,9 @@ sentry-sdk==3.0.1 \
     --hash=sha256:f70e3b7e789e2bfbb8d5614615037ab73303647aa7f782cc442452c6289696d7 \
     --hash=sha256:feb0c131d2e497842e968f13363ef5f065f61d2517be005328766bc00e28e4b8
     # via -r requirements.in
-sqlglot==30.35.0 \
-    --hash=sha256:136757a9845f4225f25613b26fc4e778e679c7a40b15bcc9b84e61bfc50c6dd8 \
-    --hash=sha256:cca0d94bd12026184b0ba9f0f9c78a34a932d730a598de7893de448debb0149d
+sqlglot==30.38.0 \
+    --hash=sha256:14821a4d618c2882fee96dd10cf96ec04b6a6acc34eba01ed83292a06b47feb1 \
+    --hash=sha256:ceb92eb0718d698417327b3b00c5490f20ba5e3f2915a1835f55d1d4d35fcf30
     # via -r requirements.in
 sympy==1.14.0 \
     --hash=sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517 \

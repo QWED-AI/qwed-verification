@@ -5,5 +5,5 @@ h11>=0.16.0
 colorama==0.4.6
 sentry-sdk>=3.0.1
 pyjwt!=2.12.1,>=2.8.0
-sqlglot==30.35.0
+sqlglot==30.38.0
 defusedxml>=0.7.1
