@@ -458,6 +458,6 @@ def test_evidence_an_interpreter_can_encode_however_deep_is_canonical_or_refused
     try:
         _ref, encoding = proof_ref_and_encoding({"value": value})
     except ValueError as exc:
-        assert "too deeply" in str(exc)
+        assert exc.args == ("Proof evidence is nested too deeply to hash",)
     else:
         assert encoding == PROOF_ENCODING
