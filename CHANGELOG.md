@@ -24,6 +24,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     request; each engine is offered alone.
   - A new job, "Tests on the lowest SymPy and SQLGlot pyproject.toml
     allows", installs the floors and runs the evals and the suite.
+  - The release's soundness eval (`eval.yml`) installs the commit with the
+    releases its own lock pins, and its report (`eval-results.json`) names
+    the installed SymPy, SQLGlot and z3-solver under `engines`.
   - **Behaviour change:** SymPy's floor is 1.13, not 1.12. SymPy 1.12 reads
     a claimed `0.0` in a matrix as the integer 0, so
     `verify_matrix_operation` decided such a claim as an exact zero: `DISPROVEN`

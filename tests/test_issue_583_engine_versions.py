@@ -110,7 +110,22 @@ def test_the_script_prints_constraints(mode, expected, capsys):
     assert capsys.readouterr().out.split() == expected
 
 
-@pytest.mark.parametrize("argv", [[], ["pin"], ["PINS"], ["pins", "floors"]])
+def test_the_script_reads_another_checkout(tmp_path, capsys):
+    (tmp_path / "requirements-server.txt").write_text("sqlglot==29.1.0 \\\nsympy==1.13.3 \\\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('    "sympy>=1.13,<2",\n    "sqlglot>=29.0.0,<31",\n', encoding="utf-8")
+    assert engine_versions.main(["pins", "--root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.split() == ["sympy==1.13.3", "sqlglot==29.1.0"]
+    assert engine_versions.main(["floors", "--root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.split() == ["sympy==1.13", "sqlglot==29.0.0"]
+
+
+def test_another_checkout_without_the_pins_is_refused(tmp_path):
+    (tmp_path / "requirements-server.txt").write_text("sympy==1.14.0 \\\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        engine_versions.main(["pins", "--root", str(tmp_path)])
+
+
+@pytest.mark.parametrize("argv", [[], ["pin"], ["PINS"], ["pins", "floors"], ["pins", "--root"], ["--root", ".", "pins"]])
 def test_the_script_refuses_anything_else(argv, capsys):
     assert engine_versions.main(argv) == 2
     assert capsys.readouterr().out == ""
@@ -155,6 +170,19 @@ def test_the_benchmarks_install_the_pinned_engines():
     run = _run_text(_workflow(".github/workflows/codspeed.yml")["jobs"]["benchmarks"])
     assert "python scripts/engine_versions.py pins >" in run
     assert 'pip install -e ".[dev]" -c "${RUNNER_TEMP}/engines.txt"' in run
+
+
+def test_the_release_eval_runs_on_the_commit_s_pinned_engines():
+    run = _run_text(_workflow(".github/workflows/eval.yml")["jobs"]["eval"])
+    assert 'python evaluator/scripts/engine_versions.py pins --root release > "${RUNNER_TEMP}/engines.txt"' in run
+    assert 'pip install -e ./release -c "${RUNNER_TEMP}/engines.txt"' in run
+
+
+def test_the_eval_report_names_the_engines_that_decided_it():
+    from evals.run import report
+
+    engines = report({"totals": {}, "cases": []})["engines"]
+    assert engines == {name: installed_version(name) for name in ("sympy", "sqlglot", "z3-solver")}
 
 
 def test_dependabot_offers_each_engine_alone():
