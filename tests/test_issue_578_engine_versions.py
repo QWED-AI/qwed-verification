@@ -200,6 +200,8 @@ def test_a_row_from_between_528_and_578_with_a_latency_still_verifies(isolated_a
     logger = audit_module.get_audit_logger()
     _append()
     (row,) = _rows(isolated_audit_chain)
+    # Written outside a request: no caller key, no admission.
+    assert (row.api_key_id, row.admission) == (None, None)
     payload = {
         "organization_id": row.organization_id,
         "user_id": row.user_id,
@@ -210,9 +212,9 @@ def test_a_row_from_between_528_and_578_with_a_latency_still_verifies(isolated_a
         "timestamp": audit_module._canonical_ts(row.timestamp).isoformat(),
         "previous_hash": row.previous_hash,
         "raw_llm_output": row.raw_llm_output,
-        "api_key_id": row.api_key_id,
+        "api_key_id": None,
         "verifier_version": row.verifier_version,
-        "admission": row.admission,
+        "admission": None,
         "latency_ms": 42,
     }
     old_hash = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
