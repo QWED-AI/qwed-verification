@@ -14,13 +14,16 @@ jobs:
       - checkout
       - restore_cache:
           keys:
-            - pip-v1-{{ checksum "pyproject.toml" }}-<< parameters.python-version >>
-            - pip-v1-
+            - pip-v2-{{ checksum "pyproject.toml" }}-{{ checksum "requirements-server.txt" }}-<< parameters.python-version >>
       - run:
           name: Install Dependencies
-          command: pip install .[dev,server,symbolic]
+          # SymPy and SQLGlot decide verdicts: the releases the server image's
+          # lock pins (#583).
+          command: |
+            python scripts/engine_versions.py pins > /tmp/engines.txt
+            pip install .[dev,server,symbolic] -c /tmp/engines.txt
       - save_cache:
-          key: pip-v1-{{ checksum "pyproject.toml" }}-<< parameters.python-version >>
+          key: pip-v2-{{ checksum "pyproject.toml" }}-{{ checksum "requirements-server.txt" }}-<< parameters.python-version >>
           paths:
             - ~/.local/lib/python<< parameters.python-version >>/site-packages
             - ~/.cache/pip

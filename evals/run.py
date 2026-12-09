@@ -209,6 +209,16 @@ def _checkout_head(top: Path) -> str | None:
     return None
 
 
+ENGINES = ("sympy", "sqlglot", "z3-solver")
+
+
+def _installed(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
 def report(result: Dict[str, Any]) -> Dict[str, Any]:
     try:
         version = metadata.version("qwed")
@@ -219,6 +229,8 @@ def report(result: Dict[str, Any]) -> Dict[str, Any]:
         "qwed_version": version,
         "commit": _commit(),
         "python": platform.python_version(),
+        # The parsers and the solver that decided the verdicts (#583).
+        "engines": {name: _installed(name) for name in ENGINES},
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "command": "python -m evals.run --json",
         **result,

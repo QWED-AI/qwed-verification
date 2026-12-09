@@ -67,8 +67,11 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -e ".[server,dev]"
-        pip install pytest pytest-asyncio
+        # SymPy and SQLGlot decide verdicts: test the releases the server
+        # image's lock pins, not whatever is newest (#583).
+        python scripts/engine_versions.py pins > "${RUNNER_TEMP}/engines.txt"
+        pip install -e ".[server,dev]" -c "${RUNNER_TEMP}/engines.txt"
+        pip install pytest pytest-asyncio -c "${RUNNER_TEMP}/engines.txt"
 
     - name: Check Dependencies
       run: |
@@ -252,8 +255,53 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -e ".[server,dev]"
-        pip install pytest pytest-asyncio
+        # SymPy and SQLGlot decide verdicts: test the releases the server
+        # image's lock pins, not whatever is newest (#583).
+        python scripts/engine_versions.py pins > "${RUNNER_TEMP}/engines.txt"
+        pip install -e ".[server,dev]" -c "${RUNNER_TEMP}/engines.txt"
+        pip install pytest pytest-asyncio -c "${RUNNER_TEMP}/engines.txt"
+
+    - name: Run tests
+      env:
+        ACTIVE_PROVIDER: mock
+      run: |
+        status=0
+        pytest tests/ -q -n logical -m "not serial" || status=$?
+        pytest tests/ -q -m serial || status=$?
+        exit "${status}"
+
+  engine-floors:
+    # pyproject.toml lets a library install take any SymPy and SQLGlot from
+    # their floors up to their caps; the test job runs only the releases the
+    # lock pins. This job installs the floors, so a floor that no longer
+    # gives the same verdicts fails here (#583).
+    name: Tests on the lowest SymPy and SQLGlot pyproject.toml allows
+    if: github.event_name == 'pull_request'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 20
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: "3.11"
+        cache: pip
+        cache-dependency-path: pyproject.toml
+
+    - name: Install the floors
+      run: |
+        python -m pip install --upgrade pip
+        python scripts/engine_versions.py floors > "${RUNNER_TEMP}/engines.txt"
+        cat "${RUNNER_TEMP}/engines.txt"
+        pip install -e ".[server,dev]" -c "${RUNNER_TEMP}/engines.txt"
+        pip install pytest pytest-asyncio -c "${RUNNER_TEMP}/engines.txt"
+
+    - name: Soundness eval
+      run: python -m evals.run
 
     - name: Run tests
       env:

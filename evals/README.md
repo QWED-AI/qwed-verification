@@ -35,7 +35,7 @@ true claim it cannot prove is held, not passed. The report shows how many.
 
 `python -m evals.run --json` writes `eval-results.json` with:
 
-- `qwed_version`, `commit`, `python`, `generated_at` and the `command` that made it
+- `qwed_version`, `commit`, `python`, `engines` (the installed SymPy, SQLGlot and z3-solver), `generated_at` and the `command` that made it
 - `totals` and `by_engine`: cases, how many hold, proved, not proved, caught, false accepts, errors
 - `statuses`: how many `VERIFIED`, `UNVERIFIABLE` and `BLOCKED` results came back
 - `cases`: every claim with its status and outcome

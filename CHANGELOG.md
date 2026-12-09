@@ -7,6 +7,31 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **SymPy and SQLGlot are bounded, and CI tests the releases the image runs
+  (#583).** Both decide verdicts, and `pyproject.toml` let an install take
+  any release from a floor upward, so two installs of the same QWED version
+  could decide the same input differently, and CI, which installed from it,
+  tested whatever was newest: sqlglot 30.39.0 failed every pull request the
+  day it came out (#761).
+  - `pyproject.toml` caps each below its next major: `sympy>=1.13,<2` and
+    `sqlglot>=28.0.0,<31`.
+  - CI's test jobs, CircleCI and the benchmarks install the releases
+    `requirements-server.txt`, the server image's lock, pins (now sympy
+    1.14.0 and sqlglot 30.35.0), read by `scripts/engine_versions.py`. A new
+    release reaches CI and the image through its own Dependabot pull
+    request; each engine is offered alone.
+  - A new job, "Tests on the lowest SymPy and SQLGlot pyproject.toml
+    allows", installs the floors and runs the evals and the suite.
+  - The release's soundness eval (`eval.yml`) installs the commit with the
+    releases its own lock pins, and its report (`eval-results.json`) names
+    the installed SymPy, SQLGlot and z3-solver under `engines`.
+  - **Behaviour change:** SymPy's floor is 1.13, not 1.12. SymPy 1.12 reads
+    a claimed `0.0` in a matrix as the integer 0, so
+    `verify_matrix_operation` decided such a claim as an exact zero: `DISPROVEN`
+    for a non-zero result, where 1.13 and later give `INCONCLUSIVE`.
+
 ## [15.0.1] - 2026-12-09
 
 A patch release. It fixes one advisory found in the project's own review:
