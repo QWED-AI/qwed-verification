@@ -9,23 +9,24 @@ the one release CI tests and the image runs.
     python scripts/engine_versions.py pins     # constraints: the lock's pins
     python scripts/engine_versions.py floors   # constraints: the range's floors
 
-Each prints pip constraints, one per line, for ``pip install -c``. With
-``--root DIR`` they are read from another checkout (eval.yml reads the
-commit under check with main's script).
+Each prints pip constraints, one per line, for ``pip install -c``, read
+from the checkout in the current directory: eval.yml runs main's script in
+the commit under check.
 """
 
 import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+def _root() -> Path:
+    return Path.cwd()
 ENGINES = ("sympy", "sqlglot")
 
 
-def ranges(pyproject: str | None = None, root: Path = ROOT) -> dict[str, tuple[str, str]]:
+def ranges(pyproject: str | None = None, root: Path | None = None) -> dict[str, tuple[str, str]]:
     """Each engine's (floor, cap) in pyproject.toml's dependencies:
     ``name>=floor,<cap``. Raises when one is not written so."""
-    text = pyproject if pyproject is not None else (root / "pyproject.toml").read_text(encoding="utf-8")
+    text = pyproject if pyproject is not None else ((root or _root()) / "pyproject.toml").read_text(encoding="utf-8")
     found = {}
     for name in ENGINES:
         match = re.search(rf'^\s*"{name}>=([0-9][0-9.]*),<([0-9][0-9.]*)"', text, re.MULTILINE)
@@ -35,9 +36,9 @@ def ranges(pyproject: str | None = None, root: Path = ROOT) -> dict[str, tuple[s
     return found
 
 
-def pins(lock: str | None = None, root: Path = ROOT) -> dict[str, str]:
+def pins(lock: str | None = None, root: Path | None = None) -> dict[str, str]:
     """Each engine's pinned release in requirements-server.txt."""
-    text = lock if lock is not None else (root / "requirements-server.txt").read_text(encoding="utf-8")
+    text = lock if lock is not None else ((root or _root()) / "requirements-server.txt").read_text(encoding="utf-8")
     found = {}
     for name in ENGINES:
         match = re.search(rf"^{name}==([0-9][0-9.]*)\s", text, re.MULTILINE)
@@ -48,13 +49,10 @@ def pins(lock: str | None = None, root: Path = ROOT) -> dict[str, str]:
 
 
 def main(argv: list[str]) -> int:
-    root = ROOT
-    if len(argv) == 3 and argv[1] == "--root":
-        root, argv = Path(argv[2]), argv[:1]
     if argv == ["pins"]:
-        chosen = pins(root=root)
+        chosen = pins()
     elif argv == ["floors"]:
-        chosen = {name: floor for name, (floor, _) in ranges(root=root).items()}
+        chosen = {name: floor for name, (floor, _) in ranges().items()}
     else:
         print(__doc__, file=sys.stderr)
         return 2

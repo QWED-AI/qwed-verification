@@ -106,7 +106,7 @@ jobs:
           python -m pip install --upgrade pip
           # The SymPy and SQLGlot the commit's server image runs (#583), read
           # by main's script from the commit's lock.
-          python evaluator/scripts/engine_versions.py pins --root release > "${RUNNER_TEMP}/engines.txt"
+          (cd release && python ../evaluator/scripts/engine_versions.py pins) > "${RUNNER_TEMP}/engines.txt"
           pip install -e ./release -c "${RUNNER_TEMP}/engines.txt"
       - name: Run the eval
         # From a folder that holds only the evaluator's evals/, so qwed_new

@@ -29,8 +29,8 @@ _spec = importlib.util.spec_from_file_location("engine_versions", ROOT / "script
 engine_versions = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(engine_versions)
 
-RANGES = engine_versions.ranges()
-PINS = engine_versions.pins()
+RANGES = engine_versions.ranges(root=ROOT)
+PINS = engine_versions.pins(root=ROOT)
 
 
 def _read(path):
@@ -105,27 +105,30 @@ def test_a_lock_without_both_pins_is_refused(lock):
     ("pins", [f"sympy=={PINS['sympy']}", f"sqlglot=={PINS['sqlglot']}"]),
     ("floors", [f"sympy=={RANGES['sympy'][0]}", f"sqlglot=={RANGES['sqlglot'][0]}"]),
 ])
-def test_the_script_prints_constraints(mode, expected, capsys):
+def test_the_script_prints_constraints(mode, expected, capsys, monkeypatch):
+    monkeypatch.chdir(ROOT)
     assert engine_versions.main([mode]) == 0
     assert capsys.readouterr().out.split() == expected
 
 
-def test_the_script_reads_another_checkout(tmp_path, capsys):
+def test_the_script_reads_the_checkout_it_runs_in(tmp_path, capsys, monkeypatch):
     (tmp_path / "requirements-server.txt").write_text("sqlglot==29.1.0 \\\nsympy==1.13.3 \\\n", encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text('    "sympy>=1.13,<2",\n    "sqlglot>=29.0.0,<31",\n', encoding="utf-8")
-    assert engine_versions.main(["pins", "--root", str(tmp_path)]) == 0
+    monkeypatch.chdir(tmp_path)
+    assert engine_versions.main(["pins"]) == 0
     assert capsys.readouterr().out.split() == ["sympy==1.13.3", "sqlglot==29.1.0"]
-    assert engine_versions.main(["floors", "--root", str(tmp_path)]) == 0
+    assert engine_versions.main(["floors"]) == 0
     assert capsys.readouterr().out.split() == ["sympy==1.13", "sqlglot==29.0.0"]
 
 
-def test_another_checkout_without_the_pins_is_refused(tmp_path):
+def test_a_checkout_without_the_pins_is_refused(tmp_path, monkeypatch):
     (tmp_path / "requirements-server.txt").write_text("sympy==1.14.0 \\\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError):
-        engine_versions.main(["pins", "--root", str(tmp_path)])
+        engine_versions.main(["pins"])
 
 
-@pytest.mark.parametrize("argv", [[], ["pin"], ["PINS"], ["pins", "floors"], ["pins", "--root"], ["--root", ".", "pins"]])
+@pytest.mark.parametrize("argv", [[], ["pin"], ["PINS"], ["pins", "floors"], ["pins", "--root", "."], ["--root", ".", "pins"]])
 def test_the_script_refuses_anything_else(argv, capsys):
     assert engine_versions.main(argv) == 2
     assert capsys.readouterr().out == ""
@@ -174,7 +177,7 @@ def test_the_benchmarks_install_the_pinned_engines():
 
 def test_the_release_eval_runs_on_the_commit_s_pinned_engines():
     run = _run_text(_workflow(".github/workflows/eval.yml")["jobs"]["eval"])
-    assert 'python evaluator/scripts/engine_versions.py pins --root release > "${RUNNER_TEMP}/engines.txt"' in run
+    assert '(cd release && python ../evaluator/scripts/engine_versions.py pins) > "${RUNNER_TEMP}/engines.txt"' in run
     assert 'pip install -e ./release -c "${RUNNER_TEMP}/engines.txt"' in run
 
 
