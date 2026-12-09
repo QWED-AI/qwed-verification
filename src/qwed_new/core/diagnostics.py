@@ -480,6 +480,20 @@ def proof_ref_and_encoding(evidence: Dict[str, Any] | str) -> Tuple[str, Optiona
         return legacy_proof_ref(evidence), None
 
 
+def proof_ref_and_encoding_of_json(text: str) -> Tuple[str, Optional[str]]:
+    """As ``proof_ref_and_encoding``, for evidence already written as JSON
+    text by ``json.dumps(evidence, sort_keys=True)``: the canonical encoding
+    of the value it holds, or, where that encoding cannot hold it, the hash
+    of ``text`` itself, which is the earlier encoding's.
+    """
+    from qwed_new.core.verification_context import canonical_json_of_json_text
+
+    try:
+        return _sha256_ref(canonical_json_of_json_text(text)), PROOF_ENCODING
+    except (ValueError, RecursionError):
+        return _sha256_ref(text), None
+
+
 def compute_proof_ref(evidence: Dict[str, Any] | str) -> str:
     """Compute a deterministic proof reference hash from retained evidence.
 
@@ -551,10 +565,11 @@ class DiagnosticResult:
     # earlier encoding or a caller's own string. Signed into the token as
     # qwed.proof_encoding. Not in to_dict: the token carries it.
     proof_encoding: Optional[str] = field(default=None, repr=False, compare=False)
-    # The proof_ref releases before #578 computed for the same evidence, so
-    # re-verification can check a token issued before it
-    # (core/reverification.py). Internal: never serialized.
-    legacy_proof_ref: Optional[str] = field(default=None, repr=False, compare=False)
+    # What the proof_ref releases before #578 computed is the hash of: the
+    # evidence, or the string it was hashed as. Read through
+    # legacy_proof_ref, only by re-verification (core/reverification.py), so
+    # it is hashed only there. Internal: never serialized.
+    legacy_source: Any = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.agent_message or not self.agent_message.strip():
@@ -603,7 +618,7 @@ class DiagnosticResult:
             attestation=token,
             raw_llm_output=self.raw_llm_output,
             proof_encoding=self.proof_encoding,
-            legacy_proof_ref=self.legacy_proof_ref,
+            legacy_source=self.legacy_source,
         )
 
     def with_audit_record(
@@ -622,8 +637,23 @@ class DiagnosticResult:
             attestation=self.attestation,
             raw_llm_output=raw_llm_output,
             proof_encoding=self.proof_encoding,
-            legacy_proof_ref=self.legacy_proof_ref,
+            legacy_source=self.legacy_source,
         )
+
+    @property
+    def legacy_proof_ref(self) -> Optional[str]:
+        """The proof_ref releases before #578 computed for this result's
+        evidence, so a token issued before it can be checked against a fresh
+        result; None where there is none."""
+        source = self.legacy_source
+        if source is None:
+            return None
+        if isinstance(source, str):
+            return _sha256_ref(source)
+        try:
+            return legacy_proof_ref(source)
+        except ValueError:
+            return None
 
     @property
     def is_verified(self) -> bool:
@@ -758,6 +788,7 @@ class DiagnosticResult:
         developer_fields: Dict[str, Any],
         evidence: Dict[str, Any],
         proof_data: Optional[str] = None,
+        evidence_json: Optional[str] = None,
     ) -> "DiagnosticResult":
         """Construct a VERIFIED result with proof_ref computed from evidence.
 
@@ -768,25 +799,35 @@ class DiagnosticResult:
             proof_data: Optional pre-serialized proof string. When provided,
                 ``proof_ref`` is the hash of this string instead of
                 *evidence*, and names no encoding.
+            evidence_json: Optional evidence already written as
+                ``json.dumps(evidence, sort_keys=True)``. When provided,
+                ``proof_ref`` is computed from it
+                (:func:`proof_ref_and_encoding_of_json`) instead of from
+                *evidence*.
 
         Returns:
             DiagnosticResult with status=VERIFIED, ``proof_ref`` and
-            ``proof_encoding`` from :func:`proof_ref_and_encoding`, and the
-            pre-#578 ``legacy_proof_ref`` for the same evidence.
+            ``proof_encoding``, and what the pre-#578 ``legacy_proof_ref``
+            hashes for the same evidence.
         """
+        if proof_data is not None and evidence_json is not None:
+            raise ValueError("give proof_data or evidence_json, not both")
         if proof_data is not None:
             proof_ref, encoding = proof_ref_and_encoding(proof_data)
-            legacy = proof_ref
+            legacy_source: Any = proof_data
+        elif evidence_json is not None:
+            proof_ref, encoding = proof_ref_and_encoding_of_json(evidence_json)
+            legacy_source = evidence_json
         else:
             proof_ref, encoding = proof_ref_and_encoding(evidence)
-            legacy = legacy_proof_ref(evidence) if encoding is not None else proof_ref
+            legacy_source = evidence
         return cls(
             status=DiagnosticStatus.VERIFIED,
             agent_message=agent_message,
             developer_fields=developer_fields,
             proof_ref=proof_ref,
             proof_encoding=encoding,
-            legacy_proof_ref=legacy,
+            legacy_source=legacy_source,
         )
 
     @classmethod
@@ -796,6 +837,7 @@ class DiagnosticResult:
         developer_fields: Dict[str, Any],
         evidence: Dict[str, Any],
         proof_data: Optional[str] = None,
+        evidence_json: Optional[str] = None,
     ) -> "DiagnosticResult":
         """Construct a VERIFIED result for a claim proven FALSE (#437).
 
@@ -811,6 +853,7 @@ class DiagnosticResult:
             developer_fields={**developer_fields, "is_valid": False},
             evidence=evidence,
             proof_data=proof_data,
+            evidence_json=evidence_json,
         )
 
     @classmethod

@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import lru_cache
@@ -465,6 +466,68 @@ def canonical_json(value: Any) -> str:
     return text
 
 
+def canonical_json_of_json_text(text: str) -> str:
+    """The canonical encoding of the JSON value ``text`` holds.
+
+    For evidence an engine has already written with ``json.dumps`` (the
+    schema verifier does, to apply its own rules): the numbers are read and
+    checked by ``json.loads``'s C hooks, so nothing is walked in Python.
+    Text that is not ASCII, or that escapes a surrogate (a character beyond
+    U+FFFF, or a lone surrogate), and numbers the hooks do not pass, go
+    through ``canonical_json``. Raises as ``canonical_json``, and ValueError
+    for text that is not JSON.
+    """
+    if not text.isascii() or _ESCAPED_SURROGATE.search(text):
+        return canonical_json(json.loads(text))
+    try:
+        value = json.loads(text, parse_int=_plain_int, parse_float=_plain_float, parse_constant=_not_plain)
+    except _NotPlain:
+        return canonical_json(json.loads(text))
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+# \ud800 to \udfff as json.dumps escapes them, in either case.
+_ESCAPED_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+def _plain_int(digits: str) -> int:
+    value = int(digits)
+    if -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
+        return value
+    raise _NotPlain
+
+
+def _plain_float(digits: str) -> float | int:
+    return _plain_float_value(float(digits))
+
+
+# Python's repr and RFC 8785 both write a float's shortest round-trip digits;
+# they differ only in when they switch to an exponent (Python below 1e-4 and
+# from 1e16, RFC 8785 below 1e-6 and from 1e21). Between these bounds both
+# write the same fixed-point text. (Every float from 2**53 up is a whole
+# number, so the upper bound is never what decides: _plain_float_value
+# refuses those before it.)
+_FIXED_POINT_FROM = 1e-4
+_FIXED_POINT_BELOW = 1e16
+
+
+def _plain_float_value(value: float) -> float | int:
+    """A whole number within +-2**53 as an int (RFC 8785 writes 1000.0 as
+    "1000"); a float both write the same way as itself; else _NotPlain."""
+    if value.is_integer():
+        # Beyond 2**53 Python still writes ".0", RFC 8785 does not.
+        if -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
+            return int(value)
+        raise _NotPlain
+    if _FIXED_POINT_FROM <= abs(value) < _FIXED_POINT_BELOW:
+        return value
+    raise _NotPlain
+
+
+def _not_plain(_constant: str) -> Any:
+    raise _NotPlain
+
+
 class _NotPlain(Exception):
     """A value the C encoder may not write as the canonical encoding does."""
 
@@ -477,9 +540,10 @@ def _plain_json(value: Any) -> Any:
 
     - str, bool, None; and int within +-2**53, which both write as its digits.
     - A float that is a whole number within +-2**53, as that int: RFC 8785
-      writes 1000.0 as "1000", Python as "1000.0". Any other float (and NaN
-      or an infinity) is not plain: the two spell fractions and exponents
-      differently.
+      writes 1000.0 as "1000", Python as "1000.0". A float from 1e-4 to
+      below 1e16 as it is: both write it in the same fixed-point digits. Any
+      other float (and NaN or an infinity) is not plain: the two write its
+      exponent differently.
     - A dict with str keys of no character beyond U+FFFF (Python sorts keys
       by code point, the encoding by UTF-16 code unit; the two orders differ
       only for such characters), and a list or tuple, of plain values.
@@ -495,9 +559,7 @@ def _plain_json(value: Any) -> Any:
             return value
         raise _NotPlain
     if kind is float:
-        if value.is_integer() and -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
-            return int(value)
-        raise _NotPlain
+        return _plain_float_value(value)
     if kind is dict:
         plain = {}
         for key, item in value.items():

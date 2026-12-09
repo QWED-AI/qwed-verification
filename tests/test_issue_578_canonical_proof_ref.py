@@ -16,6 +16,7 @@ verdict changes. A string is still hashed as given.
 
 import hashlib
 import json
+import math
 from unittest.mock import patch
 
 import pytest
@@ -41,7 +42,7 @@ from qwed_new.core.diagnostics import (
 )
 from qwed_new.core.schema_verifier import SchemaVerifier, _evidence_proof_data
 from qwed_new.core.trust import attest_and_enforce
-from qwed_new.core.verification_context import _canonical_json, canonical_json
+from qwed_new.core.verification_context import _canonical_json, canonical_json, canonical_json_of_json_text
 
 
 def _sha(text: str) -> str:
@@ -266,16 +267,37 @@ def test_schema_sets_are_still_sorted_lists():
 
 # ---------------------------------------------------------------- the fast path
 
+_FLOAT_BOUNDS = [
+    1e-4, math.nextafter(1e-4, 0), 1e16, math.nextafter(1e16, 0), 9999999999999998.0, 2.0**53 + 2,
+    0.1 + 0.2, 123.456, -123.456, 5e-324, 1.7976931348623157e308, 1e-6, 1e-7, 1e20, 1e21,
+]
+
+
 def _same(value):
     """canonical_json and the reference encoder agree: the same text, or
-    both refuse."""
+    both refuse. So does the JSON-text path, for what json.dumps writes."""
     try:
         expected = _canonical_json(value)
     except ValueError:
         with pytest.raises(ValueError):
             canonical_json(value)
+    else:
+        assert canonical_json(value) == expected
+    _same_from_text(value)
+
+
+def _same_from_text(value):
+    try:
+        text = json.dumps(value, sort_keys=True)
+    except (TypeError, ValueError):
         return
-    assert canonical_json(value) == expected
+    try:
+        expected = _canonical_json(json.loads(text))
+    except ValueError:
+        with pytest.raises(ValueError):
+            canonical_json_of_json_text(text)
+        return
+    assert canonical_json_of_json_text(text) == expected
 
 
 @pytest.mark.parametrize("value", [
@@ -283,6 +305,7 @@ def _same(value):
     2**53, 2**53 + 1, -(2**53), 2**60, 2**70, True, False, None, "", "\u00e9", "\U0001f600", "\ud800", "a\udfff",
     {"\uffff": 1, "\U0001f600": 2}, {"\ue000": 1, "\U00010000": 2}, {1: "x"}, {None: 1}, {True: 1},
     (1, 2.5), [1.0, [2.0, {"a": 3.0}]], {"a": {1, 2}}, {"s": "\x00\x1f\"\\/"},
+    *_FLOAT_BOUNDS, {"price": 9.99, "items": [0.5, 1e-5, 2.5e15]},
 ], ids=repr)
 def test_the_fast_path_writes_what_the_reference_encoder_writes(value):
     _same(value)
@@ -308,6 +331,8 @@ _SCALARS = (
     | st.sampled_from([2**53, 2**53 + 1, -(2**53), -(2**53) - 1])
     | st.floats(allow_nan=True, allow_infinity=True)
     | st.integers(min_value=-(2**54), max_value=2**54).map(float)
+    | st.sampled_from(_FLOAT_BOUNDS)
+    | st.floats(min_value=1e-5, max_value=1e17)
     | st.text(alphabet=st.characters(codec=None, min_codepoint=0, max_codepoint=0x10FFFF), max_size=6)
 )
 _KEYS = st.text(alphabet=st.characters(min_codepoint=0, max_codepoint=0x10FFFF), max_size=4) | st.sampled_from(

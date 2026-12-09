@@ -66,9 +66,9 @@ def _set_to_sorted_list(o: Any) -> Any:
 
 # Reused across calls: constructing a JSONEncoder per proof is pure overhead.
 # Settings match json.dumps(..., sort_keys=True, default=_set_to_sorted_list).
-# Since #578 the proof_ref is over the values it writes, read back, in the
-# canonical encoding where that holds them (_normalized_evidence); where it
-# does not, over these serialized bytes, as before.
+# Since #578 the proof_ref is over the values it writes, in the canonical
+# encoding where that holds them (DiagnosticResult.verified's evidence_json);
+# where it does not, over these serialized bytes, as before.
 # encode() keeps no state between calls (fresh cycle markers per invocation).
 # allow_nan=False rejects NaN/±inf floats with ValueError, because NaN /
 # Infinity / -Infinity are not valid JSON tokens for proof evidence.
@@ -101,27 +101,6 @@ def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
         raise ValueError("proof evidence could not be serialized deterministically") from exc
     _assert_string_keys(evidence)
     return proof_data
-
-
-def _normalized_evidence(evidence: Dict[str, Any]) -> Any:
-    """The evidence as plain JSON values, for proof_ref (#578).
-
-    ``_evidence_proof_data`` applies this verifier's rules (sets become
-    sorted lists; cycles, non-finite numbers, non-string keys and other
-    types are refused) and its string is read back, so
-    ``DiagnosticResult.verified`` hashes the same values in the canonical
-    encoding. Where that encoding cannot hold them, it falls back to
-    ``json.dumps(..., sort_keys=True)`` of these values, which is the string
-    ``_evidence_proof_data`` returned: the proof_ref releases before #578
-    computed.
-
-    Raises:
-        ValueError: as ``_evidence_proof_data``.
-    """
-    try:
-        return json.loads(_evidence_proof_data(evidence))
-    except RecursionError as exc:
-        raise ValueError("proof evidence could not be serialized deterministically") from exc
 
 
 def _assert_string_keys(evidence: Any) -> None:
@@ -379,7 +358,7 @@ class SchemaVerifier:
             "constraints_checked": stats["constraints_checked"],
         }
         try:
-            proof_evidence = _normalized_evidence(schema_evidence)
+            proof_data = _evidence_proof_data(schema_evidence)
         except ValueError as exc:
             return DiagnosticResult.blocked(
                 "Schema verification blocked: proof evidence could not be normalized",
@@ -400,7 +379,8 @@ class SchemaVerifier:
         return DiagnosticResult.verified(
             agent_message=agent_message,
             developer_fields=developer_fields,
-            evidence=proof_evidence,
+            evidence=schema_evidence,
+            evidence_json=proof_data,
         )
 
     def _validate_schema_shape(self, schema: Any, path: str = "$") -> List[str]:
@@ -1557,7 +1537,7 @@ class SchemaVerifier:
                 "issues": issues,
                 "currency": effective_currency,
             }
-            proof_evidence = _normalized_evidence(ucp_evidence)
+            proof_data = _evidence_proof_data(ucp_evidence)
         except ValueError as exc:
             return DiagnosticResult.blocked(
                 "UCP transaction verification blocked: proof evidence could not be normalized",
@@ -1577,7 +1557,8 @@ class SchemaVerifier:
         return DiagnosticResult.verified(
             agent_message=agent_message,
             developer_fields=developer_fields,
-            evidence=proof_evidence,
+            evidence=ucp_evidence,
+            evidence_json=proof_data,
         )
 
     def to_verification_context(self, result: "DiagnosticResult", query: str, attestation_token: Optional[str] = None) -> "VerificationContextDocument":
