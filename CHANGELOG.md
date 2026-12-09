@@ -65,10 +65,9 @@ then. It affects versions 7.2.3 to 15.0.0; upgrading is recommended.
   it was analysed: longer than 20,000 characters as sent, before executable
   comments are expanded, or whose parsed tree, after they are expanded, has
   more than 5,000 nodes (about 15 KB of SQL). The constraint is
-  `sql_verifier.query_too_large`; `SQLGuard`
-  answers `QUERY_TOO_LARGE`. To change the bounds:
-  `SQLVerifier(max_query_chars=..., max_ast_nodes=...)` and
-  `SQLGuard(max_query_chars=...)`. A larger bound costs time on every
+  `sql_verifier.query_too_large`; `SQLGuard` answers `QUERY_TOO_LARGE`. To
+  change the bounds: `SQLVerifier(max_query_chars=..., max_ast_nodes=...)`
+  and `SQLGuard(max_query_chars=...)`. A larger bound costs time on every
   query that large.
 - **BigQuery's `IEEE_DIVIDE`** is admitted, where it was refused (below).
 - Nothing else changes: the same verdicts and `proof_ref`s for every other
