@@ -1,6 +1,6 @@
 """
 The functions sqlglot parses into a known expression, as of sqlglot 28.0.0,
-30.31.0, 30.34.0, 30.35.0 and 30.36.0, sorted into those that stay inside the database and
+30.31.0, 30.34.0, 30.35.0, 30.36.0 and 30.39.0, sorted into those that stay inside the database and
 those that reach outside it (GHSA-wgcp-398q-m296).
 
 SQLVerifier and SQLGuard admit a function sqlglot knows only when its kind
@@ -67,7 +67,7 @@ TYPED_FUNCTIONS = frozenset({
     "fromjson", "func", "gapfill", "generatedatearray", "generateseries",
     "generatetimestamparray", "generator", "getbit", "getextract", "getignorecase", "greatest",
     "greatestignorenulls", "groupconcat", "grouping", "groupingid", "hashagg", "hex",
-    "hexdecodestring", "hexencode", "hll", "host", "hour", "if", "initcap", "inline", "int64",
+    "hexdecodestring", "hexencode", "hll", "host", "hour", "ieeedivide", "if", "initcap", "inline", "int64",
     "isarray", "isascii", "isinf", "isnan", "isnullvalue", "jarowinklersimilarity", "jsonarray",
     "jsonarrayagg", "jsonarrayappend", "jsonarraycontains", "jsonarrayinsert", "jsonbcontains",
     "jsonbcontainsalltopkeys", "jsonbcontainsanytopkeys", "jsonbcontainstopkey",
@@ -129,6 +129,8 @@ BUILT_IN_ONLY_IN = {
     "st_geogpoint": ("bigquery",),
     "stgeogfromgeojson": ("bigquery",),
     "st_geogfromgeojson": ("bigquery",),
+    "ieeedivide": ("bigquery",),
+    "ieee_divide": ("bigquery",),
     "currentpath": ("databricks", "trino"),
 }
 

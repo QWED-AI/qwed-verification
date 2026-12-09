@@ -14,9 +14,10 @@ one authenticated `/verify/sql` request could hold the server for minutes
 or hours, because `SQLVerifier` took time more than linear in the query in
 several places and a lot of time in its length everywhere. A query longer
 than 20,000 characters, or whose syntax tree has more than 5,000 nodes, is
-now `BLOCKED` unread. Read "Upgrading to 15.0.1" below. No verdict on a
-query that is read changes, and no `proof_ref` changes. The soundness eval
-has 207 known-answer claims, 0 accepted wrongly.
+now `BLOCKED` unread. BigQuery's `IEEE_DIVIDE`, which sqlglot 30.39.0
+parses into a kind of its own, is admitted. Read "Upgrading to 15.0.1"
+below. No other verdict on a query that is read changes, and no `proof_ref`
+changes. The soundness eval has 207 known-answer claims, 0 accepted wrongly.
 
 ### Security fixes (advisories)
 
@@ -69,10 +70,26 @@ then. It affects versions 7.2.3 to 15.0.0; upgrading is recommended.
   `SQLVerifier(max_query_chars=..., max_ast_nodes=...)` and
   `SQLGuard(max_query_chars=...)`. A larger bound costs time on every
   query that large.
-- Nothing else changes: the same verdicts and `proof_ref`s for every query
-  that is read. The SDK clients (Python, TypeScript, Go, Rust) have no API
-  changes; `SQLVerifier` and `SQLGuard` take the new bounds as optional
+- **BigQuery's `IEEE_DIVIDE`** is admitted, where it was refused (below).
+- Nothing else changes: the same verdicts and `proof_ref`s for every other
+  query that is read. The SDK clients (Python, TypeScript, Go, Rust) have no
+  API changes; `SQLVerifier` and `SQLGuard` take the new bounds as optional
   arguments. The Go module path stays `/v15`.
+
+### Fixed
+
+- **SQL with sqlglot 30.39.0.** That release parses BigQuery's
+  `IEEE_DIVIDE` into a function kind of its own (`ieeedivide`), which the
+  catalogue had not sorted, so a call to it was refused and the catalogue
+  test failed wherever it is installed, CI and CircleCI among them.
+  `IEEE_DIVIDE(x, y)` divides `x` by `y`, giving an infinity or NaN where
+  `SAFE_DIVIDE` gives NULL: it computes only from its arguments. It joins
+  `TYPED_FUNCTIONS` and, for older sqlglot that reads it by name,
+  `KNOWN_VALUE_FUNCTIONS`, both tied to BigQuery; in any other dialect a
+  bare call runs whatever routine the database holds under that name, so it
+  is refused there. On 30.39.0 a call with other than two arguments is
+  refused; older sqlglot reads it by name and admits it in BigQuery, as for
+  `ST_GEOGPOINT`. The database refuses such a call.
 
 ## [15.0.0] - 2026-12-08
 

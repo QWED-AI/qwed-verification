@@ -19,6 +19,11 @@ Each is admitted only where it is built in. CURRENT_PATH reports on the
 session, so it is not a name known to compute from its arguments: an older
 sqlglot reads CURRENT_PATH() as a call by name and refuses it everywhere,
 and reads a bare CURRENT_PATH as a column name.
+
+sqlglot 30.39.0 adds BigQuery's IEEE_DIVIDE (``ieeedivide``), which divides
+its first argument by its second and gives an infinity or NaN where SAFE_DIVIDE
+would give NULL. It computes only from its arguments, so it is admitted in
+BigQuery whichever way sqlglot reads it, and refused elsewhere.
 """
 
 import inspect
@@ -51,6 +56,8 @@ DIALECTS = [
 
 # sqlglot 30.36.0 and later parse CURRENT_PATH into a kind of its own.
 PARSES_CURRENT_PATH = hasattr(exp, "CurrentPath")
+# sqlglot 30.39.0 and later parse IEEE_DIVIDE into a kind of its own.
+PARSES_IEEE_DIVIDE = hasattr(exp, "IeeeDivide")
 
 
 def _function_kinds():
@@ -109,8 +116,8 @@ def test_a_kind_built_in_in_one_dialect_is_sorted():
     ("bigqu" + chr(0x435) + "ry", True),
     ("bigquery" + chr(0x200B), True),
 ])
-def test_the_bigquery_geography_names_are_built_in_only_in_bigquery(dialect, elsewhere):
-    for name in ("stgeogpoint", "st_geogpoint", "stgeogfromgeojson", "st_geogfromgeojson"):
+def test_the_bigquery_names_are_built_in_only_in_bigquery(dialect, elsewhere):
+    for name in ("stgeogpoint", "st_geogpoint", "stgeogfromgeojson", "st_geogfromgeojson", "ieeedivide", "ieee_divide"):
         assert built_in_only_elsewhere(name, dialect) is elsewhere
     # A name not tied to one dialect is built in wherever it is listed.
     assert built_in_only_elsewhere("abs", dialect) is False
@@ -147,7 +154,7 @@ def test_current_path_is_not_a_name_known_to_compute_from_its_arguments():
     assert "currentpath" in TYPED_FUNCTIONS
 
 
-@pytest.mark.parametrize("name", ["find_in_set", "st_x", "st_y", "st_geogpoint", "st_geogfromgeojson"])
+@pytest.mark.parametrize("name", ["find_in_set", "st_x", "st_y", "st_geogpoint", "st_geogfromgeojson", "ieee_divide"])
 def test_the_name_is_known_however_sqlglot_reads_it(name):
     # The name is listed whichever sqlglot is installed: the server image
     # pins one that reads these calls by name, while CI takes the newest.
@@ -210,6 +217,54 @@ def test_st_geogfromgeojson_read_by_name_gets_the_same_verdict(dialect):
 
 
 @pytest.mark.parametrize("query", [
+    "SELECT IEEE_DIVIDE(id, 2) FROM users",
+    "SELECT IEEE_DIVIDE(1, 0), IEEE_DIVIDE(-1, 0), IEEE_DIVIDE(0, 0)",
+    "SELECT id FROM users WHERE IEEE_DIVIDE(id, 2) > 1 ORDER BY IEEE_DIVIDE(2, id)",
+    "SELECT SAFE_DIVIDE(IEEE_DIVIDE(id, 3), 2) FROM users",
+])
+@pytest.mark.parametrize("dialect", DIALECTS + ["bigquery, normalization_strategy=lowercase"])
+def test_ieee_divide_is_admitted_only_in_bigquery(dialect, query):
+    expected = ("ADMIT", "ADMIT", True) if dialect.startswith("bigquery") else ("BLOCKED", "BLOCKED", False)
+    assert _verdicts(query, dialect) == expected
+
+
+@pytest.mark.parametrize("dialect", DIALECTS + [None])
+def test_ieee_divide_read_by_name_gets_the_same_verdict(dialect):
+    # sqlglot before 30.39.0, the server image's pin among them, reads
+    # IEEE_DIVIDE as a call by name; build that call whichever is installed.
+    query = parse_one("SELECT IEEE_DIVIDE(id, 2) FROM users", read=dialect)
+    query.find(exp.Func).replace(exp.Anonymous(this="IEEE_DIVIDE", expressions=[exp.column("id"), exp.Literal.number(2)]))
+    assert isinstance(query.find(exp.Func), exp.Anonymous)
+    assert (external_reads(query, dialect) == ([], [])) is (dialect == "bigquery")
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT id FROM users WHERE IEEE_DIVIDE(1, 0) > 0",
+    "SELECT id FROM users WHERE id = 1 OR IEEE_DIVIDE(1, 1) = 1",
+])
+def test_ieee_divide_does_not_make_a_filter_that_reads_no_data_admissible(query):
+    # A predicate on constants alone is not worked out for it, so it is not admitted.
+    assert _verdicts(query, "bigquery")[:2] == ("BLOCKED", "BLOCKED")
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT id FROM users WHERE id = 1 OR 1 ^= 2",
+    "SELECT id FROM users WHERE id = 1 OR NOT 1 ^= 1",
+    "SELECT id FROM users WHERE 1 ^= 2",
+])
+def test_exasol_not_equal_does_not_make_a_tautology_admissible(query):
+    # sqlglot 30.39.0 reads Exasol's ^= as not-equal; older versions do not
+    # parse it. Either way a filter on constants alone is not admitted.
+    assert _verdicts(query, "exasol")[:2] == ("BLOCKED", "BLOCKED")
+
+
+@pytest.mark.skipif(not PARSES_IEEE_DIVIDE, reason="an older sqlglot reads IEEE_DIVIDE by name, whatever its arguments")
+@pytest.mark.parametrize("query", ["SELECT IEEE_DIVIDE(id) FROM users", "SELECT IEEE_DIVIDE(id, 2, 3) FROM users"])
+def test_ieee_divide_with_other_than_two_arguments_is_refused(query):
+    assert _verdicts(query, "bigquery") == ("BLOCKED", "BLOCKED", False)
+
+
+@pytest.mark.parametrize("query", [
     "SELECT CURRENT_PATH()",
     "SELECT id FROM users WHERE name = CURRENT_PATH()",
 ])
@@ -235,6 +290,7 @@ def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect)
     ("trino", "select id from users where name = current_path", "= current_path"),
     ("databricks", "select current_path()", "SELECT CURRENT_PATH"),
     ("bigquery", "select st_geogpoint(id, 2.5) from users", "st_geogpoint(id, 2.5) FROM users"),
+    ("bigquery", "select ieee_divide(id, 2) from users", "ieee_divide(id, 2) FROM users"),
     # The default dialect cannot write FINAL, so the generic writer raised (#556).
     ("clickhouse", "select * from users final", "SELECT * FROM users FINAL"),
 ])
@@ -332,6 +388,10 @@ def test_a_query_the_guard_writes_back_is_admitted_again(dialect, query):
     ("bigquery", "SELECT st_geogfromgeojson(name), St_GeogFromGeoJson(name) FROM users"),
     ("bigquery", "SELECT ST_GEOGFROMGEOJSON (name), ST_GEOGFROMGEOJSON\t(name), ST_GEOGFROMGEOJSON\n(name) FROM users"),
     ("bigquery", "SELECT ST_GEOGFROMGEOJSON((SELECT MAX(name) FROM users)) FROM users"),
+    ("bigquery", "SELECT ieee_divide(id, 2), Ieee_Divide(2, id), IEEE_DIVIDE(-0.5, 1e3) FROM users"),
+    ("bigquery", "SELECT IEEE_DIVIDE (id, 2), IEEE_DIVIDE\t(id, 2), IEEE_DIVIDE\n(id, 2) FROM users"),
+    ("bigquery", "SELECT IEEE_DIVIDE/**/(id, 2) FROM users"),
+    ("bigquery", "SELECT IEEE_DIVIDE((SELECT MAX(id) FROM users), 2) FROM users"),
 ])
 def test_other_forms_of_the_same_call_are_admitted(dialect, query):
     assert _verdicts(query, dialect) == ("ADMIT", "ADMIT", True)
@@ -409,6 +469,24 @@ def test_other_forms_of_the_same_call_are_admitted(dialect, query):
     ("bigquery", "SELECT ST_GEOGFROMGE\u041eJSON(name) FROM users"),
     ("bigquery", "SELECT ST_GEOGFROM\u200bGEOJSON(name) FROM users"),
     ("bigquery", "SELECT \uff33T_GEOGFROMGEOJSON(name) FROM users"),
+    # The same for IEEE_DIVIDE.
+    ("bigquery", "SELECT ieeedivide(id, 2) FROM users"),
+    ("bigquery", "SELECT ieee__divide(id, 2) FROM users"),
+    ("bigquery", "SELECT ieee_divides(id, 2) FROM users"),
+    ("bigquery", "SELECT ieee_dividing(id, 2) FROM users"),
+    ("bigquery", "SELECT ieee-divide(id, 2) FROM users"),
+    ("bigquery", "SELECT `IEEE_DIVIDE`(id, 2) FROM users"),
+    ("bigquery", "SELECT ds.IEEE_DIVIDE(id, 2) FROM users"),
+    ("postgres", "SELECT public.ieee_divide(id, 2) FROM users"),
+    ("bigquery", "SELECT * FROM IEEE_DIVIDE(1, 2)"),
+    ("bigquery", "SELECT IEEE_DIVIDE(AI.GENERATE('x'), 2)"),
+    ("duckdb", "SELECT IEEE_DIVIDE(getenv('HOME'), 2)"),
+    ("clickhouse", "SELECT * APPLY(ieee_divide) FROM users"),
+    ("bigquery", "SELECT IEEE_D\u0399VIDE(id, 2) FROM users"),
+    ("bigquery", "SELECT I\u0415EE_DIVIDE(id, 2) FROM users"),
+    ("bigquery", "SELECT IEEE_\u200bDIVIDE(id, 2) FROM users"),
+    ("bigquery", "SELECT IEEE_DIVIDE\ufeff(id, 2) FROM users"),
+    ("bigquery", "SELECT \uff29EEE_DIVIDE(id, 2) FROM users"),
     # The same for CURRENT_PATH.
     ("databricks", "SELECT currentpath()"),
     ("databricks", "SELECT current__path()"),
@@ -442,13 +520,15 @@ def test_a_table_argument_outside_the_schema_is_refused(query):
     assert admission_decision(verdict).value == "BLOCKED"
 
 
-_LOOK_ALIKES = {"s": "ѕ", "x": "х", "y": "у", "i": "і", "e": "е", "t": "τ", "o": "о", "p": "р"}
+_LOOK_ALIKES = {"s": "ѕ", "x": "х", "y": "у", "i": "і", "e": "е", "t": "τ", "o": "о", "p": "р", "d": "ԁ", "v": "ν"}
 
 
 @st.composite
 def _near_misses(draw):
     """A name one change away from one the catalogue admits."""
-    name = draw(st.sampled_from(["st_x", "st_y", "find_in_set", "st_geogpoint", "st_geogfromgeojson", "current_path"]))
+    name = draw(st.sampled_from(
+        ["st_x", "st_y", "find_in_set", "st_geogpoint", "st_geogfromgeojson", "current_path", "ieee_divide"]
+    ))
     change = draw(st.sampled_from(
         ["glue", "double", "suffix", "prefix", "look-alike", "zero-width", "fullwidth"]
     ))
