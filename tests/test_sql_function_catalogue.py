@@ -247,6 +247,17 @@ def test_ieee_divide_does_not_make_a_filter_that_reads_no_data_admissible(query)
     assert _verdicts(query, "bigquery")[:2] == ("BLOCKED", "BLOCKED")
 
 
+@pytest.mark.parametrize("query", [
+    "SELECT id FROM users WHERE id = 1 OR 1 ^= 2",
+    "SELECT id FROM users WHERE id = 1 OR NOT 1 ^= 1",
+    "SELECT id FROM users WHERE 1 ^= 2",
+])
+def test_exasol_not_equal_does_not_make_a_tautology_admissible(query):
+    # sqlglot 30.39.0 reads Exasol's ^= as not-equal; older versions do not
+    # parse it. Either way a filter on constants alone is not admitted.
+    assert _verdicts(query, "exasol")[:2] == ("BLOCKED", "BLOCKED")
+
+
 @pytest.mark.skipif(not PARSES_IEEE_DIVIDE, reason="an older sqlglot reads IEEE_DIVIDE by name, whatever its arguments")
 @pytest.mark.parametrize("query", ["SELECT IEEE_DIVIDE(id) FROM users", "SELECT IEEE_DIVIDE(id, 2, 3) FROM users"])
 def test_ieee_divide_with_other_than_two_arguments_is_refused(query):
@@ -279,6 +290,7 @@ def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect)
     ("trino", "select id from users where name = current_path", "= current_path"),
     ("databricks", "select current_path()", "SELECT CURRENT_PATH"),
     ("bigquery", "select st_geogpoint(id, 2.5) from users", "st_geogpoint(id, 2.5) FROM users"),
+    ("bigquery", "select ieee_divide(id, 2) from users", "ieee_divide(id, 2) FROM users"),
     # The default dialect cannot write FINAL, so the generic writer raised (#556).
     ("clickhouse", "select * from users final", "SELECT * FROM users FINAL"),
 ])
