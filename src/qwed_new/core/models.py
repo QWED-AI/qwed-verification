@@ -109,6 +109,10 @@ class VerificationLog(SQLModel, table=True):
     # rows written outside a request and on rows written before the column
     # existed. Covered by the entry hash.
     latency_ms: int | None = None
+    # The Python, SymPy, SQLGlot and z3-solver releases of the process that
+    # wrote the row (#578), as canonical JSON: core/engine_versions.py. Null
+    # on rows written before the column existed. Covered by the entry hash.
+    engine_versions: str | None = None
 
 class SecurityEvent(SQLModel, table=True):
     """

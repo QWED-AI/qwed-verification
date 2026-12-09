@@ -17,8 +17,9 @@ appends to a given database. A second writer makes the next append fail with a
 continuity SecurityError rather than fork the chain.
 
 Releases: since #484 the entry hash covers ``api_key_id`` and
-``verifier_version``, and since #307 ``admission``. An older release cannot
-verify a row hashed that way,
+``verifier_version``, since #307 ``admission``, since #528 ``latency_ms`` and
+since #578 ``engine_versions``. An older release cannot verify a row hashed
+that way,
 so with such a row as an organisation's chain head it refuses further appends
 for that organisation. Upgrade every process together, and do not run an
 older release against a database a newer one has written to.
@@ -38,6 +39,7 @@ from sqlmodel import Session, create_engine, select
 
 from qwed_new import __version__ as _QWED_VERSION
 from qwed_new.core import database as _database
+from qwed_new.core.engine_versions import engine_versions as _engine_versions
 from qwed_new.core.models import Organization, VerificationLog
 from qwed_new.core.request_caller import request_api_key_id, request_latency_ms
 
@@ -222,6 +224,7 @@ class AuditLogger:
             # The caller and the server version (#484), both covered by the
             # hash: clearing either on a stored row fails verification.
             api_key_id = request_api_key_id()
+            engine_versions = _engine_versions()
             log_data = {
                 "organization_id": organization_id,
                 "user_id": user_id,
@@ -240,6 +243,9 @@ class AuditLogger:
                 # How long the route took (#528); None outside a request.
                 # Covered too.
                 "latency_ms": latency_ms,
+                # The engine releases installed in this process (#578), as
+                # the stored text. Covered.
+                "engine_versions": engine_versions,
             }
 
             entry_hash = self._compute_hash(log_data)
@@ -261,6 +267,7 @@ class AuditLogger:
                 verifier_version=_QWED_VERSION,
                 admission=admission,
                 latency_ms=latency_ms,
+                engine_versions=engine_versions,
             )
             session.add(log_entry)
             session.commit()
@@ -516,6 +523,13 @@ class AuditLogger:
     def _reconstruct_log_data(self, log_entry: VerificationLog) -> Dict[str, Any]:
         """Rebuild the canonical payload for integrity verification."""
         return {
+            **self._reconstruct_pre_engine_log_data(log_entry),
+            "engine_versions": log_entry.engine_versions,
+        }
+
+    def _reconstruct_pre_engine_log_data(self, log_entry: VerificationLog) -> dict[str, Any]:
+        """Rebuild the payload for entries hashed before engine versions were covered (#578)."""
+        return {
             **self._reconstruct_pre_latency_log_data(log_entry),
             "latency_ms": log_entry.latency_ms,
         }
@@ -632,17 +646,22 @@ class AuditLogger:
         older shape is a candidate only while it is null. Setting a latency
         on a row written before #528 then fails verification, and so does
         clearing it on a row written since.
+
+        And for ``engine_versions`` (#578), the same way: the shapes before
+        it are candidates only while it is null.
         """
         payloads = [self._reconstruct_log_data(log_entry)]
-        if log_entry.latency_ms is None:
-            payloads.append(self._reconstruct_pre_latency_log_data(log_entry))
-            if log_entry.admission is None:
-                payloads.append(self._reconstruct_pre_admission_log_data(log_entry))
-                if log_entry.api_key_id is None and log_entry.verifier_version is None:
-                    payloads += [
-                        self._reconstruct_pre_caller_log_data(log_entry),
-                        self._reconstruct_legacy_log_data(log_entry),
-                    ]
+        if log_entry.engine_versions is None:
+            payloads.append(self._reconstruct_pre_engine_log_data(log_entry))
+            if log_entry.latency_ms is None:
+                payloads.append(self._reconstruct_pre_latency_log_data(log_entry))
+                if log_entry.admission is None:
+                    payloads.append(self._reconstruct_pre_admission_log_data(log_entry))
+                    if log_entry.api_key_id is None and log_entry.verifier_version is None:
+                        payloads += [
+                            self._reconstruct_pre_caller_log_data(log_entry),
+                            self._reconstruct_legacy_log_data(log_entry),
+                        ]
         candidates = []
         for payload in payloads:
             candidates.append(self._compute_hash(payload))

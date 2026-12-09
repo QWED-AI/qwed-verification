@@ -43,10 +43,15 @@ def _caller(log: VerificationLog) -> dict[str, str | None]:
 
     ``api_key_id`` is the ApiKey id as a string, like every other id here.
     It is null on rows written before #484 and on rows no API key made.
+
+    ``engine_versions`` (#578) is the JSON text the row stores and its hash
+    covers, as ``verification_result`` is: the Python, SymPy, SQLGlot and
+    z3-solver releases that wrote it. Null on rows written before #578.
     """
     return {
         "api_key_id": None if log.api_key_id is None else str(log.api_key_id),
         "verifier_version": log.verifier_version,
+        "engine_versions": log.engine_versions,
     }
 
 
@@ -91,8 +96,8 @@ async def get_logs(
     next page. It is null on a page that is not full. ``total`` is the
     number of rows on this page.
 
-    ``api_key_id`` and ``verifier_version`` say who wrote each row and with
-    what server version (see ``_caller``).
+    ``api_key_id``, ``verifier_version`` and ``engine_versions`` say who
+    wrote each row and with what server and engine versions (see ``_caller``).
 
     ``latency_ms`` is how long the route took, in whole milliseconds, from
     the start of the request to the row's append (#528). It is null on rows
@@ -158,8 +163,8 @@ async def get_log_detail(
 
     Adds the row's chain entry: its own hash, the hash it links to, and its
     HMAC signature, as stored. ``verdict``, ``status``, ``admission``,
-    ``api_key_id`` and ``verifier_version`` are as on the list; neither of
-    the first two is an admission decision.
+    ``api_key_id``, ``verifier_version`` and ``engine_versions`` are as on
+    the list; neither of the first two is an admission decision.
     """
     log = _org_log(session, log_id, current_user.organization_id)
 

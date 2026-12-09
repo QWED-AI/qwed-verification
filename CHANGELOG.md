@@ -28,6 +28,38 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   password-hashing package that QWED does not use should not take that
   change into the server image.
 
+### Added
+
+- **Each audit row records the engine releases installed in the server
+  that wrote it (#578).** A row carried QWED's own version
+  (`verifier_version`, #484) and nothing about SymPy, SQLGlot or z3-solver,
+  though within the ranges #583 allows one QWED version can run different
+  releases of them, and they decide verdicts. The value is the process's
+  inventory, the same on every row whether or not the route ran a given
+  engine. It does not say which engine ran; nor does the row's `domain`,
+  which is the label the writer passed (the route's verification type, or
+  the audit seed's sample label), stored as given.
+  - The new nullable `VerificationLog.engine_versions` holds the Python,
+    SymPy, SQLGlot and z3-solver releases of the process that wrote the row
+    (`core/engine_versions.py`), as canonical JSON text (sorted keys, no
+    whitespace), with the distribution names `requirements-server.txt` and
+    the eval report use; an engine that is not installed is null. Every
+    writer gets it, in or outside a request.
+  - The entry hash covers that text. Rows hashed before it was covered still
+    verify while it is null; setting it on such a row, or changing or
+    clearing it on a newer row, fails verification. As with #484, #307 and
+    #528, an older release cannot verify a row hashed this way: upgrade
+    every process together.
+  - `/audit/logs` and `/audit/logs/{log_id}` return it as stored text, as
+    they return `verification_result`, and both CSV exports have an
+    `Engine Versions` column. It is null (an empty cell) on older rows.
+  - An existing database gets the column at startup (`add_missing_columns`).
+    Each column is now added in a transaction of its own: two workers
+    starting together against a database that lacks a column could both
+    try to add it, and the second `ALTER` stopped that worker's startup. A
+    failed `ALTER` is not an error when the column is there after it; any
+    other failure still stops startup.
+
 ### Changed
 
 - **SymPy and SQLGlot are bounded, and CI tests the releases the image runs

@@ -11,6 +11,7 @@ import logging
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger(__name__)
 
@@ -22,25 +23,44 @@ ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("verifier_version", "VARCHAR"),
         ("admission", "VARCHAR"),  # #307
         ("latency_ms", "INTEGER"),  # #528
+        ("engine_versions", "VARCHAR"),  # #578
     ],
 }
 
 
+def _columns(engine: Engine, table: str) -> set[str]:
+    return {column["name"] for column in inspect(engine).get_columns(table)}
+
+
+def _add_column(engine: Engine, table: str, name: str, sql_type: str) -> bool:
+    """Add one column in a transaction of its own; False if another process
+    added it first.
+
+    Two processes starting against the same database can both see a column
+    missing; the second ALTER then fails, and is not an error when the
+    column is there after it. Any other failure raises.
+    """
+    try:
+        with engine.begin() as connection:
+            # Names come from ADDED_COLUMNS above, never from input.
+            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+    except SQLAlchemyError:
+        if name not in _columns(engine, table):
+            raise
+        return False
+    return True
+
+
 def add_missing_columns(engine: Engine) -> list[str]:
     """Add any listed column a table lacks; return the ones added as table.column."""
-    inspector = inspect(engine)
-    tables = set(inspector.get_table_names())
+    tables = set(inspect(engine).get_table_names())
     added: list[str] = []
-    with engine.begin() as connection:
-        for table, columns in ADDED_COLUMNS.items():
-            if table not in tables:
-                continue  # create_all makes it with every column
-            present = {column["name"] for column in inspector.get_columns(table)}
-            for name, sql_type in columns:
-                if name in present:
-                    continue
-                # Names come from ADDED_COLUMNS above, never from input.
-                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+    for table, columns in ADDED_COLUMNS.items():
+        if table not in tables:
+            continue  # create_all makes it with every column
+        present = _columns(engine, table)
+        for name, sql_type in columns:
+            if name not in present and _add_column(engine, table, name, sql_type):
                 added.append(f"{table}.{name}")
     if added:
         logger.info("Added columns to existing tables: %s", ", ".join(added))
