@@ -170,8 +170,10 @@ def test_a_row_hashed_before_latency_was_covered_still_verifies(isolated_audit_c
     logger = audit_module.get_audit_logger()
     logger.log_verification(ORG_ID, None, "q", {"status": "VERIFIED"}, True, "MATH")
     (row,) = _rows(isolated_audit_chain)
+    row.engine_versions = None  # not stored before #578
     old_hash = logger._compute_hash(logger._reconstruct_pre_latency_log_data(row))
-    _set(isolated_audit_chain, row.id, entry_hash=old_hash, hmac_signature=logger._compute_hmac(old_hash))
+    _set(isolated_audit_chain, row.id, entry_hash=old_hash, hmac_signature=logger._compute_hmac(old_hash),
+         engine_versions=None)
 
     assert _trail_valid()
 

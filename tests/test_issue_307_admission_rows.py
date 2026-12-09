@@ -191,6 +191,7 @@ def test_a_row_hashed_before_admission_was_covered_still_verifies(isolated_audit
     row_id = _append(None)
     with Session(isolated_audit_chain) as session:
         row = session.get(VerificationLog, row_id)
+        row.engine_versions = None  # not stored before #578
         old_hash = logger._compute_hash(logger._reconstruct_pre_admission_log_data(row))
         row.entry_hash = old_hash
         row.hmac_signature = logger._compute_hmac(old_hash)
@@ -216,6 +217,7 @@ def test_a_row_from_before_484_cannot_be_given_an_admission(isolated_audit_chain
         row = session.get(VerificationLog, row_id)
         row.api_key_id = None
         row.verifier_version = None
+        row.engine_versions = None  # not stored before #578
         payload = (
             logger._reconstruct_pre_caller_log_data(row)
             if shape == "pre_caller"
