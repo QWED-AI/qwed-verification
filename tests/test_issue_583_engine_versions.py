@@ -146,7 +146,9 @@ def test_circleci_installs_the_pinned_engines_and_keys_its_cache_on_the_lock():
     assert "python scripts/engine_versions.py pins > /tmp/engines.txt" in config
     assert "pip install .[dev,server,symbolic] -c /tmp/engines.txt" in config
     keys = re.findall(r"pip-v\d+-[^\n]*", config)
-    assert keys and all('checksum "requirements-server.txt"' in key for key in keys), keys
+    assert keys
+    for key in keys:
+        assert 'checksum "requirements-server.txt"' in key, key
 
 
 def test_the_benchmarks_install_the_pinned_engines():
