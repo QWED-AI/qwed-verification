@@ -52,6 +52,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     they return `verification_result`, and both CSV exports have an
     `Engine Versions` column. It is null (an empty cell) on older rows.
   - An existing database gets the column at startup (`add_missing_columns`).
+    Each column is now added in a transaction of its own: two workers
+    starting together against a database that lacks a column could both
+    try to add it, and the second `ALTER` stopped that worker's startup. A
+    failed `ALTER` is not an error when the column is there after it; any
+    other failure still stops startup.
 
 ### Changed
 
