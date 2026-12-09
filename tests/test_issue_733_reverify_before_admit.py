@@ -960,4 +960,3 @@ def test_a_token_that_names_another_encoding_reproduces_nothing(claim):
     # The two the token can say:
     assert reverification._reproduces(verdict, verdict.proof_ref, PROOF_ENCODING)
     assert reverification._reproduces(verdict, verdict.legacy_proof_ref, reverification.UNNAMED_ENCODING)
-
