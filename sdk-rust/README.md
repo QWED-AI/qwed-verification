@@ -41,7 +41,7 @@ Every verification returns the server's DiagnosticResult envelope:
 | `status` | `Verified`, `Unverifiable` or `Blocked` (`Unknown` for a value this SDK does not know) |
 | `raw_status` | The server's status text exactly as sent, such as `SAT` where `status` is `Unknown`; never used for admission |
 | `admission` | `Some(Admit)` or `Some(Blocked)` where the endpoint decides; `None` where it does not |
-| `proof_ref` | Set only when `status` is `Verified` |
+| `proof_ref` | Set only when `status` is `Verified`: SHA-256 of the engine's evidence in the canonical encoding of the Verification Context spec (v1.0, section 3.3) when the token's `qwed.proof_encoding` is `canonical-json-1`; a token without that claim (issued before it, or for evidence that encoding cannot hold) has one from Python's `json.dumps(evidence, sort_keys=True)` |
 | `attestation` | On a `Verified` answer, the server's signed token: an ES256 JWT whose header `kid` names a key at `GET /.well-known/jwks.json`, and whose `qwed.proof_hash` claim is the answer's `proof_ref`. Verify it with `client.verify_attestation` (below). |
 | `agent_message`, `developer_fields`, `is_authoritative`, `constraint_id` | Explanation and detail |
 | `extra` | Endpoint-specific fields, such as `is_valid` or `issues` |

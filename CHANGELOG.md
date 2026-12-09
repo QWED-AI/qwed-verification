@@ -62,6 +62,44 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Changed
 
+- **Every engine's `proof_ref` is in one canonical encoding, and the token
+  names it (#578).** A `proof_ref` was SHA-256 of
+  `json.dumps(evidence, sort_keys=True)`, whose separators, ASCII escaping
+  and float spelling are Python's, and the natural-language maths path
+  hashed `str(evidence)`, a Python dict repr. A checker in Go, Rust or
+  TypeScript could not rebuild either without copying Python.
+  - A dict of evidence is now hashed in the canonical encoding Verification
+    Context documents already use (spec v1.0 section 3.3: no whitespace,
+    keys sorted by UTF-16 code units, non-ASCII kept, numbers as RFC 8785
+    writes them), `verification_context.canonical_json`. This covers maths,
+    natural-language maths (no longer its repr), logic, code, SQL, schema
+    and UCP, image, fact, the batch aggregate and the compliance export.
+  - The verdict's token signs how: `qwed.proof_encoding` is
+    `"canonical-json-1"`. It is an added claim of token format 1.1; a
+    verifier that does not know it ignores it, and `qwed.proof_hash` is
+    still the answer's `proof_ref`.
+  - Evidence the encoding cannot hold (a non-finite number, an integer no
+    IEEE-754 double holds exactly, a lone surrogate) keeps the earlier
+    `json.dumps` hash, and its token names no encoding. No verdict changes:
+    what was refused before is refused, what was VERIFIED stays VERIFIED.
+  - **Values change.** The same request gives another `proof_ref` than
+    before, and so does a compliance export regenerated for the same
+    period. A stored `proof_ref` from an earlier release is SHA-256 of
+    `json.dumps(evidence, sort_keys=True)` (of `str(evidence)` for
+    natural-language maths). The SDK contract fixtures carry the new values,
+    and a test now pins the maths and code ones.
+  - Re-verification (`/verification-context/from-diagnostic`, #733) checks
+    a token that names the encoding against the fresh result's canonical
+    `proof_ref`, and one that names none (issued before this change, valid
+    for up to 30 days) against the `proof_ref` the earlier encoding gives.
+    A token that names any other value reproduces nothing. Mixing them
+    (a canonical `proof_ref` under a token that names none, or the reverse)
+    does not reproduce either.
+  - Unchanged: a `proof_data` string is still hashed as given and names no
+    encoding, so the agent-state guard's `proof_ref` is still the hash of
+    the bytes it commits, and `LogicVerifier`'s library results still hash
+    their assertion list.
+
 - **SymPy and SQLGlot are bounded, and CI tests the releases the image runs
   (#583).** Both decide verdicts, and `pyproject.toml` let an install take
   any release from a floor upward, so two installs of the same QWED version

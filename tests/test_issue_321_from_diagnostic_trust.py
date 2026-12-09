@@ -93,6 +93,7 @@ def test_an_attested_verified_diagnostic_is_not_admitted_on_the_callers_is_valid
     verdict = CodeVerifier().verify_code(code, language="python")
     token = create_verification_attestation(
         status="VERIFIED", verified=True, engine="code", query=code, proof_hash=verdict.proof_ref,
+        proof_encoding=verdict.proof_encoding,
     ).token
     payload = DiagnosticVerificationContextRequest(
         query=code,

@@ -152,6 +152,8 @@ if (result.attestation) {
 }
 ```
 
+The `proof_ref` is SHA-256 of the engine's evidence in the canonical encoding of the Verification Context spec (v1.0, section 3.3) when the token's `qwed.proof_encoding` is `canonical-json-1`; a token without that claim (issued before it, or for evidence that encoding cannot hold) has one from Python's `json.dumps(evidence, sort_keys=True)`.
+
 To verify offline, or against keys you pinned, call
 `verifyAttestation(token, jwks, { proofRef, query, admission })` with the JWKS you
 hold. A failure throws `AttestationError`. A token says the server reached

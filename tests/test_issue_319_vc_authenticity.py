@@ -123,6 +123,7 @@ def _real_document(admission=None):
     verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
     issued = create_verification_attestation(
         status="VERIFIED", verified=True, engine="code", query=SAFE_CODE, proof_hash=verdict.proof_ref, admission=admission,
+        proof_encoding=verdict.proof_encoding,
     )
     assert issued.is_issued, issued.error
     payload = DiagnosticVerificationContextRequest(

@@ -218,6 +218,8 @@ To verify offline, or against keys you pinned, use
 JWKS you hold. A token says the server reached the verdict; whether to act
 on it is still the answer's admission.
 
+The `proof_ref` is SHA-256 of the engine's evidence in the canonical encoding of the Verification Context spec (v1.0, section 3.3) when the token's `qwed.proof_encoding` is `canonical-json-1`; a token without that claim (issued before it, or for evidence that encoding cannot hold) has one from Python's `json.dumps(evidence, sort_keys=True)`.
+
 #### Pin the server's keys in production
 
 By default the client fetches the keys from the server it asked, so the

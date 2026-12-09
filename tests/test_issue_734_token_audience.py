@@ -70,10 +70,10 @@ def _jwks(service):
     return {"keys": [{**key, "alg": "ES256", "use": "sig"} for key in service.get_issuer_info()["public_keys"]]}
 
 
-def _token(audience=None, query=QUERY, proof=PROOF, engine="math", admission=None):
+def _token(audience=None, query=QUERY, proof=PROOF, engine="math", admission=None, proof_encoding=None):
     issued = create_verification_attestation(
         status="VERIFIED", verified=True, engine=engine, query=query, proof_hash=proof, audience=audience,
-        admission=admission,
+        admission=admission, proof_encoding=proof_encoding,
     )
     assert issued.is_issued, issued.error
     return issued.token
@@ -381,7 +381,10 @@ def test_the_audience_through_verify_attestation_and_the_clients(service, monkey
 
 def _code_verdict(audience, admission="ADMIT"):
     verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
-    return verdict.proof_ref, _token(audience, query=SAFE_CODE, proof=verdict.proof_ref, engine="code", admission=admission)
+    return verdict.proof_ref, _token(
+        audience, query=SAFE_CODE, proof=verdict.proof_ref, engine="code", admission=admission,
+        proof_encoding=verdict.proof_encoding,
+    )
 
 
 def _document(token, proof_ref, organization_id):
