@@ -1,4 +1,4 @@
-"""#578, gap 2: each audit row names the engine releases that decided it.
+"""#578, gap 2: each audit row records the engine releases its server had installed.
 
 A row carried ``verifier_version`` (QWED's own, #484) and nothing about the
 SymPy, SQLGlot or z3-solver release, so a verdict could not be re-checked
@@ -13,6 +13,7 @@ stored text.
 """
 
 import csv
+import hashlib
 import io
 import json
 import platform
@@ -22,12 +23,14 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from qwed_new.api import main as api_main
 from qwed_new.auth.security import create_access_token
 from qwed_new.core import audit_logger as audit_module
 from qwed_new.core import engine_versions as engine_module
+from qwed_new.core import schema_migrations
 from qwed_new.core.models import Organization, User, VerificationLog
 from qwed_new.core.schema_migrations import add_missing_columns
 from qwed_new.core.tenant_context import TenantContext
@@ -190,6 +193,38 @@ def test_a_row_hashed_before_they_were_covered_still_verifies(isolated_audit_cha
     assert not _trail_valid()
 
 
+def test_a_row_from_between_528_and_578_with_a_latency_still_verifies(isolated_audit_chain):
+    # Hashed as those releases hashed it, written out field by field rather
+    # than through the verifier's own helper: latency covered, no
+    # engine_versions key.
+    logger = audit_module.get_audit_logger()
+    _append()
+    (row,) = _rows(isolated_audit_chain)
+    payload = {
+        "organization_id": row.organization_id,
+        "user_id": row.user_id,
+        "query": row.query,
+        "result": json.loads(row.result),
+        "is_verified": row.is_verified,
+        "domain": row.domain,
+        "timestamp": audit_module._canonical_ts(row.timestamp).isoformat(),
+        "previous_hash": row.previous_hash,
+        "raw_llm_output": row.raw_llm_output,
+        "api_key_id": row.api_key_id,
+        "verifier_version": row.verifier_version,
+        "admission": row.admission,
+        "latency_ms": 42,
+    }
+    old_hash = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    _set(isolated_audit_chain, row.id, latency_ms=42, engine_versions=None,
+         entry_hash=old_hash, hmac_signature=logger._compute_hmac(old_hash))
+
+    assert _trail_valid()
+
+    _set(isolated_audit_chain, row.id, latency_ms=43)
+    assert not _trail_valid()
+
+
 def test_the_next_row_chains_onto_an_older_head(isolated_audit_chain):
     # An organisation whose newest row an older release wrote keeps appending.
     logger = audit_module.get_audit_logger()
@@ -242,8 +277,46 @@ def test_the_migration_adds_the_column(tmp_path):
         connection.execute(text(
             "CREATE TABLE verificationlog (id INTEGER PRIMARY KEY, organization_id INTEGER, query VARCHAR)"
         ))
+        connection.execute(text("INSERT INTO verificationlog (id, organization_id, query) VALUES (1, 1, 'old')"))
 
     added = add_missing_columns(engine)
 
     assert "verificationlog.engine_versions" in added
     assert "engine_versions" in {c["name"] for c in inspect(engine).get_columns("verificationlog")}
+    # The existing row has SQL NULL, not a default: only a null field lets
+    # an older row match the hash shapes before #578.
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT engine_versions IS NULL FROM verificationlog WHERE id = 1")).scalar() == 1
+
+
+def _old_table(tmp_path, *extra_columns):
+    engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    columns = ", ".join(("id INTEGER PRIMARY KEY", "organization_id INTEGER", *extra_columns))
+    with engine.begin() as connection:
+        connection.execute(text(f"CREATE TABLE verificationlog ({columns})"))
+    return engine
+
+
+def test_a_column_another_process_added_first_is_not_an_error(tmp_path):
+    # Two workers start together: both saw it missing, the other added it.
+    engine = _old_table(tmp_path, "engine_versions VARCHAR")
+    real = schema_migrations._columns
+    calls = []
+
+    def stale_then_real(engine_, table):
+        calls.append(table)
+        present = real(engine_, table)
+        return present - {"engine_versions"} if len(calls) == 1 else present
+
+    with patch.object(schema_migrations, "_columns", stale_then_real):
+        added = add_missing_columns(engine)
+
+    assert "verificationlog.engine_versions" not in added
+    assert "verificationlog.latency_ms" in added  # the others are still added
+
+
+def test_an_alter_that_fails_for_another_reason_still_raises(tmp_path):
+    engine = _old_table(tmp_path)
+    with patch.object(schema_migrations, "ADDED_COLUMNS", {"verificationlog": [("bad", "NOT A TYPE (")]}):
+        with pytest.raises(SQLAlchemyError):
+            add_missing_columns(engine)

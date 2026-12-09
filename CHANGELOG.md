@@ -30,11 +30,13 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Added
 
-- **Each audit row names the engine releases that decided it (#578).** A
-  row carried QWED's own version (`verifier_version`, #484) and nothing
-  about SymPy, SQLGlot or z3-solver, though within the ranges #583 allows
-  one QWED version can run different releases of them, and they decide the
-  verdict.
+- **Each audit row records the engine releases installed in the server
+  that wrote it (#578).** A row carried QWED's own version
+  (`verifier_version`, #484) and nothing about SymPy, SQLGlot or z3-solver,
+  though within the ranges #583 allows one QWED version can run different
+  releases of them, and they decide verdicts. The value is the process's
+  inventory, the same on every row whether or not the route ran a given
+  engine; the row's `domain` says which one it ran.
   - The new nullable `VerificationLog.engine_versions` holds the Python,
     SymPy, SQLGlot and z3-solver releases of the process that wrote the row
     (`core/engine_versions.py`), as canonical JSON text (sorted keys, no

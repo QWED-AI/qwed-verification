@@ -243,8 +243,8 @@ class AuditLogger:
                 # How long the route took (#528); None outside a request.
                 # Covered too.
                 "latency_ms": latency_ms,
-                # The engine releases that decided the result (#578), as the
-                # stored text. Covered.
+                # The engine releases installed in this process (#578), as
+                # the stored text. Covered.
                 "engine_versions": engine_versions,
             }
 

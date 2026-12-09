@@ -1,9 +1,11 @@
-"""The releases of the engines that decide verdicts, as each audit row records them (#578).
+"""The engine releases installed in the server process, as each audit row records them (#578).
 
 A verdict depends on QWED's own code (``verifier_version``) and on how SymPy
 parses and simplifies, how SQLGlot parses and how Z3 solves. Within the
 ranges ``pyproject.toml`` allows (#583), two installs of one QWED version can
-run different releases of these, so a row names the ones that wrote it.
+run different releases of these, so a row names the ones installed in the
+process that wrote it. It is the same inventory on every row, whether or not
+the row's route ran a given engine: the row's ``domain`` says which one did.
 
 The names are the distributions' names, as in the eval report (``evals/run.py``)
 and ``requirements-server.txt``; a missing one is null.
