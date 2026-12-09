@@ -36,7 +36,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   though within the ranges #583 allows one QWED version can run different
   releases of them, and they decide verdicts. The value is the process's
   inventory, the same on every row whether or not the route ran a given
-  engine; the row's `domain` says which one it ran.
+  engine. It does not say which engine ran; nor does the row's `domain`,
+  which is the label the writer passed (the route's verification type, or
+  the audit seed's sample label), stored as given.
   - The new nullable `VerificationLog.engine_versions` holds the Python,
     SymPy, SQLGlot and z3-solver releases of the process that wrote the row
     (`core/engine_versions.py`), as canonical JSON text (sorted keys, no

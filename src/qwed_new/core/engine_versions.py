@@ -5,7 +5,9 @@ parses and simplifies, how SQLGlot parses and how Z3 solves. Within the
 ranges ``pyproject.toml`` allows (#583), two installs of one QWED version can
 run different releases of these, so a row names the ones installed in the
 process that wrote it. It is the same inventory on every row, whether or not
-the row's route ran a given engine: the row's ``domain`` says which one did.
+the row's route ran a given engine, so it does not say which engine ran. Nor
+does the row's ``domain``: that is the label the writer passed, stored as
+given (the audit seed writes MATH or LOGIC without running anything).
 
 The names are the distributions' names, as in the eval report (``evals/run.py``)
 and ``requirements-server.txt``; a missing one is null.
