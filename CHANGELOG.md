@@ -82,6 +82,12 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     IEEE-754 double holds exactly, a lone surrogate) keeps the earlier
     `json.dumps` hash, and its token names no encoding. No verdict changes:
     what was refused before is refused, what was VERIFIED stays VERIFIED.
+    Evidence nested too deeply to encode is refused (schema and UCP verdicts
+    are then BLOCKED, as for evidence they cannot normalize), never hashed
+    the earlier way: how much stack is left depends on the caller.
+  - `/verify/natural_language`, its agent route and its batch items name
+    the encoding too: the control plane passes it beside the diagnostic
+    dict, and the route takes only `canonical-json-1` from it.
   - **Values change.** The same request gives another `proof_ref` than
     before, and so does a compliance export regenerated for the same
     period. A stored `proof_ref` from an earlier release is SHA-256 of

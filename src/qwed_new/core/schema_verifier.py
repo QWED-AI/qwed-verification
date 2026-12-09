@@ -103,6 +103,22 @@ def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
     return proof_data
 
 
+def _verified_or_blocked(blocked_message: str, **verified: Any) -> DiagnosticResult:
+    """``DiagnosticResult.verified(**verified)``, or BLOCKED as for evidence
+    that cannot be normalized: hashing refuses evidence nested too deeply
+    to encode (#578)."""
+    try:
+        return DiagnosticResult.verified(**verified)
+    except ValueError as exc:
+        return DiagnosticResult.blocked(
+            blocked_message,
+            {
+                "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
+                "error_type": type(exc).__name__,
+            },
+        )
+
+
 def _assert_string_keys(evidence: Any) -> None:
     """Reject non-string mapping keys anywhere in the proof evidence.
 
@@ -376,7 +392,8 @@ class SchemaVerifier:
                 f"({developer_fields['summary']['errors']} violation(s) detected)."
             )
 
-        return DiagnosticResult.verified(
+        return _verified_or_blocked(
+            "Schema verification blocked: proof evidence could not be normalized",
             agent_message=agent_message,
             developer_fields=developer_fields,
             evidence=schema_evidence,
@@ -1554,7 +1571,8 @@ class SchemaVerifier:
             f"({developer_fields['summary']['errors']} violation(s) detected)."
         )
         
-        return DiagnosticResult.verified(
+        return _verified_or_blocked(
+            "UCP transaction verification blocked: proof evidence could not be normalized",
             agent_message=agent_message,
             developer_fields=developer_fields,
             evidence=ucp_evidence,

@@ -430,6 +430,12 @@ class AdvisoryCheck:
 from qwed_new.core.attestation_formats import PROOF_ENCODING  # noqa: E402
 
 
+# The key under which the control plane passes a result's proof_encoding
+# beside its to_dict(), which leaves it out, to the route that signs it: the
+# server's own dict, never a request's (core/route_diagnostics.py).
+PROOF_ENCODING_KEY = "proof_encoding"
+
+
 def _sha256_ref(payload: str) -> str:
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -450,7 +456,15 @@ def legacy_proof_ref(evidence: Dict[str, Any]) -> str:
         raise ValueError(
             f"Proof evidence must be JSON-serializable for proof_ref hashing: {exc}"
         ) from exc
+    except RecursionError as exc:
+        raise _too_deep() from exc
     return _sha256_ref(payload)
+
+
+def _too_deep() -> ValueError:
+    # Refused, not hashed some other way: how deep a stack is left depends on
+    # the caller, and an encoding must not (#578).
+    return ValueError("Proof evidence is nested too deeply to hash")
 
 
 def proof_ref_and_encoding(evidence: Dict[str, Any] | str) -> Tuple[str, Optional[str]]:
@@ -466,7 +480,9 @@ def proof_ref_and_encoding(evidence: Dict[str, Any] | str) -> Tuple[str, Optiona
     - A string: hashed as given, and None. The caller chose its own
       serialization (the agent-state guard hashes the bytes it commits).
 
-    Raises ValueError when a dict is not JSON-serializable either way.
+    Raises ValueError when a dict is not JSON-serializable either way, or
+    is nested too deeply to encode: that is refused, not hashed the earlier
+    way, since how much stack is left depends on the caller.
     """
     if isinstance(evidence, str):
         return _sha256_ref(evidence), None
@@ -476,7 +492,9 @@ def proof_ref_and_encoding(evidence: Dict[str, Any] | str) -> Tuple[str, Optiona
 
     try:
         return _sha256_ref(canonical_json(evidence)), PROOF_ENCODING
-    except (ValueError, RecursionError):
+    except RecursionError as exc:
+        raise _too_deep() from exc
+    except ValueError:
         return legacy_proof_ref(evidence), None
 
 
@@ -490,7 +508,9 @@ def proof_ref_and_encoding_of_json(text: str) -> Tuple[str, Optional[str]]:
 
     try:
         return _sha256_ref(canonical_json_of_json_text(text)), PROOF_ENCODING
-    except (ValueError, RecursionError):
+    except RecursionError as exc:
+        raise _too_deep() from exc
+    except ValueError:
         return _sha256_ref(text), None
 
 

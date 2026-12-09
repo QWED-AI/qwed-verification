@@ -12,9 +12,11 @@ same way in both places.
 ``/verify/rag`` and ``/verify/process`` build theirs with ``guard_diagnostic``.
 """
 
+from dataclasses import replace
 from typing import Any
 
-from qwed_new.core.diagnostics import AdvisoryCheck, DiagnosticResult
+from qwed_new.core.attestation_formats import PROOF_ENCODING
+from qwed_new.core.diagnostics import PROOF_ENCODING_KEY, AdvisoryCheck, DiagnosticResult
 from qwed_new.core.failure_cause import CAUSES, diagnostic_for
 from qwed_new.core.translation_record import RAW_LLM_OUTPUT_KEY
 
@@ -187,16 +189,28 @@ def natural_language_diagnostic(result: Any) -> DiagnosticResult:
     return dr.with_audit_record(raw_llm_output_of(result), developer_fields=fields)
 
 
+def _with_proof_encoding(dr: DiagnosticResult, result: dict) -> DiagnosticResult:
+    """``dr`` naming the proof encoding the control plane computed its
+    proof_ref with (#578): ``from_dict`` reads none, so the token signed for
+    it would name none. Only the one encoding QWED writes, and only on a
+    result with a proof_ref; anything else names none."""
+    encoding = result.get(PROOF_ENCODING_KEY)
+    if encoding != PROOF_ENCODING or dr.proof_ref is None:
+        return dr
+    return replace(dr, proof_encoding=PROOF_ENCODING)
+
+
 def _natural_language_verdict(result: Any) -> DiagnosticResult:
     """``natural_language_diagnostic``'s verdict, before provenance."""
     if isinstance(result, dict) and "diagnostic" in result:
         try:
-            return DiagnosticResult.from_dict(result["diagnostic"])
+            dr = DiagnosticResult.from_dict(result["diagnostic"])
         except (TypeError, ValueError, KeyError, AttributeError):
             return DiagnosticResult.blocked(
                 "Verification blocked — control plane returned a malformed diagnostic",
                 {"constraint_id": "api.natural_language.malformed_diagnostic"},
             )
+        return _with_proof_encoding(dr, result)
     verification_result = result.get("verification", {}) if isinstance(result, dict) else {}
     try:
         return DiagnosticResult.from_legacy_dict(verification_result, engine="math")

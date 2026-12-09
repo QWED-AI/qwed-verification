@@ -35,13 +35,17 @@ from qwed_new.core.attestation import (
 from qwed_new.core.attestation_formats import PROOF_ENCODING
 from qwed_new.core.control_plane import ControlPlane
 from qwed_new.core.diagnostics import (
+    PROOF_ENCODING_KEY,
     DiagnosticResult,
     compute_proof_ref,
     legacy_proof_ref,
     proof_ref_and_encoding,
 )
 from qwed_new.core.schema_verifier import SchemaVerifier, _evidence_proof_data
+from qwed_new.core.route_diagnostics import natural_language_diagnostic
 from qwed_new.core.trust import attest_and_enforce
+from tests.test_issue_320_logic_route_admission import client  # noqa: F401  (fixture)
+from tests.test_issue_578_raw_translation import model  # noqa: F401  (fixture)
 from qwed_new.core.verification_context import _canonical_json, canonical_json, canonical_json_of_json_text
 
 
@@ -350,3 +354,94 @@ _VALUES = st.recursive(
 @given(_VALUES)
 def test_property_the_fast_path_never_writes_another_text(value):
     _same(value)
+
+
+# ---------------------------------------------------------------- through the routes (CodeRabbit)
+
+def _route_claims(token):
+    valid, claims, error = get_attestation_service().verify_attestation(token)
+    assert valid, error
+    return claims["qwed"]
+
+
+def test_the_natural_language_route_names_the_encoding(client, isolated_audit_chain, model):  # noqa: F811
+    # The control plane's result reaches the route as a dict, which carries
+    # no proof_encoding; the route still names it in the token it signs.
+    body = client.post("/verify/natural_language", json={"query": "What is 15% of 200?"}).json()
+
+    assert body["status"] == "VERIFIED"
+    claims = _route_claims(body["attestation"])
+    assert (claims["proof_hash"], claims["proof_encoding"]) == (body["proof_ref"], PROOF_ENCODING)
+
+
+def test_a_natural_language_batch_item_names_the_encoding(client, isolated_audit_chain, model):  # noqa: F811
+    job = client.post("/verify/batch", json={"items": [{"query": "What is 15% of 200?", "type": "natural_language"}]})
+    (item,) = job.json()["items"]
+
+    result = item["result"]
+    assert result["status"] == "VERIFIED"
+    claims = _route_claims(result["attestation"])
+    assert (claims["proof_hash"], claims["proof_encoding"]) == (result["proof_ref"], PROOF_ENCODING)
+
+
+def _control_plane_result(encoding, proof_ref="sha256:" + "a" * 64):
+    diagnostic = {"status": "VERIFIED", "agent_message": "m", "developer_fields": {}, "proof_ref": proof_ref}
+    return {"diagnostic": diagnostic, PROOF_ENCODING_KEY: encoding}
+
+
+@pytest.mark.parametrize("encoding", [
+    None, "", "Canonical-json-1", "canonical-json-1 ", "canonical-json-2", "\u0441anonical-json-1", 1,
+], ids=["none", "empty", "capital", "trailing space", "another version", "cyrillic c", "a number"])
+def test_only_the_one_encoding_is_carried_from_the_control_plane(encoding):
+    assert natural_language_diagnostic(_control_plane_result(encoding)).proof_encoding is None
+    assert natural_language_diagnostic(_control_plane_result(PROOF_ENCODING)).proof_encoding == PROOF_ENCODING
+
+
+def test_a_blocked_diagnostic_carries_no_encoding():
+    result = {"diagnostic": {"status": "BLOCKED", "agent_message": "m", "developer_fields": {}},
+              PROOF_ENCODING_KEY: PROOF_ENCODING}
+
+    assert natural_language_diagnostic(result).proof_encoding is None
+
+
+def test_natural_language_maths_keeps_its_earlier_ref_as_the_repr():
+    verification_result = {"status": "VERIFIED", "calculated_value": 4.0, "claimed_value": 4.0, "diff": 0.0}
+
+    dr = ControlPlane._math_diagnostic("2+2", verification_result)
+
+    evidence = {"expression": "2+2", "calculated_value": 4.0, "claimed_value": 4.0, "diff": 0.0,
+                "precision_mode": None, "status": "VERIFIED"}
+    assert dr.legacy_proof_ref == _sha(str(evidence))
+
+
+# ---------------------------------------------------------------- too deep to encode (CodeRabbit)
+
+def _nested(depth):
+    value = "leaf"
+    for _ in range(depth):
+        value = [value]
+    return {"value": value}
+
+
+def test_evidence_nested_too_deeply_is_refused_not_hashed_the_earlier_way():
+    evidence = _nested(100_000)
+
+    with pytest.raises(ValueError, match="too deeply"):
+        proof_ref_and_encoding(evidence)
+    with pytest.raises(ValueError, match="too deeply"):
+        legacy_proof_ref(evidence)
+
+
+def test_json_text_nested_too_deeply_is_refused():
+    from qwed_new.core.diagnostics import proof_ref_and_encoding_of_json
+
+    text = "[" * 100_000 + "]" * 100_000
+
+    with pytest.raises(ValueError, match="too deeply"):
+        proof_ref_and_encoding_of_json(text)
+
+
+def test_schema_evidence_nested_too_deeply_is_blocked_not_raised():
+    result = SchemaVerifier().verify(_nested(100_000), {"type": "object"})
+
+    assert result.status.value == "BLOCKED"

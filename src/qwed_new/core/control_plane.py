@@ -11,6 +11,7 @@ import math
 import os
 import time
 import logging
+from dataclasses import replace
 from typing import Dict, Any, Optional, Tuple
 from qwed_new.core.router import Router
 from qwed_new.core.policy import PolicyEngine
@@ -30,6 +31,7 @@ from qwed_new.core.observability import metrics_collector
 from qwed_new.core.security import EnhancedSecurityGateway, redact_pii
 from qwed_new.core.output_sanitizer import OutputSanitizer
 from qwed_new.core.diagnostics import (
+    PROOF_ENCODING_KEY,
     AdmissionDecision,
     DiagnosticResult,
     admission_decision,
@@ -222,16 +224,19 @@ class ControlPlane:
             "status": legacy_status,
         }
         if legacy_status == "VERIFIED":
-            return DiagnosticResult.verified(
+            dr = DiagnosticResult.verified(
                 "Expression verified successfully",
                 developer_fields=verification_result,
                 evidence=evidence,
             )
-        return DiagnosticResult.disproven(
-            "Claimed value is proven false",
-            developer_fields=verification_result,
-            evidence=evidence,
-        )
+        else:
+            dr = DiagnosticResult.disproven(
+                "Claimed value is proven false",
+                developer_fields=verification_result,
+                evidence=evidence,
+            )
+        # Releases before #578 hashed this path's evidence as its repr.
+        return replace(dr, legacy_source=str(evidence))
 
     def _enforce_math_verdict(
         self,
@@ -459,6 +464,9 @@ class ControlPlane:
             )
             response["admission"] = natural_language_admission(enforced).value
             response[RAW_LLM_OUTPUT_KEY] = raw_llm_output
+            # to_dict leaves it out; the route that signs the diagnostic
+            # names it in the token (#578).
+            response[PROOF_ENCODING_KEY] = enforced.proof_encoding
             
             # 7. Track Metrics
             if organization_id:
