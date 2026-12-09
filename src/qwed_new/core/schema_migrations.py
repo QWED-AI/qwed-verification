@@ -32,13 +32,27 @@ def _columns(engine: Engine, table: str) -> set[str]:
     return {column["name"] for column in inspect(engine).get_columns(table)}
 
 
-def add_missing_columns(engine: Engine) -> list[str]:
-    """Add any listed column a table lacks; return the ones added as table.column.
+def _add_column(engine: Engine, table: str, name: str, sql_type: str) -> bool:
+    """Add one column in a transaction of its own; False if another process
+    added it first.
 
-    Each column is added in a transaction of its own. Two processes starting
-    against the same database can both see a column missing; the second
-    ALTER then fails, and is not an error when the column is there after it.
+    Two processes starting against the same database can both see a column
+    missing; the second ALTER then fails, and is not an error when the
+    column is there after it. Any other failure raises.
     """
+    try:
+        with engine.begin() as connection:
+            # Names come from ADDED_COLUMNS above, never from input.
+            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+    except SQLAlchemyError:
+        if name not in _columns(engine, table):
+            raise
+        return False
+    return True
+
+
+def add_missing_columns(engine: Engine) -> list[str]:
+    """Add any listed column a table lacks; return the ones added as table.column."""
     tables = set(inspect(engine).get_table_names())
     added: list[str] = []
     for table, columns in ADDED_COLUMNS.items():
@@ -46,17 +60,8 @@ def add_missing_columns(engine: Engine) -> list[str]:
             continue  # create_all makes it with every column
         present = _columns(engine, table)
         for name, sql_type in columns:
-            if name in present:
-                continue
-            try:
-                with engine.begin() as connection:
-                    # Names come from ADDED_COLUMNS above, never from input.
-                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
-            except SQLAlchemyError:
-                if name not in _columns(engine, table):
-                    raise
-                continue  # another process added it first
-            added.append(f"{table}.{name}")
+            if name not in present and _add_column(engine, table, name, sql_type):
+                added.append(f"{table}.{name}")
     if added:
         logger.info("Added columns to existing tables: %s", ", ".join(added))
     return added
