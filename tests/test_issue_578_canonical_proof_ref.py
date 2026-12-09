@@ -188,8 +188,9 @@ def test_no_other_encoding_can_be_signed(fresh_service, value):
     assert (issued.is_issued, issued.error_code) == (False, "INVALID_PROOF_ENCODING")
     service = get_attestation_service()
     result = VerificationResult(status="VERIFIED", verified=True, engine="math", confidence=1.0)
+    proof_hash = _sha("x")
     with pytest.raises(ValueError):
-        service.create_attestation(result, "q", proof_hash=_sha("x"), proof_encoding=value, store=False)
+        service.create_attestation(result, "q", proof_hash=proof_hash, proof_encoding=value, store=False)
 
 
 def test_an_encoding_cannot_be_named_for_a_hash_of_proof_data(fresh_service):
