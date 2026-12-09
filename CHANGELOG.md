@@ -47,6 +47,21 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - Regression tests: `tests/test_ghsa_9973_sql_executable_comment_linear.py`
     and `tests/test_ghsa_9973_sql_work_bounds.py`.
 
+### Fixed
+
+- **SQL with sqlglot 30.39.0.** That release parses BigQuery's
+  `IEEE_DIVIDE` into a function kind of its own (`ieeedivide`), which the
+  catalogue had not sorted, so a call to it was refused and the catalogue
+  test failed wherever it is installed, CI and CircleCI among them.
+  `IEEE_DIVIDE(x, y)` divides `x` by `y`, giving an infinity or NaN where
+  `SAFE_DIVIDE` gives NULL: it computes only from its arguments. It joins
+  `TYPED_FUNCTIONS` and, for older sqlglot that reads it by name,
+  `KNOWN_VALUE_FUNCTIONS`, both tied to BigQuery; in any other dialect a
+  bare call runs whatever routine the database holds under that name, so it
+  is refused there. On 30.39.0 a call with other than two arguments is
+  refused; older sqlglot reads it by name and admits it in BigQuery, as for
+  `ST_GEOGPOINT`. The database refuses such a call.
+
 ## [15.0.0] - 2026-12-08
 
 A major release. It finishes the review of where QWED depends on
