@@ -189,7 +189,7 @@ def archive_time(at: Any) -> int:
         if at.tzinfo is None or at.utcoffset() is None:
             raise AttestationError("the time to verify at must be timezone-aware")
         return int(at.timestamp())
-    if isinstance(at, (int, float)) and math.isfinite(at):
+    if _is_seconds(at):
         return int(at)
     raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
 
@@ -198,14 +198,14 @@ def check_times_at(claims: Mapping[str, Any], at: int, leeway: int, now: float |
     """Raise AttestationError unless the verified ``claims`` were valid at
     ``at`` (Unix seconds), a time not after now (#578): issued by then
     (``iat``), valid by then (``nbf``, where the token has one), and not yet
-    expired then (``exp``). ``leeway`` widens each bound, as it does for the
-    current time.
+    expired then (``exp``). ``leeway`` widens each of these, as it does for
+    the current time; it does not let ``at`` be later than now.
 
     For a token kept with a record, checked at the record's time after it
     has expired; the key that signed it must still be in the JWKS given.
     """
     current = time.time() if now is None else now
-    if at > current + leeway:
+    if at > current:
         raise AttestationError("the time to verify at is in the future")
     issued, expires, not_before = claims.get("iat"), claims.get("exp"), claims.get("nbf")
     if not _is_seconds(issued) or not _is_seconds(expires) or (not_before is not None and not _is_seconds(not_before)):
@@ -219,7 +219,11 @@ def check_times_at(claims: Mapping[str, Any], at: int, leeway: int, now: float |
 
 
 def _is_seconds(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """An int, or a finite float: math.isfinite would raise OverflowError
+    for an int too large for a float."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _decode(

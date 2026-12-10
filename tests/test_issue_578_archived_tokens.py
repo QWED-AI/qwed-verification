@@ -12,31 +12,26 @@ covers. Everything else (the signature, the key, the issuer, the format and
 what the token binds) is checked as without it.
 """
 
+import base64
+import json
 import time
 from datetime import datetime, timedelta, timezone
 
-import jwt
 import pytest
 from click.testing import CliRunner
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from qwed_new.core.attestation import AttestationService
 from qwed_new.core.attestation import VerificationResult as ServerResult
 from qwed_sdk import AttestationError, verify_attestation
 from qwed_sdk.attestation import archive_time, check_times_at
 from qwed_sdk.cli import _parse_at
+from tests.test_issue_319_sdk_attestation import _pem
 
 PROOF = "sha256:" + "e" * 64
 QUERY = "2+2=4"
 DAY = 86_400
 ISSUED = int(time.time()) - 3 * DAY  # three days ago: long expired
 LIFETIME = DAY
-
-
-def _pem():
-    key = ec.generate_private_key(ec.SECP256R1())
-    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
 
 
 @pytest.fixture
@@ -135,8 +130,9 @@ def test_everything_else_is_still_checked(server):
         verify_attestation(token, jwks, proof_ref="sha256:" + "f" * 64, at=ISSUED + 60)
     with pytest.raises(AttestationError, match="another statement"):
         verify_attestation(token, jwks, proof_ref=PROOF, query="2+2=5", at=ISSUED + 60)
+    others = _token(other)
     with pytest.raises(AttestationError):
-        _verify(_token(other), jwks, at=ISSUED + 60)
+        _verify(others, jwks, at=ISSUED + 60)
     tampered = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
     with pytest.raises(AttestationError):
         _verify(tampered, jwks, at=ISSUED + 60)
@@ -216,11 +212,29 @@ def test_the_cli_takes_at_on_validate_and_resolve():
         assert "--at" in result.output, command
 
 
-def test_the_token_is_unchanged_by_reading_it_at_a_time(server):
-    # Nothing is written: a check at a time decodes the same claims.
+def test_a_check_at_a_time_returns_the_tokens_own_claims(server):
     service, jwks = server
     token = _token(service)
 
     claims = _verify(token, jwks, at=ISSUED + 60)
 
-    assert claims == jwt.decode(token, options={"verify_signature": False})
+    segment = token.split(".")[1]
+    assert claims == json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+
+
+@pytest.mark.parametrize("at", [10**400, -(10**400)], ids=["a huge int", "a huge negative int"])
+def test_an_int_too_large_for_a_float_is_refused_not_raised(server, at):
+    service, jwks = server
+    token = _token(service)
+
+    with pytest.raises(AttestationError):
+        _verify(token, jwks, at=at)
+    assert service.verify_attestation(token, at=at)[0] is False
+
+
+def test_the_leeway_does_not_let_the_time_be_later_than_now(server):
+    service, jwks = server
+    token = _token(service, issued_at=int(time.time()))
+
+    with pytest.raises(AttestationError, match="in the future"):
+        _verify(token, jwks, at=int(time.time()) + 30, leeway=60)

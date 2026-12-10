@@ -218,7 +218,8 @@ function archiveTime(at: unknown): number {
  * one), and not yet expired then. `leeway` widens each bound.
  */
 function checkTimesAt(claims: Record<string, unknown>, at: number, leeway: number, now: number): void {
-    if (at > now + leeway) {
+    // The leeway widens the token's bounds, not this one.
+    if (at > now) {
         throw new AttestationError('the time to verify at is in the future');
     }
     const { iat, exp, nbf } = claims;

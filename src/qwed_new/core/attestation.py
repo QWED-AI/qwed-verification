@@ -392,6 +392,32 @@ class IssuerKeyPair:
 ADMISSION_CLAIMS = frozenset({"ADMIT", "BLOCKED"})
 
 
+def _is_well_formed(jwt_token: str) -> bool:
+    """Whether ``jwt_token`` is shaped like a token this service issues, read
+    without trusting it: bounded, ASCII, three segments, and a payload that
+    is a bounded JSON object."""
+    try:
+        if len(jwt_token) > 8192:
+            return False
+        # A compact JWT is base64url, so ASCII. PyJWT encodes the token as
+        # UTF-8 first, and an unpaired surrogate there raised
+        # UnicodeEncodeError, not a rejection (#523 review).
+        if not jwt_token.isascii():
+            return False
+        _, payload_segment, _ = jwt_token.split('.', 2)
+        if len(payload_segment) > 4096:
+            return False
+        payload_data = base64.urlsafe_b64decode(payload_segment + '=' * (-len(payload_segment) % 4))
+        return isinstance(json.loads(payload_data), dict)
+    except (IndexError, ValueError, TypeError, RecursionError):
+        return False
+
+
+def _valid_now_or_at(claims: Dict[str, Any], at: Any) -> bool:
+    """True without ``at`` (PyJWT checked expiry and nbf now); else ``_valid_at``."""
+    return at is None or _valid_at(claims, at)
+
+
 def _valid_at(claims: Dict[str, Any], at: Any) -> bool:
     """Whether verified ``claims`` were valid at ``at`` (Unix seconds), a
     time not after now: issued by then, valid by then (nbf, where there is
@@ -407,7 +433,11 @@ def _valid_at(claims: Dict[str, Any], at: Any) -> bool:
 
 
 def _is_seconds(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """An int, or a finite float: math.isfinite would raise OverflowError
+    for an int too large for a float."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _is_proof_hash(value: Any) -> bool:
@@ -902,22 +932,7 @@ class AttestationService:
             # Boundary checks before any cryptographic work. Attacker-controlled
             # payload is validated structurally; no claim is trusted until the
             # signature is verified below with the local key.
-            try:
-                if len(jwt_token) > 8192:
-                    return False, None, _GENERIC_REJECTION_MSG
-                # A compact JWT is base64url, so ASCII. PyJWT encodes the
-                # token as UTF-8 first, and an unpaired surrogate there
-                # raised UnicodeEncodeError, not a rejection (#523 review).
-                if not jwt_token.isascii():
-                    return False, None, _GENERIC_REJECTION_MSG
-                _, payload_segment, _ = jwt_token.split('.', 2)
-                if len(payload_segment) > 4096:
-                    return False, None, _GENERIC_REJECTION_MSG
-                payload_data = base64.urlsafe_b64decode(payload_segment + '=' * (-len(payload_segment) % 4))
-                unverified = json.loads(payload_data)
-                if not isinstance(unverified, dict):
-                    return False, None, _GENERIC_REJECTION_MSG
-            except (IndexError, ValueError, TypeError, RecursionError):
+            if not _is_well_formed(jwt_token):
                 return False, None, _GENERIC_REJECTION_MSG
 
             # Always select the local key; issuer authorization is applied only
@@ -942,7 +957,7 @@ class AttestationService:
                 },
             )
             claims = decoded["payload"]
-            if at is not None and not _valid_at(claims, at):
+            if not _valid_now_or_at(claims, at):
                 logger.debug("Attestation not valid at the time asked (verified)")
                 return False, None, _GENERIC_REJECTION_MSG
 

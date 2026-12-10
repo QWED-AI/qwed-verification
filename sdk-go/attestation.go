@@ -136,7 +136,8 @@ func checkTimes(claims *AttestationClaims, current time.Time, opts AttestationOp
 		return nil
 	}
 	at := time.Unix(opts.At.Unix(), 0)
-	if at.After(current.Add(opts.Leeway)) {
+	// The leeway widens the token's bounds, not this one.
+	if at.After(current) {
 		return rejected("the time to verify at is in the future")
 	}
 	if time.Unix(claims.IssuedAt, 0).After(at.Add(opts.Leeway)) {
