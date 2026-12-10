@@ -200,12 +200,13 @@ def parse_time(text: str) -> Fraction:
     text = text.strip()
     if _TIME_SECONDS.fullmatch(text):
         return Fraction(text)
+    # datetime holds microseconds and drops further digits: a finer fraction
+    # is refused, not moved (CodeRabbit).
+    if _FINER_THAN_MICROSECONDS.search(text):
+        raise ValueError(TIME_FORMAT_HELP)
+    iso = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
-        # datetime holds microseconds and drops further digits: a finer
-        # fraction is refused, not moved (CodeRabbit).
-        parsed = None if _FINER_THAN_MICROSECONDS.search(text) else datetime.fromisoformat(
-            text[:-1] + "+00:00" if text.endswith("Z") else text
-        )
+        parsed = datetime.fromisoformat(iso)
     except ValueError:
         parsed = None
     if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
