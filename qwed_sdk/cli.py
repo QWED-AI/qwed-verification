@@ -2468,12 +2468,12 @@ def _context_attestation_options(command):
 
 
 def _parse_at(_ctx, _param, value: Optional[str]) -> Optional[float]:
-    from qwed_sdk.attestation import parse_time
+    from qwed_sdk.attestation import TIME_FORMAT_HELP, parse_time
 
     try:
         return None if value is None else parse_time(value)
-    except ValueError as exc:
-        raise click.BadParameter(str(exc)) from None
+    except ValueError:
+        raise click.BadParameter(TIME_FORMAT_HELP) from None
 
 
 def _names_a_host(server: str) -> bool:

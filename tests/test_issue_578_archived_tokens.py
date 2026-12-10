@@ -261,6 +261,16 @@ def test_an_int_too_large_for_a_float_is_refused_not_raised(server, at):
     assert service.verify_attestation(token, at=at)[0] is False
 
 
+@pytest.mark.parametrize("at", [10**400, -(10**400)], ids=["huge", "huge negative"])
+def test_an_int_too_large_for_a_float_is_refused_with_a_fractional_leeway(server, at):
+    # CodeAnt: at + 0.5 raised OverflowError for an int no float holds.
+    service, jwks = server
+    token = _token(service)
+
+    with pytest.raises(AttestationError, match="time to verify at"):
+        _verify(token, jwks, at=at, leeway=0.5)
+
+
 def test_the_leeway_does_not_let_the_time_be_later_than_now(server):
     service, jwks = server
     token = _token(service, issued_at=int(time.time()))

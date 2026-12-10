@@ -126,6 +126,11 @@ func KeyFetchRefusal(baseURL string) error {
 // an nbf the token carries. The leeway counts in full, a fraction of a
 // second included.
 func checkTimes(claims *AttestationClaims, current time.Time, opts AttestationOptions) error {
+	// A negative leeway would narrow the bounds it is documented to widen
+	// (CodeAnt); the other SDKs refuse one too.
+	if opts.Leeway < 0 {
+		return rejected("leeway must not be negative")
+	}
 	if opts.At.IsZero() {
 		if !current.Before(time.Unix(claims.Expiry, 0).Add(opts.Leeway)) {
 			return rejected("attestation has expired")

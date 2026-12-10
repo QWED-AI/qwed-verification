@@ -814,6 +814,20 @@ func TestVerifyAttestationAtARecordsTime(t *testing.T) {
 	if err := at(issued-5, 5*time.Second); err != nil {
 		t.Fatalf("leeway: %v", err)
 	}
+	// A negative leeway is refused, with or without At (CodeAnt): here
+	// on tokens that verify with no leeway.
+	current := sign(t, key.private, defaultHeader(), testClaims(nil), false)
+	for name, check := range map[string]struct {
+		token string
+		opts  AttestationOptions
+	}{
+		"with At":    {token, AttestationOptions{At: time.Unix(issued+60, 0), Leeway: -time.Second}},
+		"without At": {current, AttestationOptions{Leeway: -time.Second}},
+	} {
+		if _, err := VerifyAttestation(check.token, key.jwks, testProof, check.opts); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("negative leeway %s: want a refusal, got %v", name, err)
+		}
+	}
 	// Half a second ahead is still the future (CodeRabbit: truncating to
 	// whole seconds let it pass).
 	frozen := time.Now()

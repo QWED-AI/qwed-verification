@@ -180,7 +180,8 @@ def _es256_keys(jwks: Mapping[str, Any]) -> list[tuple[Any, Any]]:
     return found
 
 
-_TIME_SECONDS = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,9})?", re.ASCII)
+_TIME_SECONDS = re.compile(r"\d{1,15}(?:\.\d{1,9})?", re.ASCII)
+TIME_FORMAT_HELP = "give Unix seconds, or an ISO 8601 time with its offset (e.g. 2026-12-10T08:00:00Z)"
 
 
 def parse_time(text: str) -> float:
@@ -195,7 +196,7 @@ def parse_time(text: str) -> float:
     except ValueError:
         parsed = None
     if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("give Unix seconds, or an ISO 8601 time with its offset (e.g. 2026-12-10T08:00:00Z)")
+        raise ValueError(TIME_FORMAT_HELP)
     return parsed.timestamp()
 
 
@@ -210,7 +211,12 @@ def archive_time(at: Any) -> float:
             raise AttestationError("the time to verify at must be timezone-aware")
         return at.timestamp()
     if _is_seconds(at):
-        return at
+        try:
+            # A float, so a time no float holds is refused here, not raised
+            # as OverflowError by the comparisons later (CodeAnt).
+            return float(at)
+        except OverflowError:
+            pass
     raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
 
 
