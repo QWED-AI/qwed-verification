@@ -180,21 +180,22 @@ def _es256_keys(jwks: Mapping[str, Any]) -> list[tuple[Any, Any]]:
     return found
 
 
-def archive_time(at: Any) -> int:
-    """``at`` as Unix seconds: an int or float, or a timezone-aware datetime.
-    Raise AttestationError for anything else (a naive datetime, a bool)."""
+def archive_time(at: Any) -> float:
+    """``at`` as Unix seconds, as precise as given: an int or float, or a
+    timezone-aware datetime. Raise AttestationError for anything else (a
+    naive datetime, a bool, a number that is not finite)."""
     if isinstance(at, bool):
         raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
     if isinstance(at, datetime):
         if at.tzinfo is None or at.utcoffset() is None:
             raise AttestationError("the time to verify at must be timezone-aware")
-        return int(at.timestamp())
+        return at.timestamp()
     if _is_seconds(at):
-        return int(at)
+        return at
     raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
 
 
-def check_times_at(claims: Mapping[str, Any], at: int, leeway: int, now: float | None = None) -> None:
+def check_times_at(claims: Mapping[str, Any], at: float, leeway: float, now: float | None = None) -> None:
     """Raise AttestationError unless the verified ``claims`` were valid at
     ``at`` (Unix seconds), a time not after now (#578): issued by then
     (``iat``), valid by then (``nbf``, where the token has one), and not yet
@@ -204,6 +205,8 @@ def check_times_at(claims: Mapping[str, Any], at: int, leeway: int, now: float |
     For a token kept with a record, checked at the record's time after it
     has expired; the key that signed it must still be in the JWKS given.
     """
+    if not _is_seconds(leeway) or leeway < 0:
+        raise AttestationError("leeway must be a finite number of seconds, not negative")
     current = time.time() if now is None else now
     if at > current:
         raise AttestationError("the time to verify at is in the future")
@@ -227,7 +230,7 @@ def _is_seconds(value: Any) -> bool:
 
 
 def _decode(
-    token: str, key: Any, *, issuer: str, leeway: int, at: int | None = None,
+    token: str, key: Any, *, issuer: str, leeway: float, at: float | None = None,
 ) -> dict[str, Any] | None:
     """The verified header and claims, or None if ``key`` did not sign the
     token. Every other failure raises AttestationError. With ``at``, expiry
@@ -287,6 +290,8 @@ def _verified_claims(
     """The claims of ``token``, verified with a key in ``jwks`` and of type
     ``token_type``, valid now or, given ``at``, at that time; raise
     AttestationError otherwise."""
+    if not _is_seconds(leeway) or leeway < 0:
+        raise AttestationError("leeway must be a finite number of seconds, not negative")
     at_seconds = None if at is None else archive_time(at)
     # A compact JWT is base64url, so ASCII. PyJWT encodes the token as UTF-8
     # first, and an unpaired surrogate raised UnicodeEncodeError, not an

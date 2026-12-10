@@ -40,14 +40,18 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     TypeScript SDK's `verifyAttestation`, the Go SDK's `VerifyAttestation`
     and the Rust SDK's `verify_attestation` take a time to check the token
     at: `at` (Unix seconds, or a timezone-aware `datetime` or a `Date`),
-    `AttestationOptions.At`, `AttestationOptions::at`. `qwed context
-    validate` and `resolve` take `--at` (Unix seconds, or an ISO 8601 time
-    with its offset).
+    `AttestationOptions.At`, `AttestationOptions::at`, each kept as precise
+    as given. `qwed context validate` and `resolve` take `--at` (Unix
+    seconds, a fraction allowed, or an ISO 8601 time with its offset).
   - At that time the token must have been issued (`iat`), valid (`nbf`,
     where it has one) and not yet expired (`exp`), each widened by the
-    leeway; and the time cannot be later than now. The signature, key,
-    issuer, format and what the token binds are checked as without it.
-    Check a stored token at its row's time, which the audit chain covers.
+    leeway; and the time cannot be later than now, whatever the leeway. The
+    signature, key, issuer, format and what the token binds are checked as
+    without it. Check a stored token at its row's time, which the audit
+    chain covers, never at a time the token or its holder gives.
+  - A leeway that is not a finite number of seconds, or is negative, is
+    refused by the Python and TypeScript SDKs, with or without a time: a
+    NaN leeway made every time check pass.
   - The key that signed it must still be in the JWKS given: save the
     server's JWKS before rotating its key. The four SDK READMEs say so.
 

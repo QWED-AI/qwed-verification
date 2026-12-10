@@ -203,13 +203,13 @@ export interface VerifyAttestationOptions {
     at?: number | Date;
 }
 
-/** `at` as Unix seconds, or an AttestationError for anything else. */
+/** `at` as Unix seconds, as precise as given, or an AttestationError for anything else. */
 function archiveTime(at: unknown): number {
     const seconds = at instanceof Date ? at.getTime() / 1000 : at;
     if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
         throw new AttestationError('the time to verify at must be Unix seconds or a Date');
     }
-    return Math.floor(seconds);
+    return seconds;
 }
 
 /**
@@ -389,6 +389,10 @@ export async function verifyAttestation(
     }
     const now = options.now ?? Math.floor(Date.now() / 1000);
     const leeway = options.leewaySeconds ?? 0;
+    // A NaN or infinite leeway would make every time check pass.
+    if (typeof leeway !== 'number' || !Number.isFinite(leeway) || leeway < 0) {
+        throw new AttestationError('leewaySeconds must be a finite number of seconds, not negative');
+    }
     if (options.at !== undefined) {
         checkTimesAt(claims, archiveTime(options.at), leeway, now);
     } else {

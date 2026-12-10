@@ -550,6 +550,15 @@ describe('the attested admission (#321)', () => {
         await expect(at(new Date(Number.NaN))).rejects.toThrow(/time to verify at/);
         await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: issued - 5, leewaySeconds: 5 }))
             .resolves.toBeDefined();
+        const now = Math.floor(Date.now() / 1000);
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: now + 0.5, now }))
+            .rejects.toThrow(/in the future/);
+        for (const leewaySeconds of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: issued + 60, leewaySeconds }))
+                .rejects.toThrow(/leewaySeconds/);
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, leewaySeconds }))
+                .rejects.toThrow(/leewaySeconds/);
+        }
         const notBefore = await sign(privateKey, await claims({ iat: issued, nbf: issued + 100, exp: issued + 86400 }));
         await expect(verifyAttestation(notBefore, jwks, { proofRef: PROOF, at: issued + 50 }))
             .rejects.toThrow(/not yet valid at that time/);

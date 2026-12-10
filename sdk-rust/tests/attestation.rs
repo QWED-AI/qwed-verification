@@ -613,6 +613,13 @@ fn a_token_kept_with_a_record_is_checked_at_that_time() {
         .at(at(issued - 5))
         .leeway(Duration::from_secs(5));
     assert!(verify(&with_leeway).is_ok());
+    // Half a second ahead is still the future (CodeRabbit: flooring to whole
+    // seconds let it pass).
+    let frozen = SystemTime::now();
+    let ahead = AttestationOptions::new()
+        .now(frozen)
+        .at(frozen + Duration::from_millis(500));
+    assert!(verify(&ahead).is_err());
 
     let mut not_before = old.clone();
     not_before["nbf"] = json!(issued + 100);

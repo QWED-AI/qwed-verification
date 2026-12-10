@@ -104,7 +104,7 @@ that the token signs none) with the JWKS you
 hold. A token says the server reached the verdict; whether to act on it is
 still `IsAdmitted()`.
 
-A token lives for 24 hours by default (30 days at most). To check one kept with a record after it has expired, give `opts.At`, the record's time: the token must have been issued by then and not yet expired then, and the time cannot be later than now; everything else is checked as usual. The key that signed it must still be in the JWKS you give, so save the server's JWKS before you rotate its key (#578).
+A token lives for 24 hours by default (30 days at most). To check one kept with a record after it has expired, give `opts.At`, the record's time: the token must have been issued by then and not yet expired then, and the time cannot be later than now; everything else is checked as usual. The leeway widens the token's bounds, as it does for the current time: a token that expired within the leeway of that time still verifies. Take the time from the record itself (an audit row's `timestamp`, which the audit chain covers), never from the token or from whoever hands it to you. The key that signed it must still be in the JWKS you give, so save the server's JWKS before you rotate its key (#578).
 
 ## Features
 

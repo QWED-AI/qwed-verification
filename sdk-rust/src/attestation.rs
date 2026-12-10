@@ -412,8 +412,7 @@ fn check_times(
         }
         return Ok(());
     };
-    // Whole seconds, as the other SDKs take it.
-    let at = unix_nanos(at).div_euclid(NANOS) * NANOS;
+    let at = unix_nanos(at);
     // The leeway widens the token's bounds, not this one.
     if at > now {
         return Err(rejected("the time to verify at is in the future"));

@@ -814,6 +814,14 @@ func TestVerifyAttestationAtARecordsTime(t *testing.T) {
 	if err := at(issued-5, 5*time.Second); err != nil {
 		t.Fatalf("leeway: %v", err)
 	}
+	// Half a second ahead is still the future (CodeRabbit: truncating to
+	// whole seconds let it pass).
+	frozen := time.Now()
+	if _, err := VerifyAttestation(token, key.jwks, testProof, AttestationOptions{
+		At: frozen.Add(500 * time.Millisecond), Now: func() time.Time { return frozen },
+	}); !errors.Is(err, ErrAttestation) {
+		t.Fatalf("half a second ahead: want a refusal, got %v", err)
+	}
 	notBefore := sign(t, key.private, defaultHeader(), testClaims(map[string]interface{}{
 		"iat": issued, "nbf": issued + 100, "exp": issued + 86400,
 	}), false)

@@ -12,11 +12,10 @@ covers. Everything else (the signature, the key, the issuer, the format and
 what the token binds) is checked as without it.
 """
 
-import base64
-import json
 import time
 from datetime import datetime, timedelta, timezone
 
+import jwt
 import pytest
 from click.testing import CliRunner
 
@@ -155,9 +154,36 @@ def test_claims_that_are_not_times_are_refused(claims):
         check_times_at(claims, ISSUED + 60, 0)
 
 
-def test_archive_time_floors_to_whole_seconds():
-    assert archive_time(ISSUED + 0.99) == ISSUED
-    assert archive_time(datetime.fromtimestamp(ISSUED, tz=timezone.utc)) == ISSUED
+def test_the_time_keeps_its_precision():
+    # CodeRabbit: flooring it let T+0.9 pass for a now of T+0.1.
+    assert archive_time(ISSUED + 0.99) == ISSUED + 0.99
+    assert archive_time(datetime.fromtimestamp(ISSUED + 0.5, tz=timezone.utc)) == ISSUED + 0.5
+
+
+def test_a_fraction_of_a_second_in_the_future_is_refused():
+    claims = {"iat": ISSUED, "exp": ISSUED + LIFETIME}
+
+    with pytest.raises(AttestationError, match="in the future"):
+        check_times_at(claims, ISSUED + 100.9, 0, now=ISSUED + 100.1)
+    check_times_at(claims, ISSUED + 100.1, 0, now=ISSUED + 100.1)
+
+
+def test_a_fraction_past_the_widened_expiry_is_refused():
+    claims = {"iat": ISSUED, "exp": ISSUED + 100}
+
+    check_times_at(claims, ISSUED + 101.4, 1.5, now=ISSUED + 1000)
+    with pytest.raises(AttestationError, match="had expired at that time"):
+        check_times_at(claims, ISSUED + 101.9, 1.5, now=ISSUED + 1000)
+
+
+@pytest.mark.parametrize("leeway", [float("nan"), float("inf"), -1, "5", True],
+                         ids=["nan", "inf", "negative", "a string", "a bool"])
+def test_a_leeway_that_is_not_a_finite_number_of_seconds_is_refused(server, leeway):
+    service, jwks = server
+    token = _token(service)
+
+    with pytest.raises(AttestationError, match="leeway"):
+        _verify(token, jwks, at=ISSUED + 60, leeway=leeway)
 
 
 # ---------------------------------------------------------------- the server
@@ -187,15 +213,18 @@ def test_the_server_refuses_other_times(server, at):
     (datetime.fromtimestamp(ISSUED, tz=timezone.utc).isoformat(), ISSUED),
     (datetime.fromtimestamp(ISSUED, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ISSUED),
     (datetime.fromtimestamp(ISSUED, tz=timezone(timedelta(hours=5, minutes=30))).isoformat(), ISSUED),
+    (f"{ISSUED}.5", ISSUED + 0.5),
     (None, None),
-], ids=["seconds", "iso offset", "iso z", "iso +05:30", "not given"])
+], ids=["seconds", "iso offset", "iso z", "iso +05:30", "fractional seconds", "not given"])
 def test_the_cli_reads_seconds_or_an_iso_time_with_its_offset(value, seconds):
     assert _parse_at(None, None, value) == seconds
 
 
 @pytest.mark.parametrize("value", [
-    datetime.fromtimestamp(ISSUED).isoformat(), "yesterday", "-5", "\uff11\uff12\uff13", "",
-], ids=["naive iso", "words", "negative", "fullwidth digits", "empty"])
+    datetime.fromtimestamp(ISSUED).isoformat(), "yesterday", "-5", "\uff11\uff12\uff13", "", "9" * 5000,
+    "1.", ".5", "1e9", "1_000",
+], ids=["naive iso", "words", "negative", "fullwidth digits", "empty", "5000 digits",
+        "a trailing point", "a leading point", "an exponent", "an underscore"])
 def test_the_cli_refuses_anything_else(value):
     import click
 
@@ -218,8 +247,8 @@ def test_a_check_at_a_time_returns_the_tokens_own_claims(server):
 
     claims = _verify(token, jwks, at=ISSUED + 60)
 
-    segment = token.split(".")[1]
-    assert claims == json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    key = service._ensure_key_pair().public_key_pem
+    assert claims == jwt.decode(token, key, algorithms=["ES256"], options={"verify_exp": False})
 
 
 @pytest.mark.parametrize("at", [10**400, -(10**400)], ids=["a huge int", "a huge negative int"])

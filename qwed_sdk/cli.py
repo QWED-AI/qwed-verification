@@ -14,6 +14,7 @@ Usage:
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -2469,22 +2470,26 @@ def _context_attestation_options(command):
     )(command)
 
 
-def _parse_at(_ctx, _param, value: Optional[str]) -> Optional[int]:
-    """--at as Unix seconds: digits, or an ISO 8601 time with its offset."""
+_AT_SECONDS = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,9})?", re.ASCII)
+
+
+def _parse_at(_ctx, _param, value: Optional[str]) -> Optional[float]:
+    """--at as Unix seconds (digits, with a fraction if wanted), or an ISO
+    8601 time with its offset."""
     from datetime import datetime
 
     if value is None:
         return None
     text = value.strip()
-    if text.isascii() and text.isdigit():
-        return int(text)
+    if _AT_SECONDS.fullmatch(text):
+        return float(text)
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00") if text.endswith("Z") else text)
     except ValueError:
         parsed = None
     if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
         raise click.BadParameter("give Unix seconds, or an ISO 8601 time with its offset (e.g. 2026-12-10T08:00:00Z)")
-    return int(parsed.timestamp())
+    return parsed.timestamp()
 
 
 def _names_a_host(server: str) -> bool:
@@ -2499,7 +2504,7 @@ def _names_a_host(server: str) -> bool:
 
 def _context_attestation_refusal(
     document: Any, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str] = None,
-    at: Optional[int] = None,
+    at: Optional[float] = None,
 ) -> Optional[str]:
     """Why ``document``'s attestation is refused, or None if it verifies
     with the keys given, names ``issuer`` (the default one when None) and
@@ -2571,7 +2576,7 @@ def _load_context_document(path: str, failure: Dict[str, Any]) -> Any:
 @_context_attestation_options
 def context_validate(
     path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
-    at: Optional[int],
+    at: Optional[float],
 ):
     """Validate a Verification Context document.
 
@@ -2601,7 +2606,7 @@ def context_validate(
 @_context_attestation_options
 def context_resolve(
     path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
-    at: Optional[int],
+    at: Optional[float],
 ):
     """Resolve the proof_ref commitment for a Verification Context document.
 
