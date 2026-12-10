@@ -829,12 +829,14 @@ func TestVerifyAttestationAtARecordsTime(t *testing.T) {
 		}
 	}
 	// Half a second ahead is still the future (CodeRabbit: truncating to
-	// whole seconds let it pass).
-	frozen := time.Now()
-	if _, err := VerifyAttestation(token, key.jwks, testProof, AttestationOptions{
+	// whole seconds let it pass). A token that verifies, and a now 200 ms
+	// into its second, so truncating At would land it at or before now.
+	frozen := time.Unix(time.Now().Unix(), int64(200*time.Millisecond))
+	_, err := VerifyAttestation(current, key.jwks, testProof, AttestationOptions{
 		At: frozen.Add(500 * time.Millisecond), Now: func() time.Time { return frozen },
-	}); !errors.Is(err, ErrAttestation) {
-		t.Fatalf("half a second ahead: want a refusal, got %v", err)
+	})
+	if !errors.Is(err, ErrAttestation) || !strings.Contains(err.Error(), "in the future") {
+		t.Fatalf("half a second ahead: want a refusal for the future, got %v", err)
 	}
 	notBefore := sign(t, key.private, defaultHeader(), testClaims(map[string]interface{}{
 		"iat": issued, "nbf": issued + 100, "exp": issued + 86400,

@@ -614,12 +614,17 @@ fn a_token_kept_with_a_record_is_checked_at_that_time() {
         .leeway(Duration::from_secs(5));
     assert!(verify(&with_leeway).is_ok());
     // Half a second ahead is still the future (CodeRabbit: flooring to whole
-    // seconds let it pass).
-    let frozen = SystemTime::now();
+    // seconds let it pass). A token that verifies, and a now 200 ms into its
+    // second, so flooring `at` would land it at or before now.
+    let current = sign(&signing, &header(), &claims(), false);
+    let frozen = UNIX_EPOCH + Duration::from_secs(now() as u64) + Duration::from_millis(200);
     let ahead = AttestationOptions::new()
         .now(frozen)
         .at(frozen + Duration::from_millis(500));
-    assert!(verify(&ahead).is_err());
+    rejected(
+        verify_attestation(&current, &jwks, PROOF, &ahead),
+        "in the future",
+    );
 
     let mut not_before = old.clone();
     not_before["nbf"] = json!(issued + 100);

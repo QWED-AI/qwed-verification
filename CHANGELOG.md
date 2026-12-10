@@ -52,8 +52,13 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - A leeway that is not a finite number of seconds, or is negative, is
     refused by the Python and TypeScript SDKs, with or without a time: a
     NaN leeway made every time check pass.
-  - The key that signed it must still be in the JWKS given: save the
-    server's JWKS before rotating its key. The four SDK READMEs say so.
+  - The key that signed it must still be in the JWKS given: run the server
+    with a configured signing key (`QWED_SIGNING_KEY`, the same on every
+    replica), since an ephemeral one is replaced on every restart, and save
+    its JWKS before rotating it. The four SDK READMEs say so.
+  - The Python SDK compares these times exactly (as fractions), so no
+    rounding moves a time across a bound and no number too large for a
+    float raises; `--at` keeps up to nine decimal places as written.
 
 - **An audit row stores what its `proof_ref` is the hash of (#578).** A row
   stored the result, with its `proof_ref`, but not the evidence the

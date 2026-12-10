@@ -39,9 +39,11 @@ import hashlib
 import ipaddress
 import math
 import re
+import sys
 import time
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timezone
+from fractions import Fraction
 from typing import Any
 
 import httpx
@@ -182,80 +184,105 @@ def _es256_keys(jwks: Mapping[str, Any]) -> list[tuple[Any, Any]]:
 
 _TIME_SECONDS = re.compile(r"\d{1,15}(?:\.\d{1,9})?", re.ASCII)
 TIME_FORMAT_HELP = "give Unix seconds, or an ISO 8601 time with its offset (e.g. 2026-12-10T08:00:00Z)"
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_NOT_A_TIME = "the time to verify at must be Unix seconds or an aware datetime"
+
+# Times to verify at are compared exactly (#578): a Fraction of seconds, so
+# that no rounding moves a time across a token's bound, and no number too
+# large for a float raises OverflowError instead of a refusal.
 
 
-def parse_time(text: str) -> float:
+def parse_time(text: str) -> Fraction:
     """A time to verify at, as written (``qwed context ... --at``): Unix
-    seconds (up to 15 digits, a fraction allowed), or an ISO 8601 time with
-    its offset. Raise ValueError for anything else."""
+    seconds (up to 15 digits, a fraction of up to nine allowed), or an ISO
+    8601 time with its offset, exactly. Raise ValueError for anything else."""
     text = text.strip()
     if _TIME_SECONDS.fullmatch(text):
-        return float(text)
+        return Fraction(text)
     try:
         parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
     except ValueError:
         parsed = None
     if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(TIME_FORMAT_HELP)
-    return parsed.timestamp()
+    return _seconds_of(parsed)
 
 
-def archive_time(at: Any) -> float:
-    """``at`` as Unix seconds, as precise as given: an int or float, or a
-    timezone-aware datetime. Raise AttestationError for anything else (a
+def _seconds_of(moment: datetime) -> Fraction:
+    """An aware ``moment`` as exact Unix seconds."""
+    since = moment - _EPOCH
+    return Fraction(since.days * 86_400 + since.seconds) + Fraction(since.microseconds, 1_000_000)
+
+
+def archive_time(at: Any) -> Fraction:
+    """``at`` as exact Unix seconds: an int, a finite float, a Fraction, or
+    a timezone-aware datetime. Raise AttestationError for anything else (a
     naive datetime, a bool, a number that is not finite)."""
-    if isinstance(at, bool):
-        raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
     if isinstance(at, datetime):
         if at.tzinfo is None or at.utcoffset() is None:
             raise AttestationError("the time to verify at must be timezone-aware")
-        return at.timestamp()
-    if _is_seconds(at):
-        try:
-            # A float, so a time no float holds is refused here, not raised
-            # as OverflowError by the comparisons later (CodeAnt).
-            return float(at)
-        except OverflowError:
-            pass
-    raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
+        return _seconds_of(at)
+    exact = _exact_seconds(at)
+    if exact is None:
+        raise AttestationError(_NOT_A_TIME)
+    return exact
 
 
-def check_times_at(claims: Mapping[str, Any], at: float, leeway: float, now: float | None = None) -> None:
+def check_times_at(claims: Mapping[str, Any], at: Any, leeway: Any, now: Any = None) -> None:
     """Raise AttestationError unless the verified ``claims`` were valid at
     ``at`` (Unix seconds), a time not after now (#578): issued by then
     (``iat``), valid by then (``nbf``, where the token has one), and not yet
     expired then (``exp``). ``leeway`` widens each of these, as it does for
-    the current time; it does not let ``at`` be later than now.
+    the current time; it does not let ``at`` be later than now. Compared
+    exactly.
 
     For a token kept with a record, checked at the record's time after it
     has expired; the key that signed it must still be in the JWKS given.
     """
-    if not _is_seconds(leeway) or leeway < 0:
-        raise AttestationError("leeway must be a finite number of seconds, not negative")
-    current = time.time() if now is None else now
-    if at > current:
+    check_leeway(leeway)
+    at, slack = archive_time(at), Fraction(leeway)
+    current = _exact_seconds(time.time() if now is None else now)
+    if current is None or at > current:
         raise AttestationError("the time to verify at is in the future")
-    issued, expires, not_before = claims.get("iat"), claims.get("exp"), claims.get("nbf")
-    if not _is_seconds(issued) or not _is_seconds(expires) or (not_before is not None and not _is_seconds(not_before)):
+    issued, expires = _exact_seconds(claims.get("iat")), _exact_seconds(claims.get("exp"))
+    not_before = claims.get("nbf")
+    starts = None if not_before is None else _exact_seconds(not_before)
+    if issued is None or expires is None or (not_before is not None and starts is None):
         raise AttestationError("attestation signature or claims do not verify")
-    if issued > at + leeway:
+    if issued > at + slack:
         raise AttestationError("attestation was issued after that time")
-    if not_before is not None and not_before > at + leeway:
+    if starts is not None and starts > at + slack:
         raise AttestationError("attestation was not yet valid at that time (nbf)")
-    if at >= expires + leeway:
+    if at >= expires + slack:
         raise AttestationError("attestation had expired at that time")
 
 
-def _is_seconds(value: Any) -> bool:
-    """An int, or a finite float: math.isfinite would raise OverflowError
-    for an int too large for a float."""
+def check_leeway(leeway: Any) -> None:
+    """Raise AttestationError unless ``leeway`` is seconds a float can hold,
+    finite and not negative: a NaN one made every time check pass, and PyJWT
+    adds it to the current time as a float."""
+    seconds = _exact_seconds(leeway)
+    if seconds is None or seconds < 0 or abs(seconds) > _LARGEST_FLOAT:
+        raise AttestationError("leeway must be a finite number of seconds, not negative")
+
+
+_LARGEST_FLOAT = Fraction(sys.float_info.max)
+
+
+def _exact_seconds(value: Any) -> Fraction | None:
+    """``value`` as exact seconds: an int, a finite float or a Fraction; None
+    for anything else, a bool included."""
     if isinstance(value, bool):
-        return False
-    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+        return None
+    if isinstance(value, (int, Fraction)):
+        return Fraction(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return Fraction(value)
+    return None
 
 
 def _decode(
-    token: str, key: Any, *, issuer: str, leeway: float, at: float | None = None,
+    token: str, key: Any, *, issuer: str, leeway: float, at: Fraction | None = None,
 ) -> dict[str, Any] | None:
     """The verified header and claims, or None if ``key`` did not sign the
     token. Every other failure raises AttestationError. With ``at``, expiry
@@ -315,8 +342,7 @@ def _verified_claims(
     """The claims of ``token``, verified with a key in ``jwks`` and of type
     ``token_type``, valid now or, given ``at``, at that time; raise
     AttestationError otherwise."""
-    if not _is_seconds(leeway) or leeway < 0:
-        raise AttestationError("leeway must be a finite number of seconds, not negative")
+    check_leeway(leeway)
     at_seconds = None if at is None else archive_time(at)
     # A compact JWT is base64url, so ASCII. PyJWT encodes the token as UTF-8
     # first, and an unpaired surrogate raised UnicodeEncodeError, not an

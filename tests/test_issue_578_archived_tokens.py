@@ -263,12 +263,37 @@ def test_an_int_too_large_for_a_float_is_refused_not_raised(server, at):
 
 @pytest.mark.parametrize("at", [10**400, -(10**400)], ids=["huge", "huge negative"])
 def test_an_int_too_large_for_a_float_is_refused_with_a_fractional_leeway(server, at):
-    # CodeAnt: at + 0.5 raised OverflowError for an int no float holds.
+    # CodeAnt: at + 0.5 raised OverflowError for an int no float holds. It
+    # is now compared exactly: the future, or before the token was issued.
     service, jwks = server
     token = _token(service)
 
-    with pytest.raises(AttestationError, match="time to verify at"):
+    with pytest.raises(AttestationError):
         _verify(token, jwks, at=at, leeway=0.5)
+
+
+def test_a_written_fraction_is_kept_exactly():
+    # CodeRabbit: as a float, 1699999999.999999999 became 1700000000.0, so a
+    # token expiring at 1700000000 was refused at a time before its expiry.
+    from qwed_sdk.attestation import parse_time
+
+    at = parse_time("1699999999.999999999")
+    claims = {"iat": 1_699_999_000, "exp": 1_700_000_000}
+
+    check_times_at(claims, at, 0, now=1_800_000_000)
+    with pytest.raises(AttestationError, match="had expired at that time"):
+        check_times_at(claims, parse_time("1700000000"), 0, now=1_800_000_000)
+
+
+@pytest.mark.parametrize("leeway", [10**400, 10**309], ids=["10**400", "just past the largest float"])
+def test_a_leeway_no_float_holds_is_refused_not_raised(server, leeway):
+    # Gitar and CodeRabbit: it raised OverflowError when added to a float.
+    service, jwks = server
+    token = _token(service)
+
+    for at in (None, ISSUED + 60, ISSUED + 0.5):
+        with pytest.raises(AttestationError, match="leeway"):
+            _verify(token, jwks, at=at, leeway=leeway)
 
 
 def test_the_leeway_does_not_let_the_time_be_later_than_now(server):

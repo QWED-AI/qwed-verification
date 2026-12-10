@@ -2467,7 +2467,7 @@ def _context_attestation_options(command):
     )(command)
 
 
-def _parse_at(_ctx, _param, value: Optional[str]) -> Optional[float]:
+def _parse_at(_ctx, _param, value: Optional[str]) -> Any:
     from qwed_sdk.attestation import TIME_FORMAT_HELP, parse_time
 
     try:
@@ -2488,7 +2488,7 @@ def _names_a_host(server: str) -> bool:
 
 def _context_attestation_refusal(
     document: Any, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str] = None,
-    at: Optional[float] = None,
+    at: Any = None,
 ) -> Optional[str]:
     """Why ``document``'s attestation is refused, or None if it verifies
     with the keys given, names ``issuer`` (the default one when None) and
@@ -2560,7 +2560,7 @@ def _load_context_document(path: str, failure: Dict[str, Any]) -> Any:
 @_context_attestation_options
 def context_validate(
     path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
-    at: Optional[float],
+    at: Any,
 ):
     """Validate a Verification Context document.
 
@@ -2590,7 +2590,7 @@ def context_validate(
 @_context_attestation_options
 def context_resolve(
     path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
-    at: Optional[float],
+    at: Any,
 ):
     """Resolve the proof_ref commitment for a Verification Context document.
 
