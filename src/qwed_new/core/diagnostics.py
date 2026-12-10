@@ -434,6 +434,8 @@ from qwed_new.core.attestation_formats import PROOF_ENCODING  # noqa: E402
 # beside its to_dict(), which leaves it out, to the route that signs it: the
 # server's own dict, never a request's (core/route_diagnostics.py).
 PROOF_ENCODING_KEY = "proof_encoding"
+# And the text its proof_ref hashes, for the audit row (#578).
+PROOF_EVIDENCE_KEY = "proof_evidence"
 
 
 def _sha256_ref(payload: str) -> str:
@@ -450,15 +452,19 @@ def legacy_proof_ref(evidence: Dict[str, Any]) -> str:
 
     Raises ValueError when the evidence is not JSON-serializable.
     """
+    return _sha256_ref(_legacy_pre_image(evidence))
+
+
+def _legacy_pre_image(evidence: Dict[str, Any]) -> str:
+    """``json.dumps(evidence, sort_keys=True)``, or ValueError."""
     try:
-        payload = json.dumps(evidence, sort_keys=True)
+        return json.dumps(evidence, sort_keys=True)
     except (TypeError, ValueError) as exc:
         raise ValueError(
             f"Proof evidence must be JSON-serializable for proof_ref hashing: {exc}"
         ) from exc
     except RecursionError as exc:
         raise _too_deep() from exc
-    return _sha256_ref(payload)
 
 
 def _legacy_text(evidence: Dict[str, Any]) -> Optional[str]:
@@ -494,18 +500,26 @@ def proof_ref_and_encoding(evidence: Dict[str, Any] | str) -> Tuple[str, Optiona
     is nested too deeply to encode: that is refused, not hashed the earlier
     way, since how much stack is left depends on the caller.
     """
+    text, encoding = proof_text_and_encoding(evidence)
+    return _sha256_ref(text), encoding
+
+
+def proof_text_and_encoding(evidence: Dict[str, Any] | str) -> Tuple[str, Optional[str]]:
+    """The text ``proof_ref_and_encoding`` hashes, and its encoding: what a
+    checker hashes to rebuild the proof_ref (#578, stored with the audit row
+    as ``proof_evidence``). Raises as ``proof_ref_and_encoding``."""
     if isinstance(evidence, str):
-        return _sha256_ref(evidence), None
+        return evidence, None
     # Here, not at the top: verification_context is a large module that
     # does not need diagnostics, and engines import this one early.
     from qwed_new.core.verification_context import canonical_json
 
     try:
-        return _sha256_ref(canonical_json(evidence)), PROOF_ENCODING
+        return canonical_json(evidence), PROOF_ENCODING
     except RecursionError as exc:
         raise _too_deep() from exc
     except ValueError:
-        return legacy_proof_ref(evidence), None
+        return _legacy_pre_image(evidence), None
 
 
 def proof_ref_and_encoding_of_json(text: str) -> Tuple[str, Optional[str]]:
@@ -514,14 +528,20 @@ def proof_ref_and_encoding_of_json(text: str) -> Tuple[str, Optional[str]]:
     of the value it holds, or, where that encoding cannot hold it, the hash
     of ``text`` itself, which is the earlier encoding's.
     """
+    proof_text, encoding = proof_text_and_encoding_of_json(text)
+    return _sha256_ref(proof_text), encoding
+
+
+def proof_text_and_encoding_of_json(text: str) -> Tuple[str, Optional[str]]:
+    """The text ``proof_ref_and_encoding_of_json`` hashes, and its encoding."""
     from qwed_new.core.verification_context import canonical_json_of_json_text
 
     try:
-        return _sha256_ref(canonical_json_of_json_text(text)), PROOF_ENCODING
+        return canonical_json_of_json_text(text), PROOF_ENCODING
     except RecursionError as exc:
         raise _too_deep() from exc
     except ValueError:
-        return _sha256_ref(text), None
+        return text, None
 
 
 def compute_proof_ref(evidence: Dict[str, Any] | str) -> str:
@@ -600,6 +620,11 @@ class DiagnosticResult:
     # evidence it came from does. Hashed only when re-verification reads
     # legacy_proof_ref (core/reverification.py). Internal: never serialized.
     legacy_source: Optional[str] = field(default=None, repr=False, compare=False)
+    # The text proof_ref is the SHA-256 of (#578): the evidence in the
+    # encoding proof_encoding names, or the earlier one. The audit row
+    # stores it as proof_evidence, so a reader can rebuild the proof_ref
+    # from the row. Internal: not in to_dict, which a response carries.
+    proof_evidence: Optional[str] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.agent_message or not self.agent_message.strip():
@@ -649,6 +674,7 @@ class DiagnosticResult:
             raw_llm_output=self.raw_llm_output,
             proof_encoding=self.proof_encoding,
             legacy_source=self.legacy_source,
+            proof_evidence=self.proof_evidence,
         )
 
     def with_audit_record(
@@ -668,9 +694,12 @@ class DiagnosticResult:
             raw_llm_output=raw_llm_output,
             proof_encoding=self.proof_encoding,
             legacy_source=self.legacy_source,
+            proof_evidence=self.proof_evidence,
         )
 
-    def with_proof_origin(self, proof_encoding: Optional[str], legacy_source: Optional[str]) -> "DiagnosticResult":
+    def with_proof_origin(
+        self, proof_encoding: Optional[str], legacy_source: Optional[str], proof_evidence: Optional[str] = None,
+    ) -> "DiagnosticResult":
         """This result, naming how its proof_ref was computed and what the
         pre-#578 proof_ref hashes (#578). For the server's own steps only:
         the control plane and the route that rebuilds its diagnostic. Built
@@ -684,6 +713,7 @@ class DiagnosticResult:
             raw_llm_output=self.raw_llm_output,
             proof_encoding=proof_encoding,
             legacy_source=legacy_source,
+            proof_evidence=self.proof_evidence if proof_evidence is None else proof_evidence,
         )
 
     @property
@@ -852,21 +882,22 @@ class DiagnosticResult:
         if proof_data is not None and evidence_json is not None:
             raise ValueError("give proof_data or evidence_json, not both")
         if proof_data is not None:
-            proof_ref, encoding = proof_ref_and_encoding(proof_data)
+            text, encoding = proof_text_and_encoding(proof_data)
             legacy_source: Optional[str] = proof_data
         elif evidence_json is not None:
-            proof_ref, encoding = proof_ref_and_encoding_of_json(evidence_json)
+            text, encoding = proof_text_and_encoding_of_json(evidence_json)
             legacy_source = evidence_json
         else:
-            proof_ref, encoding = proof_ref_and_encoding(evidence)
-            legacy_source = _legacy_text(evidence)
+            text, encoding = proof_text_and_encoding(evidence)
+            legacy_source = text if encoding is None else _legacy_text(evidence)
         return cls(
             status=DiagnosticStatus.VERIFIED,
             agent_message=agent_message,
             developer_fields=developer_fields,
-            proof_ref=proof_ref,
+            proof_ref=_sha256_ref(text),
             proof_encoding=encoding,
             legacy_source=legacy_source,
+            proof_evidence=text,
         )
 
     @classmethod
@@ -1637,6 +1668,8 @@ __all__ = [
     "legacy_proof_ref",
     "PROOF_ENCODING",
     "PROOF_ENCODING_KEY",
+    "PROOF_EVIDENCE_KEY",
+    "proof_text_and_encoding",
     "enforce_trust_decision",
     "admission_decision",
     "merge_diagnostic_result",

@@ -113,6 +113,14 @@ class VerificationLog(SQLModel, table=True):
     # wrote the row (#578), as canonical JSON: core/engine_versions.py. Null
     # on rows written before the column existed. Covered by the entry hash.
     engine_versions: str | None = None
+    # The text the row's proof_ref is the SHA-256 of (#578): the evidence in
+    # its encoding, so a reader can rebuild the proof_ref from the row alone.
+    # Stored up to audit_logger.MAX_STORED_PROOF_EVIDENCE_CHARS; above that it
+    # is null and proof_evidence_chars says how long it was. Both null on
+    # rows without a proof_ref and on rows written before #578's gap 4.
+    # Both covered by the entry hash.
+    proof_evidence: str | None = None
+    proof_evidence_chars: int | None = None
 
 class SecurityEvent(SQLModel, table=True):
     """

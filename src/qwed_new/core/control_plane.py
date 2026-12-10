@@ -31,6 +31,7 @@ from qwed_new.core.security import EnhancedSecurityGateway, redact_pii
 from qwed_new.core.output_sanitizer import OutputSanitizer
 from qwed_new.core.diagnostics import (
     PROOF_ENCODING_KEY,
+    PROOF_EVIDENCE_KEY,
     AdmissionDecision,
     DiagnosticResult,
     admission_decision,
@@ -466,6 +467,7 @@ class ControlPlane:
             # to_dict leaves it out; the route that signs the diagnostic
             # names it in the token (#578).
             response[PROOF_ENCODING_KEY] = enforced.proof_encoding
+            response[PROOF_EVIDENCE_KEY] = enforced.proof_evidence
             
             # 7. Track Metrics
             if organization_id:

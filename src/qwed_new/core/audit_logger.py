@@ -18,7 +18,8 @@ continuity SecurityError rather than fork the chain.
 
 Releases: since #484 the entry hash covers ``api_key_id`` and
 ``verifier_version``, since #307 ``admission``, since #528 ``latency_ms`` and
-since #578 ``engine_versions``. An older release cannot verify a row hashed
+since #578 ``engine_versions``, then ``proof_evidence`` and
+``proof_evidence_chars``. An older release cannot verify a row hashed
 that way,
 so with such a row as an organisation's chain head it refuses further appends
 for that organisation. Upgrade every process together, and do not run an
@@ -46,6 +47,10 @@ from qwed_new.core.request_caller import request_api_key_id, request_latency_ms
 logger = logging.getLogger(__name__)
 
 AUDIT_SECRET_ENV_VAR = "QWED_AUDIT_SECRET_KEY"
+
+# The longest proof pre-image a row stores (#578), the same bound as its
+# result (#339). A longer one is not stored; the row records its length.
+MAX_STORED_PROOF_EVIDENCE_CHARS = 64_000
 
 # Rows per page when verify_audit_trail walks the chain.
 _TRAIL_PAGE_ROWS = 500
@@ -139,9 +144,15 @@ class AuditLogger:
         domain: str,
         raw_llm_output: Optional[str] = None,
         admission: Optional[str] = None,
+        proof_evidence: Optional[str] = None,
     ) -> str:
         """
         Log a verification event with cryptographic signature.
+
+        ``proof_evidence`` is the text the result's proof_ref is the SHA-256
+        of (#578), or None for a result without one. It is stored up to
+        MAX_STORED_PROOF_EVIDENCE_CHARS; its length is stored either way.
+        Both are covered by the hash.
 
         ``admission`` is the admission decision the route made ("ADMIT" or
         "BLOCKED"; "ADMIT" or "DENY" from the Verification Context route), or
@@ -184,6 +195,7 @@ class AuditLogger:
                 raw_llm_output=raw_llm_output,
                 admission=admission,
                 latency_ms=latency_ms,
+                proof_evidence=proof_evidence,
             )
 
     def _append(
@@ -199,9 +211,18 @@ class AuditLogger:
         raw_llm_output: Optional[str],
         admission: Optional[str] = None,
         latency_ms: Optional[int] = None,
+        proof_evidence: Optional[str] = None,
     ) -> str:
         """Append one entry under the chain lock (see log_verification)."""
         timestamp = datetime.now(timezone.utc)
+        if proof_evidence is not None and not isinstance(proof_evidence, str):
+            raise SecurityError("Audit entry proof evidence must be text")
+        evidence_chars = None if proof_evidence is None else len(proof_evidence)
+        stored_evidence = (
+            proof_evidence
+            if evidence_chars is not None and evidence_chars <= MAX_STORED_PROOF_EVIDENCE_CHARS
+            else None
+        )
 
         with Session(engine) as session:
             self._prepare_append_session(session, organization_id)
@@ -246,6 +267,9 @@ class AuditLogger:
                 # The engine releases installed in this process (#578), as
                 # the stored text. Covered.
                 "engine_versions": engine_versions,
+                # What the proof_ref hashes, and its length (#578). Covered.
+                "proof_evidence": stored_evidence,
+                "proof_evidence_chars": evidence_chars,
             }
 
             entry_hash = self._compute_hash(log_data)
@@ -268,6 +292,8 @@ class AuditLogger:
                 admission=admission,
                 latency_ms=latency_ms,
                 engine_versions=engine_versions,
+                proof_evidence=stored_evidence,
+                proof_evidence_chars=evidence_chars,
             )
             session.add(log_entry)
             session.commit()
@@ -523,6 +549,14 @@ class AuditLogger:
     def _reconstruct_log_data(self, log_entry: VerificationLog) -> Dict[str, Any]:
         """Rebuild the canonical payload for integrity verification."""
         return {
+            **self._reconstruct_pre_evidence_log_data(log_entry),
+            "proof_evidence": log_entry.proof_evidence,
+            "proof_evidence_chars": log_entry.proof_evidence_chars,
+        }
+
+    def _reconstruct_pre_evidence_log_data(self, log_entry: VerificationLog) -> dict[str, Any]:
+        """Rebuild the payload for entries hashed before the proof evidence was stored (#578)."""
+        return {
             **self._reconstruct_pre_engine_log_data(log_entry),
             "engine_versions": log_entry.engine_versions,
         }
@@ -648,20 +682,12 @@ class AuditLogger:
         clearing it on a row written since.
 
         And for ``engine_versions`` (#578), the same way: the shapes before
-        it are candidates only while it is null.
+        it are candidates only while it is null; and for ``proof_evidence``
+        and ``proof_evidence_chars`` (#578), only while both are.
         """
         payloads = [self._reconstruct_log_data(log_entry)]
-        if log_entry.engine_versions is None:
-            payloads.append(self._reconstruct_pre_engine_log_data(log_entry))
-            if log_entry.latency_ms is None:
-                payloads.append(self._reconstruct_pre_latency_log_data(log_entry))
-                if log_entry.admission is None:
-                    payloads.append(self._reconstruct_pre_admission_log_data(log_entry))
-                    if log_entry.api_key_id is None and log_entry.verifier_version is None:
-                        payloads += [
-                            self._reconstruct_pre_caller_log_data(log_entry),
-                            self._reconstruct_legacy_log_data(log_entry),
-                        ]
+        if log_entry.proof_evidence is None and log_entry.proof_evidence_chars is None:
+            payloads += self._older_payloads(log_entry)
         candidates = []
         for payload in payloads:
             candidates.append(self._compute_hash(payload))
@@ -669,6 +695,27 @@ class AuditLogger:
             naive_payload["timestamp"] = _naive_ts(log_entry.timestamp).isoformat()
             candidates.append(self._compute_hash(naive_payload))
         return candidates
+
+    def _older_payloads(self, log_entry: VerificationLog) -> list[dict[str, Any]]:
+        """The payload shapes before the proof evidence was stored (#578),
+        each a candidate only while the fields it leaves out are null (see
+        ``_expected_hashes``)."""
+        payloads = [self._reconstruct_pre_evidence_log_data(log_entry)]
+        if log_entry.engine_versions is not None:
+            return payloads
+        payloads.append(self._reconstruct_pre_engine_log_data(log_entry))
+        if log_entry.latency_ms is not None:
+            return payloads
+        payloads.append(self._reconstruct_pre_latency_log_data(log_entry))
+        if log_entry.admission is not None:
+            return payloads
+        payloads.append(self._reconstruct_pre_admission_log_data(log_entry))
+        if log_entry.api_key_id is None and log_entry.verifier_version is None:
+            payloads += [
+                self._reconstruct_pre_caller_log_data(log_entry),
+                self._reconstruct_legacy_log_data(log_entry),
+            ]
+        return payloads
 
     def _verify_chain_link(
         self,

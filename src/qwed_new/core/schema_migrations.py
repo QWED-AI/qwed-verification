@@ -24,6 +24,8 @@ ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("admission", "VARCHAR"),  # #307
         ("latency_ms", "INTEGER"),  # #528
         ("engine_versions", "VARCHAR"),  # #578
+        ("proof_evidence", "TEXT"),  # #578
+        ("proof_evidence_chars", "INTEGER"),  # #578
     ],
 }
 
