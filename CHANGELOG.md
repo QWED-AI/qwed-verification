@@ -30,6 +30,35 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Added
 
+- **An audit row stores what its `proof_ref` is the hash of (#578).** A row
+  stored the result, with its `proof_ref`, but not the evidence the
+  `proof_ref` is the SHA-256 of, so the `proof_ref` could not be rebuilt
+  from the row; every string in the result was cut to 1,000 characters; and
+  `/verify/code` stored the first 200 characters of the code as the row's
+  query, though the `proof_ref` and the token bind all of it.
+  - Every VERIFIED result carries the text its `proof_ref` hashes (the
+    evidence in the encoding the token names, or the earlier one). The new
+    nullable `VerificationLog.proof_evidence` stores it up to 64,000
+    characters (`MAX_STORED_PROOF_EVIDENCE_CHARS`, the row's own bound, #339),
+    and `proof_evidence_chars` its length either way, so a longer one is
+    recorded as not stored, not missing. A row without a `proof_ref` has
+    neither. Every route, the agent route and batch items store it; the
+    natural-language routes take it from the control plane only if its
+    SHA-256 is the `proof_ref`.
+  - Both are covered by the entry hash. Rows hashed before still verify
+    while both are null; setting either on such a row, or changing or
+    clearing either on a newer one, fails verification. As before, an older
+    release cannot verify a row hashed this way: upgrade every process
+    together.
+  - `/audit/logs/{log_id}` and both CSV exports return both. An existing
+    database gets the columns at startup.
+  - `/verify/code` stores the whole code as the row's query, as every other
+    route stores its statement.
+  - Strings in the stored result are kept whole while the row fits its
+    64,000 characters, and cut to 1,000 only when it does not, so the row
+    keeps its structure (status, `proof_ref`) rather than becoming a
+    preview.
+
 - **Each audit row records the engine releases installed in the server
   that wrote it (#578).** A row carried QWED's own version
   (`verifier_version`, #484) and nothing about SymPy, SQLGlot or z3-solver,
