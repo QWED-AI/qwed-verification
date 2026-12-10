@@ -77,7 +77,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - The verdict's token signs how: `qwed.proof_encoding` is
     `"canonical-json-1"`. It is an added claim of token format 1.1; a
     verifier that does not know it ignores it, and `qwed.proof_hash` is
-    still the answer's `proof_ref`.
+    still the answer's `proof_ref`. The Rust (`QwedClaims`), Go
+    (`QWEDClaims`) and TypeScript SDKs' verified claims have an optional
+    `proof_encoding`, empty where the token names none; the four SDK
+    READMEs say how a `proof_ref` is computed.
   - Evidence the encoding cannot hold (a non-finite number, an integer no
     IEEE-754 double holds exactly, a lone surrogate) keeps the earlier
     `json.dumps` hash, and its token names no encoding. No verdict changes:
