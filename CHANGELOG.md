@@ -53,7 +53,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - `/audit/logs/{log_id}` and both CSV exports return both. An existing
     database gets the columns at startup.
   - `/verify/code` stores the whole code as the row's query, as every other
-    route stores its statement.
+    route stores its statement. The audit log, and its exports, now hold the
+    whole code (and the evidence holds it too, up to the bound), where they
+    held its first 200 characters: treat them as being as sensitive as the
+    code sent to `/verify/code`.
   - Strings in the stored result are kept whole while the row fits its
     64,000 characters, and cut to 1,000 only when it does not, so the row
     keeps its structure (status, `proof_ref`) rather than becoming a

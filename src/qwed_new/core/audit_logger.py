@@ -40,6 +40,7 @@ from sqlmodel import Session, create_engine, select
 
 from qwed_new import __version__ as _QWED_VERSION
 from qwed_new.core import database as _database
+from qwed_new.core.audit_result import MAX_LOG_RESULT_CHARS
 from qwed_new.core.engine_versions import engine_versions as _engine_versions
 from qwed_new.core.models import Organization, VerificationLog
 from qwed_new.core.request_caller import request_api_key_id, request_latency_ms
@@ -48,9 +49,10 @@ logger = logging.getLogger(__name__)
 
 AUDIT_SECRET_ENV_VAR = "QWED_AUDIT_SECRET_KEY"
 
-# The longest proof pre-image a row stores (#578), the same bound as its
-# result (#339). A longer one is not stored; the row records its length.
-MAX_STORED_PROOF_EVIDENCE_CHARS = 64_000
+# The longest proof pre-image a row stores (#578): the same bound as its
+# result (#339), taken from it. A longer one is not stored; the row records
+# its length.
+MAX_STORED_PROOF_EVIDENCE_CHARS = MAX_LOG_RESULT_CHARS
 
 # Rows per page when verify_audit_trail walks the chain.
 _TRAIL_PAGE_ROWS = 500
