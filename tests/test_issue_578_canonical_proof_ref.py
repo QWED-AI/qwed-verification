@@ -153,7 +153,8 @@ def test_changing_the_evidence_afterwards_changes_neither_ref():
     evidence["y"]["z"] = "b"
     evidence["new"] = True
 
-    assert (result.proof_ref, result.legacy_proof_ref) == before
+    after = (result.proof_ref, result.legacy_proof_ref)
+    assert after == before
     assert result.legacy_proof_ref == _sha(json.dumps({"x": [1], "y": {"z": "a"}}, sort_keys=True))
 
 
