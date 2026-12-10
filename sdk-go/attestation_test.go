@@ -784,6 +784,21 @@ func TestVerifyAttestationRefusesATokenOfAnotherFormat(t *testing.T) {
 	mustReject(t, err, ErrAttestation, "format this client does not know")
 }
 
+func TestVerifyAttestationReadsTheProofEncoding(t *testing.T) {
+	// #578: how qwed.proof_hash was computed; absent in earlier tokens.
+	key := newTestKey(t)
+	named := testClaims(nil)
+	named["qwed"].(map[string]interface{})["proof_encoding"] = "canonical-json-1"
+	claims, err := VerifyAttestation(sign(t, key.private, defaultHeader(), named, false), key.jwks, testProof, AttestationOptions{})
+	if err != nil || claims.QWED.ProofEncoding != "canonical-json-1" {
+		t.Fatalf("a token naming the encoding: %v %+v", err, claims)
+	}
+	claims, err = VerifyAttestation(sign(t, key.private, defaultHeader(), testClaims(nil), false), key.jwks, testProof, AttestationOptions{})
+	if err != nil || claims.QWED.ProofEncoding != "" {
+		t.Fatalf("a token naming none: %v %+v", err, claims)
+	}
+}
+
 // withVerifierVersion is a 1.1 token's claims, signing version (none when nil).
 func withVerifierVersion(version interface{}) map[string]interface{} {
 	claims := testClaims(nil)

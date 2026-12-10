@@ -143,6 +143,11 @@ pub struct QwedClaims {
     #[serde(default)]
     pub query_hash: Option<String>,
     pub proof_hash: String,
+    /// How `proof_hash` was computed (#578): `canonical-json-1`, SHA-256 of
+    /// the evidence in the Verification Context spec's canonical encoding;
+    /// `None` for the earlier, Python-specific encoding.
+    #[serde(default)]
+    pub proof_encoding: Option<String>,
     /// The server's admission, `ADMIT` or `BLOCKED`, on a route that decides
     /// one (#321); `None` otherwise.
     #[serde(default)]
