@@ -1,9 +1,9 @@
 import json
 from dataclasses import replace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictFloat, StrictInt
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
@@ -64,10 +64,13 @@ class DiagnosticVerificationContextRequest(BaseModel):
 class VerificationContextDocumentRequest(BaseModel):
     """``require_attestation``: the document must carry an attestation this
     server's key verifies and that signs it (spec v1.1, #319). Pass false
-    to check the schema or ``proof_ref`` alone, as for a v1.0 document."""
+    to check the schema or ``proof_ref`` alone, as for a v1.0 document.
+    ``at``: Unix seconds, not after now, to check the attestation at that
+    time instead of now, for a document kept with a record (#578)."""
 
     document: Dict[str, Any]
     require_attestation: bool = True
+    at: Optional[Union[StrictInt, StrictFloat]] = None
 
 
 def _malformed_diagnostic_result() -> DiagnosticResult:
@@ -411,7 +414,7 @@ def _attestation_refusal(payload: VerificationContextDocumentRequest) -> Optiona
     if not payload.require_attestation:
         return None
     try:
-        return document_attestation_refusal(payload.document)
+        return document_attestation_refusal(payload.document, at=payload.at)
     except (RuntimeError, ValueError):
         raise HTTPException(status_code=500, detail=_ATTESTATION_VERIFICATION_FAILED) from None
 

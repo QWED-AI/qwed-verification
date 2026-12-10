@@ -553,6 +553,12 @@ describe('the attested admission (#321)', () => {
         const now = Math.floor(Date.now() / 1000);
         await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: now + 0.5, now }))
             .rejects.toThrow(/in the future/);
+        // A NaN now would make every comparison false, so pass (CodeAnt).
+        for (const badNow of [Number.NaN, Number.POSITIVE_INFINITY]) {
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: issued + 60, now: badNow }))
+                .rejects.toThrow(/now must be/);
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, now: badNow })).rejects.toThrow(/now must be/);
+        }
         // The current instant, a fraction into its second, is not the future (Gitar).
         const fresh = await sign(privateKey, await claims({ iat: now - 1 }));
         await expect(verifyAttestation(fresh, jwks, { proofRef: PROOF, at: new Date() })).resolves.toBeDefined();

@@ -25,6 +25,7 @@ from qwed_sdk import AttestationError, verify_attestation
 from qwed_sdk.attestation import archive_time, check_times_at
 from qwed_sdk.cli import _parse_at
 from tests.test_issue_319_sdk_attestation import _pem
+from tests.test_issue_319_vc_routes_cli import QUERY as CONTEXT_QUERY, _run, _write, api, fresh_service  # noqa: F401
 
 PROOF = "sha256:" + "e" * 64
 QUERY = "2+2=4"
@@ -302,3 +303,60 @@ def test_the_leeway_does_not_let_the_time_be_later_than_now(server):
 
     with pytest.raises(AttestationError, match="in the future"):
         _verify(token, jwks, at=int(time.time()) + 30, leeway=60)
+
+
+# ---------------------------------------------------------------- documents over HTTP (CodeAnt)
+
+def _old_document(api):  # noqa: F811
+    """A document the server signed three days ago: its attestation has expired."""
+    import types
+    from unittest.mock import patch
+
+    from qwed_new.core import attestation as attestation_module
+
+    clock = types.SimpleNamespace(time=lambda: float(ISSUED))
+    with patch.object(attestation_module, "time", clock):
+        return api.post("/verification-context/from-diagnostic", json={
+            "query": CONTEXT_QUERY, "verifier": "TestVerifier",
+            "diagnostic": {"status": "UNVERIFIABLE", "agent_message": "m"},
+        }).json()
+
+
+def test_the_server_checks_an_old_document_at_its_records_time(api):  # noqa: F811
+    document = _old_document(api)
+
+    for route, ok in (("/verification-context/validate", {"valid": True}), ("/verification-context/resolve", None)):
+        now = api.post(route, json={"document": document}).json()
+        then = api.post(route, json={"document": document, "at": ISSUED + 60}).json()
+        assert now["error"] == "attestation_invalid", route
+        assert "error" not in then, route
+        if ok is not None:
+            assert then == ok
+
+
+@pytest.mark.parametrize("at", [True, "1700000000", [ISSUED], {"t": ISSUED}], ids=["a bool", "a string", "a list", "a dict"])
+def test_the_server_takes_only_a_number(api, at):  # noqa: F811
+    document = _old_document(api)
+
+    assert api.post("/verification-context/validate", json={"document": document, "at": at}).status_code == 422
+
+
+@pytest.mark.parametrize("at", [ISSUED - 1, ISSUED + LIFETIME, int(time.time()) + 3600],
+                         ids=["before iat", "at exp", "in the future"])
+def test_the_server_refuses_a_document_at_another_time(api, at):  # noqa: F811
+    document = _old_document(api)
+
+    answer = api.post("/verification-context/validate", json={"document": document, "at": at}).json()
+
+    assert answer == {"valid": False, "error": "attestation_invalid"}
+
+
+def test_the_client_sends_the_time_as_seconds():
+    from qwed_sdk.client import _document_request
+
+    moment = datetime.fromtimestamp(ISSUED, tz=timezone.utc) + timedelta(microseconds=500_000)
+
+    assert _document_request({"a": 1}, True, moment) == {"document": {"a": 1}, "require_attestation": True, "at": ISSUED + 0.5}
+    assert _document_request({"a": 1}, False, None) == {"document": {"a": 1}, "require_attestation": False}
+    with pytest.raises(AttestationError):
+        _document_request({"a": 1}, True, "yesterday")

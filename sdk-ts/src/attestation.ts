@@ -389,6 +389,10 @@ export async function verifyAttestation(
     }
     const now = options.now ?? Math.floor(Date.now() / 1000);
     const leeway = options.leewaySeconds ?? 0;
+    // A NaN now would make every time comparison false, so pass (CodeAnt).
+    if (options.now !== undefined && (typeof options.now !== 'number' || !Number.isFinite(options.now))) {
+        throw new AttestationError('now must be a finite number of seconds');
+    }
     // A NaN or infinite leeway would make every time check pass.
     if (typeof leeway !== 'number' || !Number.isFinite(leeway) || leeway < 0) {
         throw new AttestationError('leewaySeconds must be a finite number of seconds, not negative');

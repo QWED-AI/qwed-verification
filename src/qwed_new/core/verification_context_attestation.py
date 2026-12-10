@@ -55,7 +55,7 @@ def attest_document(document: Mapping[str, Any]) -> Dict[str, Any]:
     return signed
 
 
-def document_attestation_refusal(document: Any) -> Optional[str]:
+def document_attestation_refusal(document: Any, at: Optional[float] = None) -> Optional[str]:
     """None if ``document`` carries an attestation that this server's key
     verifies and that signs this document; otherwise why not,
     ATTESTATION_REQUIRED or ATTESTATION_INVALID (#319).
@@ -65,13 +65,14 @@ def document_attestation_refusal(document: Any) -> Optional[str]:
     server's key rather than a JWKS. A document this server signed with a
     key it no longer holds (a restart without a configured key, or a
     rotation) is ATTESTATION_INVALID. The service's own failure to load its
-    key raises.
+    key raises. ``at``, when given, checks the attestation at that time, not
+    now (#578; see ``AttestationService.verify_attestation``).
     """
     token = document.get("attestation") if isinstance(document, Mapping) else None
     if not isinstance(token, str) or not token:
         return ATTESTATION_REQUIRED
     is_valid, claims, _error = get_attestation_service().verify_attestation(
-        token, token_type=CONTEXT_TOKEN_TYPE,
+        token, token_type=CONTEXT_TOKEN_TYPE, at=at,
     )
     if not is_valid or document_attestation_mismatch(document, claims) is not None:
         return ATTESTATION_INVALID

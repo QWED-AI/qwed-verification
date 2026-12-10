@@ -42,7 +42,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     at: `at` (Unix seconds, or a timezone-aware `datetime` or a `Date`),
     `AttestationOptions.At`, `AttestationOptions::at`, each kept as precise
     as given. `qwed context validate` and `resolve` take `--at` (Unix
-    seconds, a fraction allowed, or an ISO 8601 time with its offset).
+    seconds, a fraction allowed, or an ISO 8601 time with its offset), and
+    so do `/verification-context/validate` and `/resolve` (`at` in the body,
+    a number) and the Python clients' `validate_verification_context` and
+    `resolve_verification_context`, which check it locally and send it.
   - At that time the token must have been issued (`iat`), valid (`nbf`,
     where it has one) and not yet expired (`exp`), each widened by the
     leeway; and the time cannot be later than now, whatever the leeway. The
