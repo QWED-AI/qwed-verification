@@ -53,10 +53,15 @@ ATTESTATION_INVALID = "attestation_invalid"
 
 def _document_request(document: Dict[str, Any], require_attestation: bool, at: Any) -> Dict[str, Any]:
     """The body of /verification-context/validate and /resolve; ``at`` as
-    Unix seconds, where given (#578)."""
+    Unix seconds, where given and an attestation is checked (#578): the
+    server reads it only then. A time no float holds is refused, not raised
+    as OverflowError (Gitar)."""
     body: Dict[str, Any] = {"document": document, "require_attestation": require_attestation}
-    if at is not None:
-        body["at"] = float(archive_time(at))
+    if at is not None and require_attestation:
+        try:
+            body["at"] = float(archive_time(at))
+        except OverflowError:
+            raise AttestationError("the time to verify at must be Unix seconds or an aware datetime") from None
     return body
 
 

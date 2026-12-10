@@ -1,6 +1,6 @@
 import json
 from dataclasses import replace
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictFloat, StrictInt
@@ -70,7 +70,7 @@ class VerificationContextDocumentRequest(BaseModel):
 
     document: Dict[str, Any]
     require_attestation: bool = True
-    at: Optional[Union[StrictInt, StrictFloat]] = None
+    at: StrictInt | StrictFloat | None = None
 
 
 def _malformed_diagnostic_result() -> DiagnosticResult:

@@ -25,7 +25,7 @@ from qwed_sdk import AttestationError, verify_attestation
 from qwed_sdk.attestation import archive_time, check_times_at
 from qwed_sdk.cli import _parse_at
 from tests.test_issue_319_sdk_attestation import _pem
-from tests.test_issue_319_vc_routes_cli import QUERY as CONTEXT_QUERY, _run, _write, api, fresh_service  # noqa: F401
+from tests.test_issue_319_vc_routes_cli import QUERY as CONTEXT_QUERY, api, fresh_service  # noqa: F401
 
 PROOF = "sha256:" + "e" * 64
 QUERY = "2+2=4"
@@ -358,5 +358,9 @@ def test_the_client_sends_the_time_as_seconds():
 
     assert _document_request({"a": 1}, True, moment) == {"document": {"a": 1}, "require_attestation": True, "at": ISSUED + 0.5}
     assert _document_request({"a": 1}, False, None) == {"document": {"a": 1}, "require_attestation": False}
-    with pytest.raises(AttestationError):
-        _document_request({"a": 1}, True, "yesterday")
+    # Not sent where no attestation is checked: the server reads it only then.
+    assert _document_request({"a": 1}, False, moment) == {"document": {"a": 1}, "require_attestation": False}
+    assert _document_request({"a": 1}, False, 10**400) == {"document": {"a": 1}, "require_attestation": False}
+    for at in ("yesterday", 10**400, -(10**400)):
+        with pytest.raises(AttestationError):
+            _document_request({"a": 1}, True, at)
