@@ -52,9 +52,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     signature, key, issuer, format and what the token binds are checked as
     without it. Check a stored token at its row's time, which the audit
     chain covers, never at a time the token or its holder gives.
-  - A leeway that is not a finite number of seconds, or is negative, is
-    refused by the Python and TypeScript SDKs, with or without a time: a
-    NaN leeway made every time check pass.
+  - Changed for callers that do not pass a time either: a leeway that is
+    not a finite, non-negative number of seconds a float can hold is
+    refused by the Python and TypeScript SDKs (a NaN leeway made every time
+    check pass), a negative one by the Go SDK, and a `now` that is not a
+    finite number by the TypeScript SDK.
   - The key that signed it must still be in the JWKS given: run the server
     with a configured signing key (`QWED_SIGNING_KEY`, the same on every
     replica), since an ephemeral one is replaced on every restart, and save
