@@ -184,6 +184,7 @@ def _es256_keys(jwks: Mapping[str, Any]) -> list[tuple[Any, Any]]:
 
 _TIME_SECONDS = re.compile(r"\d{1,15}(?:\.\d{1,9})?", re.ASCII)
 TIME_FORMAT_HELP = "give Unix seconds, or an ISO 8601 time with its offset (e.g. 2026-12-10T08:00:00Z)"
+_FINER_THAN_MICROSECONDS = re.compile(r"[.,]\d{7,}")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _NOT_A_TIME = "the time to verify at must be Unix seconds or an aware datetime"
 
@@ -200,7 +201,11 @@ def parse_time(text: str) -> Fraction:
     if _TIME_SECONDS.fullmatch(text):
         return Fraction(text)
     try:
-        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        # datetime holds microseconds and drops further digits: a finer
+        # fraction is refused, not moved (CodeRabbit).
+        parsed = None if _FINER_THAN_MICROSECONDS.search(text) else datetime.fromisoformat(
+            text[:-1] + "+00:00" if text.endswith("Z") else text
+        )
     except ValueError:
         parsed = None
     if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:

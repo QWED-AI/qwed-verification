@@ -14,6 +14,7 @@ what the token binds) is checked as without it.
 
 import time
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
 
 import jwt
 import pytest
@@ -223,9 +224,11 @@ def test_the_cli_reads_seconds_or_an_iso_time_with_its_offset(value, seconds):
 
 @pytest.mark.parametrize("value", [
     datetime.fromtimestamp(ISSUED).isoformat(), "yesterday", "-5", "\uff11\uff12\uff13", "", "9" * 5000,
-    "1.", ".5", "1e9", "1_000",
+    "1.", ".5", "1e9", "1_000", "2023-11-14T22:13:20.000000001Z", "2023-11-14T22:13:20,1234567+00:00",
+    "1699999999.9999999999",
 ], ids=["naive iso", "words", "negative", "fullwidth digits", "empty", "5000 digits",
-        "a trailing point", "a leading point", "an exponent", "an underscore"])
+        "a trailing point", "a leading point", "an exponent", "an underscore", "iso nanoseconds",
+        "iso comma, seven digits", "ten decimals"])
 def test_the_cli_refuses_anything_else(value):
     import click
 
@@ -349,6 +352,26 @@ def test_the_server_refuses_a_document_at_another_time(api, at):  # noqa: F811
     answer = api.post("/verification-context/validate", json={"document": document, "at": at}).json()
 
     assert answer == {"valid": False, "error": "attestation_invalid"}
+
+
+def test_an_iso_time_to_the_microsecond_is_exact():
+    from qwed_sdk.attestation import parse_time
+
+    assert parse_time("2023-11-14T22:13:20.123456Z") == Fraction(1_700_000_000_123_456, 1_000_000)
+
+
+def test_the_client_checks_the_time_it_sends():
+    # CodeRabbit: a time checked exactly, then rounded for the request, could
+    # pass locally and fail on the server. Both now use the sent value.
+    from qwed_sdk.client import _document_request, _sent_seconds
+
+    at = Fraction(1_699_999_999_999_999_999, 1_000_000_000)
+    sent = _sent_seconds(at)
+
+    assert sent == 1_700_000_000.0
+    assert _document_request({"a": 1}, True, at)["at"] == sent
+    with pytest.raises(AttestationError, match="had expired at that time"):
+        check_times_at({"iat": 1_699_999_000, "exp": 1_700_000_000}, sent, 0, now=1_800_000_000)
 
 
 def test_the_client_sends_the_time_as_seconds():

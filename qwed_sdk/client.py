@@ -54,15 +54,22 @@ ATTESTATION_INVALID = "attestation_invalid"
 def _document_request(document: Dict[str, Any], require_attestation: bool, at: Any) -> Dict[str, Any]:
     """The body of /verification-context/validate and /resolve; ``at`` as
     Unix seconds, where given and an attestation is checked (#578): the
-    server reads it only then. A time no float holds is refused, not raised
-    as OverflowError (Gitar)."""
+    server reads it only then."""
     body: Dict[str, Any] = {"document": document, "require_attestation": require_attestation}
     if at is not None and require_attestation:
-        try:
-            body["at"] = float(archive_time(at))
-        except OverflowError:
-            raise AttestationError("the time to verify at must be Unix seconds or an aware datetime") from None
+        body["at"] = _sent_seconds(at)
     return body
+
+
+def _sent_seconds(at: Any) -> float:
+    """``at`` as the JSON number the server receives. The document is checked
+    locally at this same value, so the client and the server judge one time,
+    not one each side of a rounding (CodeRabbit). A time no float holds is
+    refused, not raised as OverflowError (Gitar)."""
+    try:
+        return float(archive_time(at))
+    except OverflowError:
+        raise AttestationError("the time to verify at must be Unix seconds or an aware datetime") from None
 
 
 def _require_document_attestation(document: Any) -> None:
@@ -389,7 +396,7 @@ class QWEDClient:
         if document_attestation(document) is None:
             return ATTESTATION_REQUIRED
         try:
-            self.verify_document_attestation(document, at=at)
+            self.verify_document_attestation(document, at=None if at is None else _sent_seconds(at))
         except KeysUnavailableError:
             raise
         except AttestationError:
@@ -961,7 +968,7 @@ class QWEDAsyncClient:
         if document_attestation(document) is None:
             return ATTESTATION_REQUIRED
         try:
-            await self.verify_document_attestation(document, at=at)
+            await self.verify_document_attestation(document, at=None if at is None else _sent_seconds(at))
         except KeysUnavailableError:
             raise
         except AttestationError:
