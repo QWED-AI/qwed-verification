@@ -37,8 +37,11 @@ other field of the document; ``verify_document_attestation`` checks it
 import copy
 import hashlib
 import ipaddress
+import math
 import re
+import time
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -177,9 +180,55 @@ def _es256_keys(jwks: Mapping[str, Any]) -> list[tuple[Any, Any]]:
     return found
 
 
-def _decode(token: str, key: Any, *, issuer: str, leeway: int) -> dict[str, Any] | None:
+def archive_time(at: Any) -> int:
+    """``at`` as Unix seconds: an int or float, or a timezone-aware datetime.
+    Raise AttestationError for anything else (a naive datetime, a bool)."""
+    if isinstance(at, bool):
+        raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
+    if isinstance(at, datetime):
+        if at.tzinfo is None or at.utcoffset() is None:
+            raise AttestationError("the time to verify at must be timezone-aware")
+        return int(at.timestamp())
+    if isinstance(at, (int, float)) and math.isfinite(at):
+        return int(at)
+    raise AttestationError("the time to verify at must be Unix seconds or an aware datetime")
+
+
+def check_times_at(claims: Mapping[str, Any], at: int, leeway: int, now: float | None = None) -> None:
+    """Raise AttestationError unless the verified ``claims`` were valid at
+    ``at`` (Unix seconds), a time not after now (#578): issued by then
+    (``iat``), valid by then (``nbf``, where the token has one), and not yet
+    expired then (``exp``). ``leeway`` widens each bound, as it does for the
+    current time.
+
+    For a token kept with a record, checked at the record's time after it
+    has expired; the key that signed it must still be in the JWKS given.
+    """
+    current = time.time() if now is None else now
+    if at > current + leeway:
+        raise AttestationError("the time to verify at is in the future")
+    issued, expires, not_before = claims.get("iat"), claims.get("exp"), claims.get("nbf")
+    if not _is_seconds(issued) or not _is_seconds(expires) or (not_before is not None and not _is_seconds(not_before)):
+        raise AttestationError("attestation signature or claims do not verify")
+    if issued > at + leeway:
+        raise AttestationError("attestation was issued after that time")
+    if not_before is not None and not_before > at + leeway:
+        raise AttestationError("attestation was not yet valid at that time (nbf)")
+    if at >= expires + leeway:
+        raise AttestationError("attestation had expired at that time")
+
+
+def _is_seconds(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _decode(
+    token: str, key: Any, *, issuer: str, leeway: int, at: int | None = None,
+) -> dict[str, Any] | None:
     """The verified header and claims, or None if ``key`` did not sign the
-    token. Every other failure raises AttestationError."""
+    token. Every other failure raises AttestationError. With ``at``, expiry
+    and nbf are checked at that time by the caller, not at the current one."""
+    times = {} if at is None else {"verify_exp": False, "verify_nbf": False}
     try:
         # algorithms=["ES256"] refuses a token naming any other algorithm,
         # "none" or an HMAC one keyed with the public key included, before
@@ -194,7 +243,7 @@ def _decode(token: str, key: Any, *, issuer: str, leeway: int) -> dict[str, Any]
             algorithms=["ES256"],
             issuer=issuer,
             leeway=leeway,
-            options={"require": ["iss", "sub", "iat", "exp", "jti"], "verify_iat": False},
+            options={"require": ["iss", "sub", "iat", "exp", "jti"], "verify_iat": False, **times},
         )
     except jwt.InvalidSignatureError:
         return None
@@ -229,10 +278,12 @@ _UNCHECKED: Any = object()
 
 
 def _verified_claims(
-    token: str, jwks: Mapping[str, Any], *, issuer: str, leeway: int, token_type: str,
+    token: str, jwks: Mapping[str, Any], *, issuer: str, leeway: int, token_type: str, at: Any = None,
 ) -> dict[str, Any]:
     """The claims of ``token``, verified with a key in ``jwks`` and of type
-    ``token_type``; raise AttestationError otherwise."""
+    ``token_type``, valid now or, given ``at``, at that time; raise
+    AttestationError otherwise."""
+    at_seconds = None if at is None else archive_time(at)
     # A compact JWT is base64url, so ASCII. PyJWT encodes the token as UTF-8
     # first, and an unpaired surrogate raised UnicodeEncodeError, not an
     # AttestationError (#523 review).
@@ -242,7 +293,7 @@ def _verified_claims(
     # ES256 key the JWKS holds (one, or two during a rotation) is tried, and
     # the verified header must then name the key that verified it.
     for kid, key in _es256_keys(jwks):
-        decoded = _decode(token, key, issuer=issuer, leeway=leeway)
+        decoded = _decode(token, key, issuer=issuer, leeway=leeway, at=at_seconds)
         if decoded is not None:
             break
     else:
@@ -262,6 +313,8 @@ def _verified_claims(
     if "crit" in header:
         raise AttestationError("token names a critical header extension this client does not support")
     _require_known_format(header, decoded["payload"], token_type)
+    if at_seconds is not None:
+        check_times_at(decoded["payload"], at_seconds, leeway)
     return decoded["payload"]
 
 
@@ -351,9 +404,16 @@ def verify_attestation(
     admission: str | None = _UNCHECKED,
     min_verifier_version: str | None = None,
     audience: str | None = None,
+    at: Any = None,
 ) -> dict[str, Any]:
     """Verify ``token`` as the attestation of the answer whose ``proof_ref``
     is given, and return its claims; raise AttestationError otherwise.
+
+    ``at``, when given (Unix seconds, or a timezone-aware datetime, not
+    after now), checks the token as it stood then instead of now: issued by
+    then and not yet expired then (#578). Use it for a token kept with a
+    record, at the record's time, once the token has expired; see
+    ``check_times_at``. Everything else is checked as without it.
 
     ``min_verifier_version``, when given ("X.Y.Z"), is the oldest QWED
     version whose verdict is accepted: the token must sign that version or a
@@ -368,7 +428,7 @@ def verify_attestation(
     none, whose token must then sign none. See ``check_admission``.
     """
     require_answer(token, proof_ref)
-    claims = _verified_claims(token, jwks, issuer=issuer, leeway=leeway, token_type=TOKEN_TYPE)
+    claims = _verified_claims(token, jwks, issuer=issuer, leeway=leeway, token_type=TOKEN_TYPE, at=at)
     qwed = claims.get("qwed")
     result = qwed.get("result") if isinstance(qwed, Mapping) else None
     if not isinstance(result, Mapping) or result.get("status") != "VERIFIED":
@@ -399,10 +459,11 @@ def verify_document_attestation(
     *,
     issuer: str = DEFAULT_ISSUER,
     leeway: int = 0,
+    at: Any = None,
 ) -> dict[str, Any]:
     """Verify the ``attestation`` of a Verification Context ``document``
     (spec v1.1) and return its claims; raise AttestationError otherwise
-    (#319).
+    (#319). ``at`` is as for ``verify_attestation``.
 
     The token must verify with a key in ``jwks``, be a document's
     (``qwed-context+jwt``, ``qwed.version`` "1.1"), and sign this document:
@@ -420,7 +481,7 @@ def verify_document_attestation(
     token = document_attestation(document)
     if token is None:
         raise AttestationError("no attestation")
-    claims = _verified_claims(token, jwks, issuer=issuer, leeway=leeway, token_type=CONTEXT_TOKEN_TYPE)
+    claims = _verified_claims(token, jwks, issuer=issuer, leeway=leeway, token_type=CONTEXT_TOKEN_TYPE, at=at)
     mismatch = document_attestation_mismatch(document, claims)
     if mismatch is not None:
         raise AttestationError(mismatch)

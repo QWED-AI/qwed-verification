@@ -30,6 +30,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Added
 
+- **A token kept with a record can be checked after it has expired
+  (#578).** Attestations live for 24 hours by default and 30 days at most,
+  and every check refused an expired one, so a token stored with an audit
+  row stopped verifying long before the row was read, even with the key
+  that signed it.
+  - The server's `verify_attestation`, the Python SDK's `verify_attestation`
+    and `verify_document_attestation` (and the clients' methods), the
+    TypeScript SDK's `verifyAttestation`, the Go SDK's `VerifyAttestation`
+    and the Rust SDK's `verify_attestation` take a time to check the token
+    at: `at` (Unix seconds, or a timezone-aware `datetime` or a `Date`),
+    `AttestationOptions.At`, `AttestationOptions::at`. `qwed context
+    validate` and `resolve` take `--at` (Unix seconds, or an ISO 8601 time
+    with its offset).
+  - At that time the token must have been issued (`iat`), valid (`nbf`,
+    where it has one) and not yet expired (`exp`), each widened by the
+    leeway; and the time cannot be later than now. The signature, key,
+    issuer, format and what the token binds are checked as without it.
+    Check a stored token at its row's time, which the audit chain covers.
+  - The key that signed it must still be in the JWKS given: save the
+    server's JWKS before rotating its key. The four SDK READMEs say so.
+
 - **An audit row stores what its `proof_ref` is the hash of (#578).** A row
   stored the result, with its `proof_ref`, but not the evidence the
   `proof_ref` is the SHA-256 of, so the `proof_ref` could not be rebuilt

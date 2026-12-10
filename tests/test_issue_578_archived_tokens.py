@@ -1,0 +1,226 @@
+"""#578: a token kept with a record can be checked after it has expired.
+
+Attestations live for 24 hours by default and 30 days at most, and every
+check refused an expired one, so a token stored with an audit row stopped
+verifying long before the row was read, even with the key that signed it.
+
+Now the server, the four SDKs and the CLI take a time to check a token at
+(``at``): a time not after now, at which the token must have been issued
+(``iat``), valid (``nbf``, where it has one) and not yet expired (``exp``).
+An auditor checks a stored token at its row's time, which the audit chain
+covers. Everything else (the signature, the key, the issuer, the format and
+what the token binds) is checked as without it.
+"""
+
+import time
+from datetime import datetime, timedelta, timezone
+
+import jwt
+import pytest
+from click.testing import CliRunner
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from qwed_new.core.attestation import AttestationService
+from qwed_new.core.attestation import VerificationResult as ServerResult
+from qwed_sdk import AttestationError, verify_attestation
+from qwed_sdk.attestation import archive_time, check_times_at
+from qwed_sdk.cli import _parse_at
+
+PROOF = "sha256:" + "e" * 64
+QUERY = "2+2=4"
+DAY = 86_400
+ISSUED = int(time.time()) - 3 * DAY  # three days ago: long expired
+LIFETIME = DAY
+
+
+def _pem():
+    key = ec.generate_private_key(ec.SECP256R1())
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+
+
+@pytest.fixture
+def server():
+    service = AttestationService(key_continuity_policy="configured", private_key_pem=_pem(), validity_seconds=LIFETIME)
+    jwks = {"keys": [{**k, "alg": "ES256", "use": "sig"} for k in service.get_issuer_info()["public_keys"]]}
+    return service, jwks
+
+
+def _token(service, issued_at=ISSUED):
+    result = ServerResult(status="VERIFIED", verified=True, engine="math")
+    return service.create_attestation(result, QUERY, proof_hash=PROOF, issued_at=issued_at, store=False).jwt_token
+
+
+def _verify(token, jwks, **options):
+    return verify_attestation(token, jwks, proof_ref=PROOF, query=QUERY, **options)
+
+
+# ---------------------------------------------------------------- the SDK
+
+def test_an_expired_token_is_refused_now_and_verifies_at_its_records_time(server):
+    service, jwks = server
+    token = _token(service)
+
+    with pytest.raises(AttestationError, match="expired"):
+        _verify(token, jwks)
+    claims = _verify(token, jwks, at=ISSUED + 60)
+
+    assert claims["qwed"]["proof_hash"] == PROOF
+
+
+@pytest.mark.parametrize("at, verifies", [
+    (ISSUED - 1, False),            # before it was issued
+    (ISSUED, True),                 # the moment it was issued
+    (ISSUED + LIFETIME - 1, True),  # its last second
+    (ISSUED + LIFETIME, False),     # the moment it expired
+    (ISSUED + 2 * LIFETIME, False),
+], ids=["before iat", "at iat", "last second", "at exp", "after exp"])
+def test_the_bounds_are_iat_and_exp(server, at, verifies):
+    service, jwks = server
+    token = _token(service)
+
+    if verifies:
+        _verify(token, jwks, at=at)
+    else:
+        with pytest.raises(AttestationError, match="that time"):
+            _verify(token, jwks, at=at)
+
+
+def test_leeway_widens_both_bounds(server):
+    service, jwks = server
+    token = _token(service)
+
+    _verify(token, jwks, at=ISSUED - 5, leeway=5)
+    _verify(token, jwks, at=ISSUED + LIFETIME + 4, leeway=5)
+    with pytest.raises(AttestationError):
+        _verify(token, jwks, at=ISSUED - 6, leeway=5)
+
+
+def test_a_time_in_the_future_is_refused(server):
+    service, jwks = server
+    token = _token(service, issued_at=int(time.time()))
+
+    with pytest.raises(AttestationError, match="in the future"):
+        _verify(token, jwks, at=int(time.time()) + 3600)
+
+
+@pytest.mark.parametrize("at", [
+    datetime.fromtimestamp(ISSUED + 60, tz=timezone.utc),
+    datetime.fromtimestamp(ISSUED + 60, tz=timezone(timedelta(hours=5, minutes=30))),
+    float(ISSUED + 60.9),
+], ids=["utc datetime", "offset datetime", "float seconds"])
+def test_a_time_can_be_seconds_or_an_aware_datetime(server, at):
+    service, jwks = server
+
+    _verify(_token(service), jwks, at=at)
+
+
+@pytest.mark.parametrize("at", [
+    datetime.fromtimestamp(ISSUED + 60), True, float("nan"), float("inf"), str(ISSUED + 60), [ISSUED],
+], ids=["naive datetime", "a bool", "nan", "inf", "a string", "a list"])
+def test_anything_else_is_refused(server, at):
+    service, jwks = server
+    token = _token(service)
+
+    with pytest.raises(AttestationError, match="time to verify at"):
+        _verify(token, jwks, at=at)
+
+
+def test_everything_else_is_still_checked(server):
+    service, jwks = server
+    token = _token(service)
+    other = AttestationService(key_continuity_policy="configured", private_key_pem=_pem(), validity_seconds=LIFETIME)
+
+    with pytest.raises(AttestationError, match="another answer"):
+        verify_attestation(token, jwks, proof_ref="sha256:" + "f" * 64, at=ISSUED + 60)
+    with pytest.raises(AttestationError, match="another statement"):
+        verify_attestation(token, jwks, proof_ref=PROOF, query="2+2=5", at=ISSUED + 60)
+    with pytest.raises(AttestationError):
+        _verify(_token(other), jwks, at=ISSUED + 60)
+    tampered = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
+    with pytest.raises(AttestationError):
+        _verify(tampered, jwks, at=ISSUED + 60)
+
+
+def test_a_not_before_is_checked_at_that_time():
+    claims = {"iat": ISSUED, "nbf": ISSUED + 100, "exp": ISSUED + LIFETIME}
+
+    with pytest.raises(AttestationError, match="not yet valid at that time"):
+        check_times_at(claims, ISSUED + 50, 0)
+    check_times_at(claims, ISSUED + 100, 0)
+
+
+@pytest.mark.parametrize("claims", [
+    {"iat": "1", "exp": ISSUED + LIFETIME}, {"iat": ISSUED, "exp": None}, {"iat": True, "exp": ISSUED + LIFETIME},
+    {"iat": ISSUED, "exp": ISSUED + LIFETIME, "nbf": "x"},
+], ids=["iat a string", "exp null", "iat a bool", "nbf a string"])
+def test_claims_that_are_not_times_are_refused(claims):
+    with pytest.raises(AttestationError):
+        check_times_at(claims, ISSUED + 60, 0)
+
+
+def test_archive_time_floors_to_whole_seconds():
+    assert archive_time(ISSUED + 0.99) == ISSUED
+    assert archive_time(datetime.fromtimestamp(ISSUED, tz=timezone.utc)) == ISSUED
+
+
+# ---------------------------------------------------------------- the server
+
+def test_the_server_checks_a_token_at_a_time_too(server):
+    service, _ = server
+    token = _token(service)
+
+    assert service.verify_attestation(token)[0] is False
+    assert service.verify_attestation(token, at=ISSUED + 60)[0] is True
+
+
+@pytest.mark.parametrize("at", [
+    ISSUED - 1, ISSUED + LIFETIME, int(time.time()) + 3600, True, float("nan"), "1", None,
+], ids=["before iat", "at exp", "future", "a bool", "nan", "a string", "none is now"])
+def test_the_server_refuses_other_times(server, at):
+    service, _ = server
+    token = _token(service)
+
+    assert service.verify_attestation(token, at=at)[0] is False
+
+
+# ---------------------------------------------------------------- the CLI
+
+@pytest.mark.parametrize("value, seconds", [
+    (str(ISSUED), ISSUED),
+    (datetime.fromtimestamp(ISSUED, tz=timezone.utc).isoformat(), ISSUED),
+    (datetime.fromtimestamp(ISSUED, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ISSUED),
+    (datetime.fromtimestamp(ISSUED, tz=timezone(timedelta(hours=5, minutes=30))).isoformat(), ISSUED),
+    (None, None),
+], ids=["seconds", "iso offset", "iso z", "iso +05:30", "not given"])
+def test_the_cli_reads_seconds_or_an_iso_time_with_its_offset(value, seconds):
+    assert _parse_at(None, None, value) == seconds
+
+
+@pytest.mark.parametrize("value", [
+    datetime.fromtimestamp(ISSUED).isoformat(), "yesterday", "-5", "\uff11\uff12\uff13", "",
+], ids=["naive iso", "words", "negative", "fullwidth digits", "empty"])
+def test_the_cli_refuses_anything_else(value):
+    import click
+
+    with pytest.raises(click.BadParameter):
+        _parse_at(None, None, value)
+
+
+def test_the_cli_takes_at_on_validate_and_resolve():
+    from qwed_sdk.cli import cli
+
+    runner = CliRunner()
+    for command in ("validate", "resolve"):
+        result = runner.invoke(cli, ["context", command, "--help"])
+        assert "--at" in result.output, command
+
+
+def test_the_token_is_unchanged_by_reading_it_at_a_time(server):
+    # Nothing is written: a check at a time decodes the same claims.
+    service, jwks = server
+    token = _token(service)
+
+    claims = _verify(token, jwks, at=ISSUED + 60)
+
+    assert claims == jwt.decode(token, options={"verify_signature": False})

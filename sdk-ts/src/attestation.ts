@@ -194,6 +194,50 @@ export interface VerifyAttestationOptions {
     leewaySeconds?: number;
     /** The current time in seconds (tests). */
     now?: number;
+    /**
+     * When given (Unix seconds, or a Date), not after now: check the token as
+     * it stood then instead of now, issued by then and not yet expired then
+     * (#578). For a token kept with a record, at the record's time, once it
+     * has expired; the key that signed it must still be in the JWKS given.
+     */
+    at?: number | Date;
+}
+
+/** `at` as Unix seconds, or an AttestationError for anything else. */
+function archiveTime(at: unknown): number {
+    const seconds = at instanceof Date ? at.getTime() / 1000 : at;
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
+        throw new AttestationError('the time to verify at must be Unix seconds or a Date');
+    }
+    return Math.floor(seconds);
+}
+
+/**
+ * As the Python SDK's check_times_at (#578): the claims were valid at `at`,
+ * a time not after now: issued by then, valid by then (nbf, where there is
+ * one), and not yet expired then. `leeway` widens each bound.
+ */
+function checkTimesAt(claims: Record<string, unknown>, at: number, leeway: number, now: number): void {
+    if (at > now + leeway) {
+        throw new AttestationError('the time to verify at is in the future');
+    }
+    const { iat, exp, nbf } = claims;
+    if (!isSeconds(iat) || !isSeconds(exp) || (nbf !== undefined && !isSeconds(nbf))) {
+        throw new AttestationError('attestation signature or claims do not verify');
+    }
+    if (iat > at + leeway) {
+        throw new AttestationError('attestation was issued after that time');
+    }
+    if (nbf !== undefined && (nbf as number) > at + leeway) {
+        throw new AttestationError('attestation was not yet valid at that time (nbf)');
+    }
+    if (at >= exp + leeway) {
+        throw new AttestationError('attestation had expired at that time');
+    }
+}
+
+function isSeconds(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value);
 }
 
 type Subtle = typeof globalThis.crypto.subtle;
@@ -344,13 +388,17 @@ export async function verifyAttestation(
     }
     const now = options.now ?? Math.floor(Date.now() / 1000);
     const leeway = options.leewaySeconds ?? 0;
-    // As RFC 7519 and PyJWT: expired once now reaches exp, and not valid
-    // while now is before an nbf the token carries.
-    if (typeof claims.exp !== 'number' || now >= claims.exp + leeway) {
-        throw new AttestationError('attestation has expired');
-    }
-    if (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || now + leeway < claims.nbf)) {
-        throw new AttestationError('attestation is not yet valid (nbf)');
+    if (options.at !== undefined) {
+        checkTimesAt(claims, archiveTime(options.at), leeway, now);
+    } else {
+        // As RFC 7519 and PyJWT: expired once now reaches exp, and not valid
+        // while now is before an nbf the token carries.
+        if (typeof claims.exp !== 'number' || now >= claims.exp + leeway) {
+            throw new AttestationError('attestation has expired');
+        }
+        if (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || now + leeway < claims.nbf)) {
+            throw new AttestationError('attestation is not yet valid (nbf)');
+        }
     }
 
     const qwed = claims.qwed as

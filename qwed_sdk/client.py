@@ -221,6 +221,7 @@ class QWEDClient:
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
         audience: Optional[str] = None,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation against this server's keys and
         return its claims; raise qwed_sdk.attestation.AttestationError if it
@@ -234,14 +235,16 @@ class QWEDClient:
         decided by an older QWED version, or one that signs no version
         (#734). ``audience``, when given ("org:" and your organisation's
         number), refuses a token issued for another organisation, or one
-        that names none. To verify against keys you pinned, use
-        qwed_sdk.attestation.verify_attestation with your JWKS.
+        that names none. ``at``, when given, checks the token as it stood
+        at that time, not now (#578): see
+        qwed_sdk.attestation.verify_attestation. To verify against keys you
+        pinned, use qwed_sdk.attestation.verify_attestation with your JWKS.
         """
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
             issuer=self.issuer if issuer is None else issuer,
-            min_verifier_version=min_verifier_version, audience=audience,
+            min_verifier_version=min_verifier_version, audience=audience, at=at,
         )
         jwks = self.get_jwks()
         try:
@@ -341,6 +344,7 @@ class QWEDClient:
         *,
         issuer: Optional[str] = None,
         leeway: int = 0,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify a Verification Context document's ``attestation`` against
         this server's keys and return its claims; raise
@@ -351,6 +355,7 @@ class QWEDClient:
         _require_document_attestation(document)
         verify = functools.partial(
             verify_document_attestation, document, leeway=leeway, issuer=self.issuer if issuer is None else issuer,
+            at=at,
         )
         jwks = self.get_jwks()
         try:
@@ -804,13 +809,14 @@ class QWEDAsyncClient:
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
         audience: Optional[str] = None,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation; see QWEDClient.verify_attestation."""
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
             issuer=self.issuer if issuer is None else issuer,
-            min_verifier_version=min_verifier_version, audience=audience,
+            min_verifier_version=min_verifier_version, audience=audience, at=at,
         )
         jwks = await self.get_jwks()
         try:
@@ -915,12 +921,14 @@ class QWEDAsyncClient:
         *,
         issuer: Optional[str] = None,
         leeway: int = 0,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify a Verification Context document's attestation; see
         QWEDClient.verify_document_attestation."""
         _require_document_attestation(document)
         verify = functools.partial(
             verify_document_attestation, document, leeway=leeway, issuer=self.issuer if issuer is None else issuer,
+            at=at,
         )
         jwks = await self.get_jwks()
         try:
