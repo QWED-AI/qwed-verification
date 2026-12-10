@@ -139,6 +139,17 @@ def test_the_server_still_answers_with_the_stored_envelope(client, isolated_audi
     _assert_types(live, RUST_FIELD_TYPES, name)
 
 
+# A proof_ref is a commitment a consumer may store (#578): the same request
+# must keep giving the same one, in the canonical encoding. SQL's evidence
+# holds SQLGlot's parse tree, which differs between the releases CI tests.
+STABLE_PROOF_REFS = ("math_verified", "math_false", "code_safe", "code_unsafe")
+
+
+@pytest.mark.parametrize("name", STABLE_PROOF_REFS)
+def test_the_proof_ref_is_the_stored_one(client, isolated_audit_chain, name):
+    assert _post(client, name)["proof_ref"] == _fixture(name)["proof_ref"]
+
+
 def test_the_server_still_answers_batches_with_the_stored_shape(client, isolated_audit_chain):
     stored = _fixture("batch")
     live = _post(client, "batch")

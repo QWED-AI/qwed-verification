@@ -16,6 +16,13 @@ what counts is whether the engine, given them, reproduces the verdict and
 its ``proof_ref``. Inputs that lead it to another result do not; inputs it
 reads the same way ("py" for "python", or any maths context for a statement
 with "=", whose verdict does not depend on it) reproduce the same result.
+
+Which ``proof_ref`` of the fresh result is compared follows the token
+(#578): one that names ``qwed.proof_encoding`` is compared with the
+``proof_ref`` computed that way; one that names none (a token issued before
+#578, or one whose evidence the canonical encoding cannot hold) with the
+``proof_ref`` releases before #578 computed. A token that names any other
+encoding reproduces nothing.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+from qwed_new.core.attestation_formats import PROOF_ENCODING
 from qwed_new.core.diagnostics import (
     AdmissionDecision,
     DiagnosticResult,
@@ -54,6 +62,10 @@ INPUTS_INVALID = "inputs_invalid"
 ENGINE_BUSY = "engine_busy"
 # The engine raised or did not finish in time.
 ENGINE_FAILED = "engine_failed"
+
+# A token that has no qwed.proof_encoding claim (#578). Not None: a claim
+# that is there and null names no encoding QWED writes, and reproduces nothing.
+UNNAMED_ENCODING = object()
 
 # Wall-clock bound for one code verification (#445); /verify/code uses it too.
 CODE_VERIFY_TIMEOUT_SECONDS = float(os.environ.get("QWED_CODE_VERIFY_TIMEOUT", "10"))
@@ -221,15 +233,25 @@ def _inputs_valid(query: Any, inputs: Any, taken: Mapping[str, tuple[type, bool]
     return size <= MAX_ENGINE_REQUEST_CHARS
 
 
-def _reproduces(result: Any, proof_ref: Any) -> bool:
+def _fresh_proof_ref(result: DiagnosticResult, proof_encoding: Any) -> str | None:
+    """The fresh result's proof_ref computed as the token says its own was."""
+    if proof_encoding is UNNAMED_ENCODING:
+        return result.legacy_proof_ref
+    if proof_encoding == PROOF_ENCODING and result.proof_encoding == PROOF_ENCODING:
+        return result.proof_ref
+    return None
+
+
+def _reproduces(result: Any, proof_ref: Any, proof_encoding: Any = PROOF_ENCODING) -> bool:
     """Whether a fresh result is the attested one: VERIFIED, with the
-    attested ``proof_ref``."""
+    attested ``proof_ref``, computed as the token says (``proof_encoding``:
+    the token's qwed.proof_encoding, or UNNAMED_ENCODING where it has none)."""
     return (
         isinstance(result, DiagnosticResult)
         and result.status is DiagnosticStatus.VERIFIED
         and isinstance(proof_ref, str)
         and proof_ref != ""
-        and result.proof_ref == proof_ref
+        and _fresh_proof_ref(result, proof_encoding) == proof_ref
     )
 
 
@@ -239,10 +261,14 @@ def _run(engine: _Engine, query: str, inputs: Mapping[str, Any]) -> Any:
     return engine.run(query, inputs, engine.slots)
 
 
-def reverify(engine: Any, query: Any, inputs: Any, proof_ref: Any) -> Reverification:
+def reverify(
+    engine: Any, query: Any, inputs: Any, proof_ref: Any, proof_encoding: Any = PROOF_ENCODING,
+) -> Reverification:
     """Run ``engine`` again on ``query`` with ``inputs`` (None for none) and
     say whether it reproduces the result that ``proof_ref`` names, and
-    whether that result is admitted.
+    whether that result is admitted. ``proof_encoding`` is how the token
+    says ``proof_ref`` was computed: its qwed.proof_encoding, or
+    UNNAMED_ENCODING for a token without that claim.
 
     Never raises: an engine that fails is an outcome, and the verdict does
     not stand.
@@ -263,6 +289,6 @@ def reverify(engine: Any, query: Any, inputs: Any, proof_ref: Any) -> Reverifica
     except Exception as error:  # noqa: BLE001
         logger.warning("Re-verification by the %s engine failed: %s", name, type(error).__name__)
         return Reverification(name, ENGINE_FAILED)
-    if not _reproduces(result, proof_ref):
+    if not _reproduces(result, proof_ref, proof_encoding):
         return Reverification(name, NOT_REPRODUCED)
     return Reverification(name, REPRODUCED, admitted=admission_decision(result) is AdmissionDecision.ADMIT)

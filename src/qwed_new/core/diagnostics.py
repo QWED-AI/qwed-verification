@@ -17,7 +17,9 @@ Implements the 3-layer diagnostic model (Issue #204):
 
     Layer 3 — Proof Diagnostics
         proof_ref: Optional[str]
-        Cryptographic hash of retained proof artifact (sha256:...).
+        Cryptographic hash of retained proof artifact (sha256:...), over the
+        evidence in the canonical encoding of spec v1.0 section 3.3 where that
+        encoding holds it (#578; see proof_ref_and_encoding).
         Present only when status == VERIFIED and proof was established.
         None for UNVERIFIABLE / BLOCKED — this is the authority bit:
         downstream gates reject proof_ref is None for control flow.
@@ -421,43 +423,126 @@ class AdvisoryCheck:
 # Proof reference computation — deterministic hash of retained evidence.
 # ---------------------------------------------------------------------------
 
+# How a proof_ref was computed, as the attestation token says
+# (qwed.proof_encoding, #578): SHA-256 of the evidence in the canonical
+# encoding of spec v1.0 section 3.3, the one Verification Context documents
+# use, so a checker in any language can rebuild it with one encoder.
+from qwed_new.core.attestation_formats import PROOF_ENCODING  # noqa: E402
+
+
+# The key under which the control plane passes a result's proof_encoding
+# beside its to_dict(), which leaves it out, to the route that signs it: the
+# server's own dict, never a request's (core/route_diagnostics.py).
+PROOF_ENCODING_KEY = "proof_encoding"
+
+
+def _sha256_ref(payload: str) -> str:
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def legacy_proof_ref(evidence: Dict[str, Any]) -> str:
+    """The proof_ref releases before #578 computed for ``evidence``: SHA-256
+    of ``json.dumps(evidence, sort_keys=True)`` (Python's separators, ASCII
+    escaping, Python's float spelling).
+
+    Kept for evidence the canonical encoding cannot hold, and so a token
+    issued before #578 can still be checked against a fresh result.
+
+    Raises ValueError when the evidence is not JSON-serializable.
+    """
+    try:
+        payload = json.dumps(evidence, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Proof evidence must be JSON-serializable for proof_ref hashing: {exc}"
+        ) from exc
+    except RecursionError as exc:
+        raise _too_deep() from exc
+    return _sha256_ref(payload)
+
+
+def _legacy_text(evidence: Dict[str, Any]) -> Optional[str]:
+    """``json.dumps(evidence, sort_keys=True)``, the pre-image of
+    ``legacy_proof_ref``, or None where it has none (a mapping json cannot
+    write, that the canonical encoding could)."""
+    try:
+        return json.dumps(evidence, sort_keys=True)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def _too_deep() -> ValueError:
+    # Refused, not hashed some other way: how deep a stack is left depends on
+    # the caller, and an encoding must not (#578).
+    return ValueError("Proof evidence is nested too deeply to hash")
+
+
+def proof_ref_and_encoding(evidence: Dict[str, Any] | str) -> Tuple[str, Optional[str]]:
+    """The proof_ref for ``evidence``, and how it was computed.
+
+    - A dict the canonical encoding holds: SHA-256 of that encoding, and
+      ``PROOF_ENCODING``.
+    - A dict it cannot hold (a non-finite number, an integer no IEEE-754
+      double holds exactly, a lone surrogate, a set): the earlier encoding
+      (``legacy_proof_ref``), and None. The verdict is unchanged; only a
+      checker needs Python's encoding to rebuild it, and the token says so
+      by naming no encoding.
+    - A string: hashed as given, and None. The caller chose its own
+      serialization (the agent-state guard hashes the bytes it commits).
+
+    Raises ValueError when a dict is not JSON-serializable either way, or
+    is nested too deeply to encode: that is refused, not hashed the earlier
+    way, since how much stack is left depends on the caller.
+    """
+    if isinstance(evidence, str):
+        return _sha256_ref(evidence), None
+    # Here, not at the top: verification_context is a large module that
+    # does not need diagnostics, and engines import this one early.
+    from qwed_new.core.verification_context import canonical_json
+
+    try:
+        return _sha256_ref(canonical_json(evidence)), PROOF_ENCODING
+    except RecursionError as exc:
+        raise _too_deep() from exc
+    except ValueError:
+        return legacy_proof_ref(evidence), None
+
+
+def proof_ref_and_encoding_of_json(text: str) -> Tuple[str, Optional[str]]:
+    """As ``proof_ref_and_encoding``, for evidence already written as JSON
+    text by ``json.dumps(evidence, sort_keys=True)``: the canonical encoding
+    of the value it holds, or, where that encoding cannot hold it, the hash
+    of ``text`` itself, which is the earlier encoding's.
+    """
+    from qwed_new.core.verification_context import canonical_json_of_json_text
+
+    try:
+        return _sha256_ref(canonical_json_of_json_text(text)), PROOF_ENCODING
+    except RecursionError as exc:
+        raise _too_deep() from exc
+    except ValueError:
+        return _sha256_ref(text), None
+
+
 def compute_proof_ref(evidence: Dict[str, Any] | str) -> str:
     """Compute a deterministic proof reference hash from retained evidence.
 
     The proof_ref binds the verdict (status=VERIFIED) to the specific evidence
-    that justified it. If the evidence changes, the hash changes — making
+    that justified it. If the evidence changes, the hash changes, making
     verdict/evidence drift structurally detectable.
 
-    Args:
-        evidence: The proof artifact dict (e.g., convergence trace, frequency
-                  counts, eigenvalue comparison, Z3 assertion stack) or a
-                  pre-serialized string. When a string is passed, it is hashed
-                  directly — this ensures callers can pass the same
-                  ``json.dumps(evidence_dict, sort_keys=True)`` that the
-                  attestation issuer used as ``proof_data``, guaranteeing the
-                  resulting hash matches the attestation token's ``proof_hash``.
+    A dict is hashed in the canonical encoding (spec v1.0 section 3.3) where
+    it can be, and as releases before #578 did where it cannot; a string is
+    hashed as given. See ``proof_ref_and_encoding``, which also says which.
 
     Returns:
         sha256-prefixed hex digest string, e.g. "sha256:abcdef...".
 
-    Note:
-        When a dict is passed, it is JSON-serialized with sort_keys=True for
-        deterministic hashing. Non-JSON-serializable values must be
-        pre-converted to strings by the caller — they will raise
-        ValueError (fail-closed), preventing non-deterministic memory-
-        address-dependent hashes from entering the proof contract.
+    Raises:
+        ValueError: evidence that is not JSON-serializable (fail closed), so
+        no memory-address-dependent repr enters the proof contract.
     """
-    if isinstance(evidence, str):
-        payload = evidence
-    else:
-        try:
-            payload = json.dumps(evidence, sort_keys=True)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"Proof evidence must be JSON-serializable for proof_ref hashing: {exc}"
-            ) from exc
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
+    return proof_ref_and_encoding(evidence)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -506,6 +591,15 @@ class DiagnosticResult:
     # to_dict and from_dict leave it out, so it reaches no response, and
     # repr leaves it out, so logging a result does not print it.
     raw_llm_output: Optional[str] = field(default=None, repr=False)
+    # How proof_ref was computed (#578): PROOF_ENCODING, or None for the
+    # earlier encoding or a caller's own string. Signed into the token as
+    # qwed.proof_encoding. Not in to_dict: the token carries it.
+    proof_encoding: Optional[str] = field(default=None, repr=False, compare=False)
+    # The text the proof_ref releases before #578 computed is the hash of,
+    # written when the result is built: a string cannot change if the
+    # evidence it came from does. Hashed only when re-verification reads
+    # legacy_proof_ref (core/reverification.py). Internal: never serialized.
+    legacy_source: Optional[str] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.agent_message or not self.agent_message.strip():
@@ -553,6 +647,8 @@ class DiagnosticResult:
             proof_ref=self.proof_ref,
             attestation=token,
             raw_llm_output=self.raw_llm_output,
+            proof_encoding=self.proof_encoding,
+            legacy_source=self.legacy_source,
         )
 
     def with_audit_record(
@@ -570,7 +666,33 @@ class DiagnosticResult:
             proof_ref=self.proof_ref,
             attestation=self.attestation,
             raw_llm_output=raw_llm_output,
+            proof_encoding=self.proof_encoding,
+            legacy_source=self.legacy_source,
         )
+
+    def with_proof_origin(self, proof_encoding: Optional[str], legacy_source: Optional[str]) -> "DiagnosticResult":
+        """This result, naming how its proof_ref was computed and what the
+        pre-#578 proof_ref hashes (#578). For the server's own steps only:
+        the control plane and the route that rebuilds its diagnostic. Built
+        field by field, as ``with_attestation`` is."""
+        return DiagnosticResult(
+            status=self.status,
+            agent_message=self.agent_message,
+            developer_fields=self.developer_fields,
+            proof_ref=self.proof_ref,
+            attestation=self.attestation,
+            raw_llm_output=self.raw_llm_output,
+            proof_encoding=proof_encoding,
+            legacy_source=legacy_source,
+        )
+
+    @property
+    def legacy_proof_ref(self) -> Optional[str]:
+        """The proof_ref releases before #578 computed for this result's
+        evidence, so a token issued before it can be checked against a fresh
+        result; None where there is none."""
+        source = self.legacy_source
+        return None if source is None else _sha256_ref(source)
 
     @property
     def is_verified(self) -> bool:
@@ -705,6 +827,7 @@ class DiagnosticResult:
         developer_fields: Dict[str, Any],
         evidence: Dict[str, Any],
         proof_data: Optional[str] = None,
+        evidence_json: Optional[str] = None,
     ) -> "DiagnosticResult":
         """Construct a VERIFIED result with proof_ref computed from evidence.
 
@@ -713,20 +836,37 @@ class DiagnosticResult:
             developer_fields: Structured developer evidence (Layer 2).
             evidence: Proof artifact dict — hashed to produce proof_ref (Layer 3).
             proof_data: Optional pre-serialized proof string. When provided,
-                ``proof_ref`` is computed directly from this string (via
-                :func:`compute_proof_ref`) instead of from *evidence*. This
-                ensures the hash matches the attestation token's ``proof_hash``
-                when the same string is passed as ``proof_data`` to
-                :func:`create_verification_attestation`.
+                ``proof_ref`` is the hash of this string instead of
+                *evidence*, and names no encoding.
+            evidence_json: Optional evidence already written as
+                ``json.dumps(evidence, sort_keys=True)``. When provided,
+                ``proof_ref`` is computed from it
+                (:func:`proof_ref_and_encoding_of_json`) instead of from
+                *evidence*.
 
         Returns:
-            DiagnosticResult with status=VERIFIED and proof_ref=compute_proof_ref(evidence).
+            DiagnosticResult with status=VERIFIED, ``proof_ref`` and
+            ``proof_encoding``, and what the pre-#578 ``legacy_proof_ref``
+            hashes for the same evidence.
         """
+        if proof_data is not None and evidence_json is not None:
+            raise ValueError("give proof_data or evidence_json, not both")
+        if proof_data is not None:
+            proof_ref, encoding = proof_ref_and_encoding(proof_data)
+            legacy_source: Optional[str] = proof_data
+        elif evidence_json is not None:
+            proof_ref, encoding = proof_ref_and_encoding_of_json(evidence_json)
+            legacy_source = evidence_json
+        else:
+            proof_ref, encoding = proof_ref_and_encoding(evidence)
+            legacy_source = _legacy_text(evidence)
         return cls(
             status=DiagnosticStatus.VERIFIED,
             agent_message=agent_message,
             developer_fields=developer_fields,
-            proof_ref=compute_proof_ref(proof_data if proof_data is not None else evidence),
+            proof_ref=proof_ref,
+            proof_encoding=encoding,
+            legacy_source=legacy_source,
         )
 
     @classmethod
@@ -736,6 +876,7 @@ class DiagnosticResult:
         developer_fields: Dict[str, Any],
         evidence: Dict[str, Any],
         proof_data: Optional[str] = None,
+        evidence_json: Optional[str] = None,
     ) -> "DiagnosticResult":
         """Construct a VERIFIED result for a claim proven FALSE (#437).
 
@@ -751,6 +892,7 @@ class DiagnosticResult:
             developer_fields={**developer_fields, "is_valid": False},
             evidence=evidence,
             proof_data=proof_data,
+            evidence_json=evidence_json,
         )
 
     @classmethod
@@ -1490,6 +1632,11 @@ __all__ = [
     "AdvisoryCheck",
     "AdmissionDecision",
     "compute_proof_ref",
+    "proof_ref_and_encoding",
+    "proof_ref_and_encoding_of_json",
+    "legacy_proof_ref",
+    "PROOF_ENCODING",
+    "PROOF_ENCODING_KEY",
     "enforce_trust_decision",
     "admission_decision",
     "merge_diagnostic_result",

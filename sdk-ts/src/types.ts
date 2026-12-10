@@ -239,6 +239,12 @@ export interface AttestationClaims {
         result: AttestationResult;
         query_hash?: string;
         proof_hash?: string;
+        /**
+         * How proof_hash was computed (#578): "canonical-json-1", SHA-256 of the evidence in
+         * the Verification Context spec's canonical encoding; absent for the earlier,
+         * Python-specific encoding.
+         */
+        proof_encoding?: string;
         /** The server's admission, ADMIT or BLOCKED, on a route that decides one (#321). */
         admission?: string;
         chain_id?: string;

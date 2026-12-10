@@ -30,6 +30,7 @@ from qwed_new.core.observability import metrics_collector
 from qwed_new.core.security import EnhancedSecurityGateway, redact_pii
 from qwed_new.core.output_sanitizer import OutputSanitizer
 from qwed_new.core.diagnostics import (
+    PROOF_ENCODING_KEY,
     AdmissionDecision,
     DiagnosticResult,
     admission_decision,
@@ -200,9 +201,11 @@ class ControlPlane:
         return expression_status or "ERROR"
         
     @staticmethod
-    def _math_diagnostic(expression: str, verification_result: Dict[str, Any]) -> tuple:
+    def _math_diagnostic(expression: str, verification_result: Dict[str, Any]) -> DiagnosticResult:
         """Build the decided DiagnosticResult for a VERIFIED / DISPROVEN math
-        result, with the evidence string its attestation must bind to.
+        result. Its proof_ref is over the evidence dict, as every engine's is
+        (#578), not over the dict's Python repr; the attestation binds that
+        proof_ref and names its encoding.
 
         A proven-false claim (#437) is VERIFIED with is_valid False, so
         admission is DENY; it is never reported as UNVERIFIABLE. An
@@ -224,16 +227,15 @@ class ControlPlane:
                 "Expression verified successfully",
                 developer_fields=verification_result,
                 evidence=evidence,
-                proof_data=str(evidence),
             )
         else:
             dr = DiagnosticResult.disproven(
                 "Claimed value is proven false",
                 developer_fields=verification_result,
                 evidence=evidence,
-                proof_data=str(evidence),
             )
-        return dr, str(evidence)
+        # Releases before #578 hashed this path's evidence as its repr.
+        return dr.with_proof_origin(dr.proof_encoding, str(evidence))
 
     def _enforce_math_verdict(
         self,
@@ -277,7 +279,7 @@ class ControlPlane:
                 query=expression,  # #279 — consistent log-side hash attribution to expression
             )
 
-        dr, proof_data = self._math_diagnostic(expression, verification_result)
+        dr = self._math_diagnostic(expression, verification_result)
         # (#279) Attest the translated formula — not the natural-language
         # query — so qwed.query_hash binds to the expression the deterministic
         # engine actually verified, not the user's prose.
@@ -290,7 +292,8 @@ class ControlPlane:
             engine="math",
             query=expression,
             confidence=1.0,
-            proof_data=proof_data,
+            proof_hash=dr.proof_ref,
+            proof_encoding=dr.proof_encoding,
         )
         if att_result.status is not AttestationStatus.ISSUED:
             logger.warning(
@@ -460,6 +463,9 @@ class ControlPlane:
             )
             response["admission"] = natural_language_admission(enforced).value
             response[RAW_LLM_OUTPUT_KEY] = raw_llm_output
+            # to_dict leaves it out; the route that signs the diagnostic
+            # names it in the token (#578).
+            response[PROOF_ENCODING_KEY] = enforced.proof_encoding
             
             # 7. Track Metrics
             if organization_id:

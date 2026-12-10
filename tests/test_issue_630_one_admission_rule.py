@@ -175,7 +175,7 @@ def test_a_direct_engine_verdict_is_not_given_a_translation_scope(engine):
 
 
 def test_a_held_translated_expression_carries_no_is_valid():
-    dr, _ = ControlPlane._math_diagnostic(
+    dr = ControlPlane._math_diagnostic(
         EXPRESSION,
         {
             "status": "VERIFIED",
@@ -193,7 +193,7 @@ def test_a_held_translated_expression_carries_no_is_valid():
 
 
 def test_a_disproven_translated_expression_is_still_proven_false():
-    dr, _ = ControlPlane._math_diagnostic(
+    dr = ControlPlane._math_diagnostic(
         EXPRESSION,
         {
             "status": "DISPROVEN",

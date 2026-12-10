@@ -18,7 +18,7 @@ from qwed_new.core.diagnostics import (
     enforce_trust_decision,
 )
 from qwed_new.core.rate_limiter import check_rate_limit
-from qwed_new.core.reverification import reverify
+from qwed_new.core.reverification import UNNAMED_ENCODING, reverify
 from qwed_new.core.security import redact_pii
 from qwed_new.core.tenant_context import TenantContext, get_current_tenant
 from qwed_new.core.verification_context import (
@@ -142,11 +142,13 @@ ATTESTED_FOR_ANOTHER_AUDIENCE = "verification_context.attested_for_another_audie
 _ANOTHER_AUDIENCE_MESSAGE = "The attestation was issued for another audience than this caller"
 
 
-def _signed_verdict(token: str | None) -> tuple[str | None, str | None, Any]:
+def _signed_verdict(token: str | None) -> tuple[str | None, str | None, Any, Any]:
     """The engine that signed this verdict (``qwed.result.engine``), the
     admission it signed for it (``qwed.admission``, #321): "ADMIT",
-    "BLOCKED", or None where the token signs none; and the audience the
-    token names (``qwed.audience``, #734), None where it names none.
+    "BLOCKED", or None where the token signs none; the audience the token
+    names (``qwed.audience``, #734), None where it names none; and how its
+    ``proof_hash`` was computed (``qwed.proof_encoding``, #578), or
+    UNNAMED_ENCODING where it names none.
 
     Read only after ``enforce_trust_decision`` has checked the token against
     the result's status and ``proof_ref`` and the query, so both are the
@@ -156,7 +158,7 @@ def _signed_verdict(token: str | None) -> tuple[str | None, str | None, Any]:
     not quietly as DENY (QWED_RULES.md section 6).
     """
     if not token:
-        return None, None, None
+        return None, None, None, UNNAMED_ENCODING
     try:
         is_valid, claims, _error = get_attestation_service().verify_attestation(token)
     # Any failure here is reported as a 500, not suppressed.
@@ -166,13 +168,13 @@ def _signed_verdict(token: str | None) -> tuple[str | None, str | None, Any]:
         raise HTTPException(status_code=500, detail=_ATTESTATION_VERIFICATION_FAILED)
     qwed = claims.get("qwed")
     if not isinstance(qwed, dict):
-        return None, None, None
+        return None, None, None, UNNAMED_ENCODING
     signed_result = qwed.get("result")
     engine = signed_result.get("engine") if isinstance(signed_result, dict) else None
     engine = engine if isinstance(engine, str) and engine else None
     admission = qwed.get("admission")
     signed = admission if admission in {decision.value for decision in AdmissionDecision} else None
-    return engine, signed, qwed.get("audience")
+    return engine, signed, qwed.get("audience"), qwed.get("proof_encoding", UNNAMED_ENCODING)
 
 
 def _is_for_this_caller(audience: Any, tenant: TenantContext) -> bool:
@@ -209,7 +211,7 @@ def _reverified(
     caller's to restate (#734): the document is BLOCKED before any engine
     runs.
     """
-    engine, signed_admission, audience = _signed_verdict(payload.attestation_token)
+    engine, signed_admission, audience, proof_encoding = _signed_verdict(payload.attestation_token)
     caller_supplied = result.developer_fields["caller_supplied"]
     if not _is_for_this_caller(audience, tenant):
         blocked = DiagnosticResult.blocked(
@@ -222,7 +224,7 @@ def _reverified(
         )
         return blocked, payload.verifier, payload.verifier_version
     signs_admit = signed_admission == AdmissionDecision.ADMIT.value
-    reverification = reverify(engine, payload.query, payload.engine_inputs, result.proof_ref)
+    reverification = reverify(engine, payload.query, payload.engine_inputs, result.proof_ref, proof_encoding)
     recorded: Dict[str, Any] = {"reverification": reverification.to_dict()}
     if signed_admission is not None:
         # As signed: a signed BLOCKED is not the same as no signed admission.

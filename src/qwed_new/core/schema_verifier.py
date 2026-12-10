@@ -65,8 +65,10 @@ def _set_to_sorted_list(o: Any) -> Any:
 
 
 # Reused across calls: constructing a JSONEncoder per proof is pure overhead.
-# Settings match json.dumps(..., sort_keys=True, default=_set_to_sorted_list),
-# so the serialized bytes — and therefore every proof_ref — are unchanged.
+# Settings match json.dumps(..., sort_keys=True, default=_set_to_sorted_list).
+# Since #578 the proof_ref is over the values it writes, in the canonical
+# encoding where that holds them (DiagnosticResult.verified's evidence_json);
+# where it does not, over these serialized bytes, as before.
 # encode() keeps no state between calls (fresh cycle markers per invocation).
 # allow_nan=False rejects NaN/±inf floats with ValueError, because NaN /
 # Infinity / -Infinity are not valid JSON tokens for proof evidence.
@@ -99,6 +101,22 @@ def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
         raise ValueError("proof evidence could not be serialized deterministically") from exc
     _assert_string_keys(evidence)
     return proof_data
+
+
+def _verified_or_blocked(blocked_message: str, **verified: Any) -> DiagnosticResult:
+    """``DiagnosticResult.verified(**verified)``, or BLOCKED as for evidence
+    that cannot be normalized: hashing refuses evidence nested too deeply
+    to encode (#578)."""
+    try:
+        return DiagnosticResult.verified(**verified)
+    except ValueError as exc:
+        return DiagnosticResult.blocked(
+            blocked_message,
+            {
+                "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
+                "error_type": type(exc).__name__,
+            },
+        )
 
 
 def _assert_string_keys(evidence: Any) -> None:
@@ -374,11 +392,12 @@ class SchemaVerifier:
                 f"({developer_fields['summary']['errors']} violation(s) detected)."
             )
 
-        return DiagnosticResult.verified(
+        return _verified_or_blocked(
+            "Schema verification blocked: proof evidence could not be normalized",
             agent_message=agent_message,
             developer_fields=developer_fields,
             evidence=schema_evidence,
-            proof_data=proof_data,
+            evidence_json=proof_data,
         )
 
     def _validate_schema_shape(self, schema: Any, path: str = "$") -> List[str]:
@@ -1552,11 +1571,12 @@ class SchemaVerifier:
             f"({developer_fields['summary']['errors']} violation(s) detected)."
         )
         
-        return DiagnosticResult.verified(
+        return _verified_or_blocked(
+            "UCP transaction verification blocked: proof evidence could not be normalized",
             agent_message=agent_message,
             developer_fields=developer_fields,
             evidence=ucp_evidence,
-            proof_data=proof_data,
+            evidence_json=proof_data,
         )
 
     def to_verification_context(self, result: "DiagnosticResult", query: str, attestation_token: Optional[str] = None) -> "VerificationContextDocument":

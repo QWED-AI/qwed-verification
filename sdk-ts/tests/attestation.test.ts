@@ -532,6 +532,17 @@ describe('the attested admission (#321)', () => {
             .rejects.toThrow(/format this client does not know/);
     });
 
+    it('reads the proof encoding a token names', async () => {
+        // #578: how qwed.proof_hash was computed; absent in earlier tokens.
+        const { privateKey, jwks } = await keyPair();
+        const base = await claims();
+        const named = await sign(privateKey, { ...base, qwed: { ...base.qwed, proof_encoding: 'canonical-json-1' } });
+
+        expect((await verifyAttestation(named, jwks, { proofRef: PROOF })).qwed.proof_encoding).toBe('canonical-json-1');
+        expect((await verifyAttestation(await sign(privateKey, base), jwks, { proofRef: PROOF })).qwed.proof_encoding)
+            .toBeUndefined();
+    });
+
     /** A 1.1 token's claims, signing `version` as the verifier's (none when undefined). */
     async function withVerifierVersion(version?: unknown) {
         const base = await claims();

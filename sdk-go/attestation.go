@@ -164,6 +164,11 @@ type QWEDClaims struct {
 	Result    AttestedResult `json:"result"`
 	QueryHash string         `json:"query_hash,omitempty"`
 	ProofHash string         `json:"proof_hash"`
+	// ProofEncoding is how ProofHash was computed (#578):
+	// "canonical-json-1", SHA-256 of the evidence in the Verification
+	// Context spec's canonical encoding; empty for the earlier,
+	// Python-specific encoding.
+	ProofEncoding string `json:"proof_encoding,omitempty"`
 	// Admission is the server's admission, ADMIT or BLOCKED, on a route that
 	// decides one (#321); empty otherwise.
 	Admission string `json:"admission,omitempty"`

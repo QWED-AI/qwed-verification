@@ -276,6 +276,7 @@ def _code_verdict(admission="ADMIT"):
     verdict = CodeVerifier().verify_code(SAFE_CODE, language="python")
     issued = create_verification_attestation(
         status="VERIFIED", verified=True, engine="code", query=SAFE_CODE, proof_hash=verdict.proof_ref, admission=admission,
+        proof_encoding=verdict.proof_encoding,
     )
     assert issued.is_issued, issued.error
     return verdict.proof_ref, issued.token
@@ -333,14 +334,14 @@ def test_an_admitted_document_names_the_engine_that_verified_it(fresh_service):
 def test_no_token_names_no_admitting_engine(fresh_service, token):
     # The route asks only once the trust step has accepted a token; without
     # one there is nothing to read, and nothing is admitted.
-    assert _signed_verdict(token) == (None, None, None)
+    assert _signed_verdict(token)[:3] == (None, None, None)
 
 
 def test_only_a_token_that_signs_admit_names_its_engine(fresh_service):
     # The engine is named whatever the token signs, and the admission is as signed.
-    assert _signed_verdict(_token("ADMIT")) == ("stats", "ADMIT", None)
-    assert _signed_verdict(_token("BLOCKED")) == ("stats", "BLOCKED", None)
-    assert _signed_verdict(_token()) == ("stats", None, None)
+    assert _signed_verdict(_token("ADMIT"))[:3] == ("stats", "ADMIT", None)
+    assert _signed_verdict(_token("BLOCKED"))[:3] == ("stats", "BLOCKED", None)
+    assert _signed_verdict(_token())[:3] == ("stats", None, None)
 
 
 def test_a_token_that_no_longer_verifies_on_the_second_read_fails_loudly(fresh_service, monkeypatch):

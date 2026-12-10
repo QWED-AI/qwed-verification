@@ -590,6 +590,22 @@ fn a_token_of_another_format_is_refused_though_its_signature_is_good() {
     assert!(verify_attestation(&token, &jwks, PROOF, &options).is_err());
 }
 
+#[test]
+fn the_claims_name_the_proof_encoding_where_the_token_does() {
+    // #578: how qwed.proof_hash was computed; absent in earlier tokens.
+    let (signing, jwks) = key("genuine", KID);
+    let options = AttestationOptions::new();
+    let mut named = claims();
+    named["qwed"]["proof_encoding"] = json!("canonical-json-1");
+    let token = sign(&signing, &header(), &named, false);
+    let verified = verify_attestation(&token, &jwks, PROOF, &options).unwrap();
+    assert_eq!(verified.qwed.proof_encoding.as_deref(), Some("canonical-json-1"));
+
+    let token = sign(&signing, &header(), &claims(), false);
+    let verified = verify_attestation(&token, &jwks, PROOF, &options).unwrap();
+    assert_eq!(verified.qwed.proof_encoding, None);
+}
+
 /// A 1.1 token's claims, signing `version` as the verifier's.
 fn with_verifier_version(version: Value) -> Value {
     let mut signed = claims();

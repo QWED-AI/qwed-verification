@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import lru_cache
@@ -435,6 +436,142 @@ def _canonical_json(value: Any) -> str:
     raise VerificationContextValidationError(
         f"unsupported type in proof_ref payload: {type(value).__name__}"
     )
+
+
+def canonical_json(value: Any) -> str:
+    """``value`` in the canonical encoding of spec v1.0 section 3.3: no
+    whitespace, keys sorted by UTF-16 code units, non-ASCII kept as is,
+    numbers as RFC 8785 writes them. Since #578 engine ``proof_ref``s use it
+    too (``diagnostics.compute_proof_ref``).
+
+    Raises VerificationContextValidationError (a ValueError) for what the
+    encoding cannot hold: a non-finite number, an integer no IEEE-754 double
+    holds exactly, a lone surrogate, a non-string key, or a type JSON has not.
+
+    Values the C ``json`` encoder writes exactly as this encoding does are
+    written by it, about twenty times faster than ``_canonical_json`` (an
+    engine's evidence, such as a SQL parse tree, is hashed on every
+    verdict); everything else goes through ``_canonical_json``.
+    """
+    try:
+        plain = _plain_json(value)
+    except (_NotPlain, RecursionError):
+        return _canonical_json(value)
+    text = json.dumps(plain, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    try:
+        # A lone surrogate is written as is, and has no UTF-8 encoding.
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return _canonical_json(value)
+    return text
+
+
+def canonical_json_of_json_text(text: str) -> str:
+    """The canonical encoding of the JSON value ``text`` holds.
+
+    For evidence an engine has already written with ``json.dumps`` (the
+    schema verifier does, to apply its own rules): the numbers are read and
+    checked by ``json.loads``'s C hooks, so nothing is walked in Python.
+    Text that is not ASCII, or that escapes a surrogate (a character beyond
+    U+FFFF, or a lone surrogate), and numbers the hooks do not pass, go
+    through ``canonical_json``. Raises as ``canonical_json``, and ValueError
+    for text that is not JSON.
+    """
+    if not text.isascii() or _ESCAPED_SURROGATE.search(text):
+        return canonical_json(json.loads(text))
+    try:
+        value = json.loads(text, parse_int=_plain_int, parse_float=_plain_float, parse_constant=_not_plain)
+    except _NotPlain:
+        return canonical_json(json.loads(text))
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+# \ud800 to \udfff as json.dumps escapes them, in either case.
+_ESCAPED_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+def _plain_int(digits: str) -> int:
+    value = int(digits)
+    if -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
+        return value
+    raise _NotPlain
+
+
+def _plain_float(digits: str) -> float | int:
+    return _plain_float_value(float(digits))
+
+
+# Python's repr and RFC 8785 both write a float's shortest round-trip digits;
+# they differ only in when they switch to an exponent (Python below 1e-4 and
+# from 1e16, RFC 8785 below 1e-6 and from 1e21). Between these bounds both
+# write the same fixed-point text. (Every float from 2**53 up is a whole
+# number, so the upper bound is never what decides: _plain_float_value
+# refuses those before it.)
+_FIXED_POINT_FROM = 1e-4
+_FIXED_POINT_BELOW = 1e16
+
+
+def _plain_float_value(value: float) -> float | int:
+    """A whole number within +-2**53 as an int (RFC 8785 writes 1000.0 as
+    "1000"); a float both write the same way as itself; else _NotPlain."""
+    if value.is_integer():
+        # Beyond 2**53 Python still writes ".0", RFC 8785 does not.
+        if -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
+            return int(value)
+        raise _NotPlain
+    if _FIXED_POINT_FROM <= abs(value) < _FIXED_POINT_BELOW:
+        return value
+    raise _NotPlain
+
+
+def _not_plain(_constant: str) -> Any:
+    raise _NotPlain
+
+
+class _NotPlain(Exception):
+    """A value the C encoder may not write as the canonical encoding does."""
+
+
+_LARGEST_EXACT_INT = 2**53
+
+
+def _plain_json(value: Any) -> Any:
+    """``value`` with only what ``json.dumps`` writes canonically.
+
+    - str, bool, None; and int within +-2**53, which both write as its digits.
+    - A float that is a whole number within +-2**53, as that int: RFC 8785
+      writes 1000.0 as "1000", Python as "1000.0". A float from 1e-4 to
+      below 1e16 as it is: both write it in the same fixed-point digits. Any
+      other float (and NaN or an infinity) is not plain: the two write its
+      exponent differently.
+    - A dict with str keys of no character beyond U+FFFF (Python sorts keys
+      by code point, the encoding by UTF-16 code unit; the two orders differ
+      only for such characters), and a list or tuple, of plain values.
+
+    Anything else raises _NotPlain. Subclasses too: their own __str__ or
+    iteration is not what the C encoder reads.
+    """
+    kind = type(value)
+    if kind is str or kind is bool or value is None:
+        return value
+    if kind is int:
+        if -_LARGEST_EXACT_INT <= value <= _LARGEST_EXACT_INT:
+            return value
+        raise _NotPlain
+    if kind is float:
+        return _plain_float_value(value)
+    if kind is dict:
+        return {_plain_key(key): _plain_json(item) for key, item in value.items()}
+    if kind is list or kind is tuple:
+        return [_plain_json(item) for item in value]
+    raise _NotPlain
+
+
+def _plain_key(key: Any) -> str:
+    """A str key with no character beyond U+FFFF, or _NotPlain."""
+    if type(key) is not str or (not key.isascii() and max(key) > "\uffff"):
+        raise _NotPlain
+    return key
 
 
 def compute_context_proof_ref(
