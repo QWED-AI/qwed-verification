@@ -165,6 +165,11 @@ async def get_log_detail(
     HMAC signature, as stored. ``verdict``, ``status``, ``admission``,
     ``api_key_id``, ``verifier_version`` and ``engine_versions`` are as on
     the list; neither of the first two is an admission decision.
+
+    ``proof_evidence`` is the text the row's proof_ref is the SHA-256 of
+    (#578), so the proof_ref can be rebuilt from the row; null where the row
+    has no proof_ref, where it was longer than the row stores (then
+    ``proof_evidence_chars`` gives its length), and on rows written before.
     """
     log = _org_log(session, log_id, current_user.organization_id)
 
@@ -184,6 +189,8 @@ async def get_log_detail(
         "previous_hash": log.previous_hash,
         "hmac_signature": log.hmac_signature,
         "latency_ms": log.latency_ms,
+        "proof_evidence": log.proof_evidence,
+        "proof_evidence_chars": log.proof_evidence_chars,
         **_caller(log),
     }
 

@@ -12,10 +12,16 @@ same way in both places.
 ``/verify/rag`` and ``/verify/process`` build theirs with ``guard_diagnostic``.
 """
 
+import hashlib
 from typing import Any
 
 from qwed_new.core.attestation_formats import PROOF_ENCODING
-from qwed_new.core.diagnostics import PROOF_ENCODING_KEY, AdvisoryCheck, DiagnosticResult
+from qwed_new.core.diagnostics import (
+    PROOF_ENCODING_KEY,
+    PROOF_EVIDENCE_KEY,
+    AdvisoryCheck,
+    DiagnosticResult,
+)
 from qwed_new.core.failure_cause import CAUSES, diagnostic_for
 from qwed_new.core.translation_record import RAW_LLM_OUTPUT_KEY
 
@@ -189,14 +195,29 @@ def natural_language_diagnostic(result: Any) -> DiagnosticResult:
 
 
 def _with_proof_encoding(dr: DiagnosticResult, result: dict) -> DiagnosticResult:
-    """``dr`` naming the proof encoding the control plane computed its
-    proof_ref with (#578): ``from_dict`` reads none, so the token signed for
-    it would name none. Only the one encoding QWED writes, and only on a
-    result with a proof_ref; anything else names none."""
-    encoding = result.get(PROOF_ENCODING_KEY)
-    if encoding != PROOF_ENCODING or dr.proof_ref is None:
+    """``dr`` with how the control plane computed its proof_ref (#578):
+    ``from_dict`` reads neither, so the token signed for it would name no
+    encoding and its audit row would store no evidence.
+
+    Only on a result with a proof_ref. The encoding only if it is the one
+    QWED writes; the evidence only if its SHA-256 is the proof_ref."""
+    if dr.proof_ref is None:
         return dr
-    return dr.with_proof_origin(PROOF_ENCODING, dr.legacy_source)
+    encoding = PROOF_ENCODING if result.get(PROOF_ENCODING_KEY) == PROOF_ENCODING else None
+    evidence = result.get(PROOF_EVIDENCE_KEY)
+    if not (isinstance(evidence, str) and _hashes_to(evidence, dr.proof_ref)):
+        evidence = None
+    if encoding is None and evidence is None:
+        return dr
+    return dr.with_proof_origin(encoding, dr.legacy_source, evidence)
+
+
+def _hashes_to(text: str, proof_ref: str) -> bool:
+    try:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError:
+        return False
+    return proof_ref == f"sha256:{digest}"
 
 
 def _natural_language_verdict(result: Any) -> DiagnosticResult:

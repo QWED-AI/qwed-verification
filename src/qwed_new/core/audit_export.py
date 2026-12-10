@@ -29,7 +29,8 @@ _VERDICTS = frozenset(v.value for v in Verdict)
 AUDIT_CSV_HEADER = (
     "ID", "Timestamp", "User ID", "API Key ID", "Verifier Version", "Domain",
     "Query", "Verdict", "Admission", "Is Verified (legacy)", "Result",
-    "Latency (ms)", "Engine Versions", "Entry Hash", "HMAC Signature", "Chain Status",
+    "Latency (ms)", "Engine Versions", "Proof Evidence", "Proof Evidence Chars",
+    "Entry Hash", "HMAC Signature", "Chain Status",
 )
 
 # A cell that starts with one of these is read as a formula by spreadsheet
@@ -39,7 +40,7 @@ AUDIT_CSV_HEADER = (
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 # At most this many rows per export. A stored result can be up to 64,000
-# characters (_MAX_LOG_RESULT_CHARS in api/main.py) and is written in full, so
+# characters (MAX_LOG_RESULT_CHARS in core/audit_result.py) and is written in full, so
 # an uncapped period could hold the whole trail in memory twice. The routes
 # set X-Export-Truncated when more rows matched.
 EXPORT_MAX_ROWS = 1000
@@ -147,6 +148,8 @@ def audit_csv(logs: Iterable[VerificationLog]) -> str:
             log.result,
             log.latency_ms,
             log.engine_versions,
+            log.proof_evidence,
+            log.proof_evidence_chars,
             log.entry_hash,
             log.hmac_signature,
             "Chained" if log.entry_hash else "Legacy",

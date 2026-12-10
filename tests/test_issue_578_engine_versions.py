@@ -262,6 +262,24 @@ def test_audit_logs_return_the_stored_text_and_null_on_an_older_row(client, isol
     assert detail["engine_versions"] == current.engine_versions
 
 
+def test_the_log_detail_and_csv_carry_the_proof_evidence(client, isolated_audit_chain):
+    # #578, gap 4: what the row's proof_ref hashes, and its length.
+    audit_module.get_audit_logger().log_verification(
+        ORG_ID, None, "q", {"status": "VERIFIED"}, True, "MATH", proof_evidence='{"a":1}',
+    )
+    _append("without")
+    with_evidence, without = _rows(isolated_audit_chain)
+
+    detail = client.get(f"/audit/logs/{with_evidence.id}", headers=_owner()).json()
+    assert (detail["proof_evidence"], detail["proof_evidence_chars"]) == ('{"a":1}', 7)
+    detail = client.get(f"/audit/logs/{without.id}", headers=_owner()).json()
+    assert (detail["proof_evidence"], detail["proof_evidence_chars"]) == (None, None)
+
+    rows = {r["Query"]: r for r in csv.DictReader(io.StringIO(client.get("/audit/export", headers=_owner()).text))}
+    assert (rows["q"]["Proof Evidence"], rows["q"]["Proof Evidence Chars"]) == ('{"a":1}', "7")
+    assert (rows["without"]["Proof Evidence"], rows["without"]["Proof Evidence Chars"]) == ("", "")
+
+
 def test_the_csv_export_carries_them(client, isolated_audit_chain):
     _append()
     (row,) = _rows(isolated_audit_chain)

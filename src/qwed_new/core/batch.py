@@ -71,6 +71,8 @@ class BatchItem:
     # The model's translation behind the item's verdict, for its audit row
     # only (#578): get_job_results does not return it.
     raw_llm_output: Optional[str] = None
+    # The text the item's proof_ref hashes, for its audit row only (#578).
+    proof_evidence: Optional[str] = None
 
 
 @dataclass
@@ -226,6 +228,7 @@ class BatchVerificationService:
                 # A record left by an earlier run of this job is not this
                 # attempt's (#578).
                 item.raw_llm_output = None
+                item.proof_evidence = None
                 try:
                     # Bound each item so a stalled verification cannot keep the
                     # job active forever; the timeout is caught below and the
@@ -250,6 +253,7 @@ class BatchVerificationService:
                 # The record is for the audit row only; a retained job does
                 # not keep it.
                 item.raw_llm_output = None
+                item.proof_evidence = None
         
         # Process all items concurrently. The tasks copy the job's math
         # deadline from this context (GHSA-qgjc).
@@ -323,6 +327,7 @@ class BatchVerificationService:
                 organization_id=organization_id,
                 admission=natural_language_admission,
             )
+            item.proof_evidence = dr.proof_evidence
             # As /verify/natural_language: the verdict covers the translated
             # expression, so admission is decided by its own rule.
             return merge_diagnostic_result(dr) | {"admission": natural_language_admission(dr).value}
@@ -343,6 +348,7 @@ class BatchVerificationService:
                 organization_id=organization_id,
                 admission=natural_language_admission,
             )
+            item.proof_evidence = dr.proof_evidence
             # As /verify/logic: the verdict covers the constraints an LLM
             # translated the question into, so it is admitted by the same rule
             # as a natural-language verdict (#320).
@@ -366,6 +372,7 @@ class BatchVerificationService:
                     language=item.params.get("language", "python")
                 )
                 dr = attest_and_enforce(result, engine="code", query=item.query, organization_id=organization_id, admission=admission_decision)
+                item.proof_evidence = dr.proof_evidence
                 serialized = dr.to_dict()
                 # Gate on admission like /verify/code: VERIFIED-as-unsafe code
                 # must never be admitted by authority-only consumers (#254).
@@ -384,7 +391,9 @@ class BatchVerificationService:
                     item.params.get("context", "")
                 )
                 item.raw_llm_output = getattr(result, "raw_llm_output", None)
-                return attest_and_enforce(result, engine="fact", query=item.query, organization_id=organization_id).to_dict()
+                dr = attest_and_enforce(result, engine="fact", query=item.query, organization_id=organization_id)
+                item.proof_evidence = dr.proof_evidence
+                return dr.to_dict()
 
             return await asyncio.to_thread(_verify_fact)
 
@@ -405,6 +414,7 @@ class BatchVerificationService:
                     dialect=item.params.get("dialect", "sqlite")
                 )
                 dr = attest_and_enforce(result, engine="sql", query=item.query, organization_id=organization_id, admission=admission_decision)
+                item.proof_evidence = dr.proof_evidence
                 serialized = dr.to_dict()
                 # As /verify/sql: a proven-malicious query is VERIFIED but
                 # must not be admitted (#307).
@@ -437,6 +447,7 @@ class BatchVerificationService:
         # enforced, and is BLOCKED if signing fails (#271, #320). Admission is
         # decided apart from the verdict, as there (#307).
         dr = attest_and_enforce(dr, engine="math", query=item.query, organization_id=organization_id, admission=admission_decision)
+        item.proof_evidence = dr.proof_evidence
         return merge_diagnostic_result(dr) | {"admission": admission_decision(dr).value}
 
     def get_job(self, job_id: str) -> Optional[BatchJob]:

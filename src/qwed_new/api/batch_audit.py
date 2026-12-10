@@ -121,6 +121,9 @@ def batch_audit_hook(
             domain=BATCH_AUDIT_DOMAIN.get(item.verification_type.value, "BATCH"),
             # The model's translation, as its route stores it (#578).
             raw_llm_output=item.raw_llm_output,
+            # The text the item's proof_ref hashes (#578). A failed item,
+            # or one whose result was withheld, has none.
+            proof_evidence=item.proof_evidence if item.result is not None else None,
         )
         await asyncio.to_thread(commit_log, log)
 
