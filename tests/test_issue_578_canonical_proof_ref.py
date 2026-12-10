@@ -143,6 +143,20 @@ def test_a_verified_result_records_its_encoding_and_its_earlier_ref():
     assert "legacy_proof_ref" not in result.to_dict()
 
 
+def test_changing_the_evidence_afterwards_changes_neither_ref():
+    # CodeRabbit: the earlier ref was hashed lazily from the evidence itself.
+    evidence = {"x": [1], "y": {"z": "a"}}
+    result = DiagnosticResult.verified("ok", {}, evidence)
+    before = (result.proof_ref, result.legacy_proof_ref)
+
+    evidence["x"].append(2)
+    evidence["y"]["z"] = "b"
+    evidence["new"] = True
+
+    assert (result.proof_ref, result.legacy_proof_ref) == before
+    assert result.legacy_proof_ref == _sha(json.dumps({"x": [1], "y": {"z": "a"}}, sort_keys=True))
+
+
 def test_proof_data_names_no_encoding():
     result = DiagnosticResult.verified("ok", {}, {"ignored": 1}, proof_data="as given")
 

@@ -461,6 +461,16 @@ def legacy_proof_ref(evidence: Dict[str, Any]) -> str:
     return _sha256_ref(payload)
 
 
+def _legacy_text(evidence: Dict[str, Any]) -> Optional[str]:
+    """``json.dumps(evidence, sort_keys=True)``, the pre-image of
+    ``legacy_proof_ref``, or None where it has none (a mapping json cannot
+    write, that the canonical encoding could)."""
+    try:
+        return json.dumps(evidence, sort_keys=True)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 def _too_deep() -> ValueError:
     # Refused, not hashed some other way: how deep a stack is left depends on
     # the caller, and an encoding must not (#578).
@@ -585,11 +595,11 @@ class DiagnosticResult:
     # earlier encoding or a caller's own string. Signed into the token as
     # qwed.proof_encoding. Not in to_dict: the token carries it.
     proof_encoding: Optional[str] = field(default=None, repr=False, compare=False)
-    # What the proof_ref releases before #578 computed is the hash of: the
-    # evidence, or the string it was hashed as. Read through
-    # legacy_proof_ref, only by re-verification (core/reverification.py), so
-    # it is hashed only there. Internal: never serialized.
-    legacy_source: Any = field(default=None, repr=False, compare=False)
+    # The text the proof_ref releases before #578 computed is the hash of,
+    # written when the result is built: a string cannot change if the
+    # evidence it came from does. Hashed only when re-verification reads
+    # legacy_proof_ref (core/reverification.py). Internal: never serialized.
+    legacy_source: Optional[str] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.agent_message or not self.agent_message.strip():
@@ -660,7 +670,7 @@ class DiagnosticResult:
             legacy_source=self.legacy_source,
         )
 
-    def with_proof_origin(self, proof_encoding: Optional[str], legacy_source: Any) -> "DiagnosticResult":
+    def with_proof_origin(self, proof_encoding: Optional[str], legacy_source: Optional[str]) -> "DiagnosticResult":
         """This result, naming how its proof_ref was computed and what the
         pre-#578 proof_ref hashes (#578). For the server's own steps only:
         the control plane and the route that rebuilds its diagnostic. Built
@@ -682,14 +692,7 @@ class DiagnosticResult:
         evidence, so a token issued before it can be checked against a fresh
         result; None where there is none."""
         source = self.legacy_source
-        if source is None:
-            return None
-        if isinstance(source, str):
-            return _sha256_ref(source)
-        try:
-            return legacy_proof_ref(source)
-        except ValueError:
-            return None
+        return None if source is None else _sha256_ref(source)
 
     @property
     def is_verified(self) -> bool:
@@ -850,13 +853,13 @@ class DiagnosticResult:
             raise ValueError("give proof_data or evidence_json, not both")
         if proof_data is not None:
             proof_ref, encoding = proof_ref_and_encoding(proof_data)
-            legacy_source: Any = proof_data
+            legacy_source: Optional[str] = proof_data
         elif evidence_json is not None:
             proof_ref, encoding = proof_ref_and_encoding_of_json(evidence_json)
             legacy_source = evidence_json
         else:
             proof_ref, encoding = proof_ref_and_encoding(evidence)
-            legacy_source = evidence
+            legacy_source = _legacy_text(evidence)
         return cls(
             status=DiagnosticStatus.VERIFIED,
             agent_message=agent_message,
