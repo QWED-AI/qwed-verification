@@ -180,6 +180,25 @@ def _es256_keys(jwks: Mapping[str, Any]) -> list[tuple[Any, Any]]:
     return found
 
 
+_TIME_SECONDS = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,9})?", re.ASCII)
+
+
+def parse_time(text: str) -> float:
+    """A time to verify at, as written (``qwed context ... --at``): Unix
+    seconds (up to 15 digits, a fraction allowed), or an ISO 8601 time with
+    its offset. Raise ValueError for anything else."""
+    text = text.strip()
+    if _TIME_SECONDS.fullmatch(text):
+        return float(text)
+    try:
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("give Unix seconds, or an ISO 8601 time with its offset (e.g. 2026-12-10T08:00:00Z)")
+    return parsed.timestamp()
+
+
 def archive_time(at: Any) -> float:
     """``at`` as Unix seconds, as precise as given: an int or float, or a
     timezone-aware datetime. Raise AttestationError for anything else (a

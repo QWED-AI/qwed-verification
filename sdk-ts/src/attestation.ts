@@ -394,7 +394,9 @@ export async function verifyAttestation(
         throw new AttestationError('leewaySeconds must be a finite number of seconds, not negative');
     }
     if (options.at !== undefined) {
-        checkTimesAt(claims, archiveTime(options.at), leeway, now);
+        // Not floored: `at` keeps its fraction, so the time it is compared
+        // with must too (Gitar).
+        checkTimesAt(claims, archiveTime(options.at), leeway, options.now ?? Date.now() / 1000);
     } else {
         // As RFC 7519 and PyJWT: expired once now reaches exp, and not valid
         // while now is before an nbf the token carries.

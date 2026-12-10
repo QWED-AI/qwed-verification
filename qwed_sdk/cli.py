@@ -14,7 +14,6 @@ Usage:
 import json
 import logging
 import os
-import re
 import secrets
 import socket
 import subprocess
@@ -2460,9 +2459,7 @@ def _context_attestation_options(command):
     )(command)
     command = click.option(
         "--at", "at", default=None, callback=_parse_at,
-        help="Check the attestation as it stood at this time, not now: Unix seconds, or an ISO 8601 time "
-             "with its offset (e.g. the time of the record that kept the document). For a token that has "
-             "expired since; it must have been valid then, and the key must still be in the JWKS (#578).",
+        help="Check the attestation at this time (the record's), not now: Unix seconds or ISO 8601 with offset.",
     )(command)
     return click.option(
         "--jwks-file", default=None, type=click.Path(exists=True, dir_okay=False),
@@ -2470,26 +2467,13 @@ def _context_attestation_options(command):
     )(command)
 
 
-_AT_SECONDS = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,9})?", re.ASCII)
-
-
 def _parse_at(_ctx, _param, value: Optional[str]) -> Optional[float]:
-    """--at as Unix seconds (digits, with a fraction if wanted), or an ISO
-    8601 time with its offset."""
-    from datetime import datetime
+    from qwed_sdk.attestation import parse_time
 
-    if value is None:
-        return None
-    text = value.strip()
-    if _AT_SECONDS.fullmatch(text):
-        return float(text)
     try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00") if text.endswith("Z") else text)
-    except ValueError:
-        parsed = None
-    if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise click.BadParameter("give Unix seconds, or an ISO 8601 time with its offset (e.g. 2026-12-10T08:00:00Z)")
-    return parsed.timestamp()
+        return None if value is None else parse_time(value)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc)) from None
 
 
 def _names_a_host(server: str) -> bool:

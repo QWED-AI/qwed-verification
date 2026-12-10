@@ -553,6 +553,9 @@ describe('the attested admission (#321)', () => {
         const now = Math.floor(Date.now() / 1000);
         await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: now + 0.5, now }))
             .rejects.toThrow(/in the future/);
+        // The current instant, a fraction into its second, is not the future (Gitar).
+        const fresh = await sign(privateKey, await claims({ iat: now - 1 }));
+        await expect(verifyAttestation(fresh, jwks, { proofRef: PROOF, at: new Date() })).resolves.toBeDefined();
         for (const leewaySeconds of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
             await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: issued + 60, leewaySeconds }))
                 .rejects.toThrow(/leewaySeconds/);
