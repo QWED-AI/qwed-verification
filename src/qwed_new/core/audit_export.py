@@ -40,7 +40,7 @@ AUDIT_CSV_HEADER = (
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 # At most this many rows per export. A stored result can be up to 64,000
-# characters (_MAX_LOG_RESULT_CHARS in api/main.py) and is written in full, so
+# characters (MAX_LOG_RESULT_CHARS in core/audit_result.py) and is written in full, so
 # an uncapped period could hold the whole trail in memory twice. The routes
 # set X-Export-Truncated when more rows matched.
 EXPORT_MAX_ROWS = 1000

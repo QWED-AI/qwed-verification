@@ -1,6 +1,6 @@
 """Pre-encode JSON bounding for bounded audit surfaces (issues #338/#339).
 
-Shared by the VerificationLog cap (api.main._cap_log_result) and the stats
+Shared by the VerificationLog cap (core.audit_result.cap_log_result) and the stats
 observed_result cap (stats_verifier._cap_observed_result). Three properties,
 each from a PR #351 review round:
 

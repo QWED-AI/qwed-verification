@@ -53,7 +53,6 @@ from qwed_new.core.audit_logger import get_audit_logger
 from qwed_new.core.attestation import get_attestation_service
 from qwed_new.core.models import VerificationLog, ApiKey, User, Organization
 from qwed_new.core.rate_limiter import check_rate_limit
-from qwed_new.core.json_bounding import bound_json_value
 
 # Import auth router
 from qwed_new.auth import auth_router
@@ -535,80 +534,11 @@ def get_optional_api_key_record(
     return api_key
 
 
-# #339: VerificationLog.result snapshots the full DiagnosticResult dict. The
-# amplifier path is capped at its source (stats_verifier caps observed_result),
-# this is the audit-trail backstop so no endpoint can persist an unbounded
-# serialized result row.
-_MAX_LOG_RESULT_CHARS = 64_000
-# Strings are cut to this only when the row would not fit with them whole
-# (#578): an expression, a DSL program or code is stored whole while the row
-# fits. Cutting them then keeps the row's structure (its status, its
-# proof_ref) readable, rather than a preview of the whole row.
-_MAX_LOG_RESULT_STRING_CHARS = 1_000
-# Aggregate traversal budget (Greptile P1 on PR #351): stop cloning the
-# structure once enough bounded content has been retained, so a request
-# with very many small values cannot drive unbounded traversal on the
-# event loop. The bounding traversal itself lives in
-# qwed_new.core.json_bounding, shared with stats_verifier (Sonar: the two
-# copies had already diverged).
-_LOG_BOUND_BUDGET_CHARS = 2 * _MAX_LOG_RESULT_CHARS
-
-
-
-
-def _bounded_log_parts(result_dict, max_string_chars: int) -> tuple[list[str], int]:
-    """The result's JSON in chunks, strings cut to ``max_string_chars``,
-    stopping once past the row cap, and how many characters they hold."""
-    bounded = bound_json_value(
-        result_dict,
-        max_string_chars=max_string_chars,
-        budget_chars=_LOG_BOUND_BUDGET_CHARS,
-        string_marker="...[truncated]",
-        budget_marker="...audit truncated",
-    )
-    parts = []
-    total = 0
-    for chunk in json.JSONEncoder(default=str).iterencode(bounded):
-        parts.append(chunk)
-        total += len(chunk)
-        if total > _MAX_LOG_RESULT_CHARS:
-            break
-    return parts, total
-
-
-def _cap_log_result(result_dict) -> str:
-    """Serialize a DiagnosticResult dict for VerificationLog.result, capped.
-
-    The audit integrity verifier decodes this field with json.loads
-    (audit_logger._decode_result_payload — malformed payloads raise
-    SecurityError), so both paths must emit VALID JSON, not Python repr.
-    Serialization is streamed and aggregate-bounded (see
-    qwed_new.core.json_bounding) so an oversized dict never materializes in
-    memory, and the fallback stays strictly inside the cap: the envelope
-    length is reserved before slicing, the preview is sanitized of
-    non-printable and JSON-escapable characters, and ensure_ascii=False keeps
-    printable non-ASCII at 1 char each (CodeRabbit on PR #351).
-
-    Strings are kept whole while the row fits (#578); only a row that does
-    not is written again with each string cut to
-    ``_MAX_LOG_RESULT_STRING_CHARS``, and only one that still does not
-    becomes the preview below.
-    """
-    try:
-        for max_string_chars in (_MAX_LOG_RESULT_CHARS, _MAX_LOG_RESULT_STRING_CHARS):
-            parts, total = _bounded_log_parts(result_dict, max_string_chars)
-            if total <= _MAX_LOG_RESULT_CHARS:
-                return "".join(parts)
-    except (TypeError, ValueError, RecursionError):
-        return json.dumps({"truncated": True, "unserializable": True})
-    envelope = json.dumps({"truncated": True, "preview": ""})
-    preview = "".join(parts)[:(_MAX_LOG_RESULT_CHARS - len(envelope))]
-    # strip control characters AND JSON-escapable characters: with both gone,
-    # ensure_ascii=False encodes the preview exactly 1 char per char, so the
-    # stored payload is envelope + preview <= _MAX_LOG_RESULT_CHARS
-    preview = "".join(ch if ch.isprintable() else "?" for ch in preview)
-    preview = preview.replace("\\", "?").replace('"', "'")
-    return json.dumps({"truncated": True, "preview": preview}, ensure_ascii=False)
+# #339, #578: the result a row stores, bounded (core/audit_result.py).
+from qwed_new.core.audit_result import (  # noqa: E402
+    MAX_LOG_RESULT_CHARS as _MAX_LOG_RESULT_CHARS,
+    cap_log_result as _cap_log_result,
+)
 
 
 _METRICS_OPERATOR_ENV_VAR = "QWED_METRICS_OPERATOR_USER_IDS"
@@ -705,7 +635,7 @@ async def verify_natural_language(
         user_id=tenant.user_id if hasattr(tenant, 'user_id') else None,
         query=request.query,
         result=_cap_log_result(dr.to_dict()),
-        proof_evidence=dr.proof_evidence,  # #578
+        proof_evidence=dr.proof_evidence,
         # The log row is keyed by the user's question, which is only
         # verified when it is admitted.
         is_verified=admission is AdmissionDecision.ADMIT,
@@ -739,7 +669,7 @@ def _logic_route_response(dr: DiagnosticResult, query: str, organization_id) -> 
         organization_id=organization_id,
         query=query,
         result=_cap_log_result(dr.to_dict()),
-        proof_evidence=dr.proof_evidence,  # #578
+        proof_evidence=dr.proof_evidence,
         # The row is keyed by the question, which is verified only when admitted.
         is_verified=admission is AdmissionDecision.ADMIT,
         domain="LOGIC",
@@ -921,7 +851,7 @@ async def verify_stats(
             organization_id=tenant.organization_id,
             query=query,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="STATS",
             raw_llm_output=raw_llm_output,
@@ -943,7 +873,7 @@ async def verify_stats(
             organization_id=tenant.organization_id,
             query=query,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="STATS"
         )
@@ -1017,7 +947,7 @@ async def verify_fact(
             organization_id=tenant.organization_id,
             query=claim,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="FACT",
             raw_llm_output=raw_llm_output,
@@ -1039,7 +969,7 @@ async def verify_fact(
             organization_id=tenant.organization_id,
             query=claim,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="FACT"
         )
@@ -1093,7 +1023,7 @@ async def verify_code(
             # the proof_ref and the token bind all of it (#578).
             query=code,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="CODE",
             admission=admission.value,  # #307: as returned
@@ -1117,7 +1047,7 @@ async def verify_code(
             organization_id=tenant.organization_id,
             query=code or "",
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="CODE",
             admission=admission_decision(dr).value,  # #307: as returned
@@ -1163,7 +1093,7 @@ async def verify_math(
             organization_id=tenant.organization_id,
             query=expression,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="MATH",
             admission=admission.value,  # #307: as returned
@@ -1192,7 +1122,7 @@ async def verify_math(
             organization_id=tenant.organization_id,
             query=expression,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="MATH",
             admission=admission_decision(dr).value,  # #307: as returned
@@ -1241,7 +1171,7 @@ async def verify_sql(
             organization_id=tenant.organization_id,
             query=query,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="SQL",
             admission=admission.value,  # #307: as returned
@@ -1265,7 +1195,7 @@ async def verify_sql(
             organization_id=tenant.organization_id,
             query=query,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="SQL",
             admission=admission_decision(dr).value,  # #307: as returned
@@ -1323,7 +1253,7 @@ async def verify_image(
             organization_id=tenant.organization_id,
             query=f"Image claim: {claim}",
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="IMAGE"
         )
@@ -1344,7 +1274,7 @@ async def verify_image(
             organization_id=tenant.organization_id,
             query=f"Image claim: {claim}",
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="IMAGE"
         )
@@ -1421,7 +1351,7 @@ async def verify_rag(
                 organization_id=tenant.organization_id,
                 query=f"RAG Document Verify: {request.target_document_id}",
                 result=_cap_log_result(dr.to_dict()),
-                proof_evidence=dr.proof_evidence,  # #578
+                proof_evidence=dr.proof_evidence,
                 is_verified=False,
                 domain="RAG"
             )
@@ -1441,7 +1371,7 @@ async def verify_rag(
             organization_id=tenant.organization_id,
             query=f"RAG Document Verify: {request.target_document_id}",
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="RAG"
         )
@@ -1463,7 +1393,7 @@ async def verify_rag(
             organization_id=tenant.organization_id,
             query=f"RAG Document Verify: {doc_id}",
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="RAG"
         )
@@ -1524,7 +1454,7 @@ async def verify_process(
             organization_id=tenant.organization_id,
             query=f"Process Verification ({request.mode})",
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="PROCESS"
         )
@@ -1545,7 +1475,7 @@ async def verify_process(
             organization_id=tenant.organization_id,
             query=f"Process Verification ({request.mode})",
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=False,
             domain="PROCESS"
         )
@@ -1921,7 +1851,7 @@ async def agent_verify(
         user_id=None,
         query=request.query,
         result=_cap_log_result({**dr.to_dict(), "agent_id": agent_id}),
-        proof_evidence=dr.proof_evidence,  # #578
+        proof_evidence=dr.proof_evidence,
         is_verified=admission is AdmissionDecision.ADMIT,
         domain="NATURAL_LANGUAGE",  # #520
         admission=admission.value,  # #307
@@ -2136,7 +2066,7 @@ async def verify_with_consensus(
             organization_id=tenant.organization_id,
             query=request.query,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="CONSENSUS",
             raw_llm_output=raw_llm_output,
@@ -2153,7 +2083,7 @@ async def verify_with_consensus(
             organization_id=tenant.organization_id,
             query=request.query,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="CONSENSUS",
             raw_llm_output=raw_llm_output,
@@ -2173,7 +2103,7 @@ async def verify_with_consensus(
             organization_id=tenant.organization_id,
             query=request.query,
             result=_cap_log_result(dr.to_dict()),
-            proof_evidence=dr.proof_evidence,  # #578
+            proof_evidence=dr.proof_evidence,
             is_verified=claim_verified(dr),
             domain="CONSENSUS",
             raw_llm_output=raw_llm_output,
@@ -2191,7 +2121,7 @@ async def verify_with_consensus(
         organization_id=tenant.organization_id,
         query=request.query,
         result=_cap_log_result(dr.to_dict()),
-        proof_evidence=dr.proof_evidence,  # #578
+        proof_evidence=dr.proof_evidence,
         is_verified=claim_verified(dr),
         domain="CONSENSUS",
         raw_llm_output=raw_llm_output,

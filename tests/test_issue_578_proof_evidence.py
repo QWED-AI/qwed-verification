@@ -174,10 +174,10 @@ def test_the_bound_counts_characters_not_bytes(isolated_audit_chain):
 
 
 def test_evidence_that_is_not_text_is_refused(isolated_audit_chain):
+    logger = audit_module.get_audit_logger()
+    result = {"status": "VERIFIED"}
     with pytest.raises(audit_module.SecurityError):
-        audit_module.get_audit_logger().log_verification(
-            ORG_ID, None, "q", {"status": "VERIFIED"}, True, "MATH", proof_evidence={"a": 1},
-        )
+        logger.log_verification(ORG_ID, None, "q", result, True, "MATH", proof_evidence={"a": 1})
 
 
 # ---------------------------------------------------------------- the hash covers it
