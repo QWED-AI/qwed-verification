@@ -52,11 +52,14 @@ var (
 // object keys sorted by UTF-16 code units, non-ASCII kept as it is (no
 // Unicode normalization), numbers as RFC 8785 writes them (1.0 is 1, -0 is 0).
 //
-// It takes nil, bool, string (valid UTF-8), float64, float32, the integer
-// kinds (an integer no double holds exactly is refused), and []any and
-// map[string]any of these. Anything else, json.Number and structs included,
-// is refused with ErrUnsupportedValue: marshal such a value to JSON text and
-// call CanonicalJSONOfText.
+// It takes nil, bool, string (valid UTF-8), float64, the integer kinds (an
+// integer no double holds exactly is refused), and []any and map[string]any
+// of these. Anything else is refused with ErrUnsupportedValue: marshal such a
+// value to JSON text and call CanonicalJSONOfText. Refused because a Go value
+// would say two things: a float32 (0.1 as a float32 is 0.100000001490116...
+// as a double, and encoding/json writes it "0.1"), and a nil []any or
+// map[string]any (encoding/json writes null; say []any{}, map[string]any{}
+// or nil); json.Number, structs and other types too.
 func CanonicalJSON(value any) (string, error) {
 	var out strings.Builder
 	if err := encodeCanonical(&out, value, 0); err != nil {
@@ -116,7 +119,7 @@ func ProofRefOfJSONText(text string) (string, error) {
 // ---------------------------------------------------------------- encoding
 
 func encodeCanonical(out *strings.Builder, value any, depth int) error {
-	if depth > maxCanonicalDepth {
+	if depth >= maxCanonicalDepth {
 		return fmt.Errorf("%w: nested more than %d deep", ErrUnsupportedValue, maxCanonicalDepth)
 	}
 	switch v := value.(type) {
@@ -132,8 +135,6 @@ func encodeCanonical(out *strings.Builder, value any, depth int) error {
 		return encodeCanonicalString(out, v)
 	case float64:
 		return encodeCanonicalNumber(out, v)
-	case float32:
-		return encodeCanonicalNumber(out, float64(v))
 	case int:
 		return encodeCanonicalInt(out, big.NewInt(int64(v)))
 	case int8:
@@ -155,6 +156,9 @@ func encodeCanonical(out *strings.Builder, value any, depth int) error {
 	case uint64:
 		return encodeCanonicalInt(out, new(big.Int).SetUint64(v))
 	case []any:
+		if v == nil {
+			return fmt.Errorf("%w: a nil []any (say []any{} or nil)", ErrUnsupportedValue)
+		}
 		out.WriteByte('[')
 		for i, item := range v {
 			if i > 0 {
@@ -166,6 +170,9 @@ func encodeCanonical(out *strings.Builder, value any, depth int) error {
 		}
 		out.WriteByte(']')
 	case map[string]any:
+		if v == nil {
+			return fmt.Errorf("%w: a nil map[string]any (say map[string]any{} or nil)", ErrUnsupportedValue)
+		}
 		return encodeCanonicalObject(out, v, depth)
 	default:
 		return fmt.Errorf("%w: %T", ErrUnsupportedValue, value)
@@ -331,7 +338,7 @@ func (r *canonicalReader) space() {
 }
 
 func (r *canonicalReader) value(depth int) (any, error) {
-	if depth > maxCanonicalDepth {
+	if depth >= maxCanonicalDepth {
 		return nil, fmt.Errorf("%w: nested more than %d deep", ErrUnsupportedValue, maxCanonicalDepth)
 	}
 	if r.at >= len(r.text) {

@@ -103,7 +103,7 @@ func TestCanonicalJSONOfGoValues(t *testing.T) {
 	value := map[string]any{
 		"b": []any{1, map[string]any{"d": true, "c": nil}},
 		"a": "x", "e": "\u00e9", "n": 1e-7, "z": -0.0,
-		"i": int64(1) << 53, "u": uint64(1) << 63, "f": float32(0.5),
+		"i": int64(1) << 53, "u": uint64(1) << 63, "f": 0.5,
 	}
 	got, err := CanonicalJSON(value)
 	want := `{"a":"x","b":[1,{"c":null,"d":true}],"e":"` + "\u00e9" + `","f":0.5,"i":9007199254740992,"n":1e-7,"u":9223372036854776000,"z":0}`
@@ -138,6 +138,10 @@ func TestCanonicalJSONRefusesGoValues(t *testing.T) {
 		{"a map with other keys", map[int]any{1: 1}, ErrUnsupportedValue},
 		{"a pointer", new(int), ErrUnsupportedValue},
 		{"a function", func() {}, ErrUnsupportedValue},
+		{"a float32", float32(0.1), ErrUnsupportedValue},
+		{"a nil []any", []any(nil), ErrUnsupportedValue},
+		{"a nil map[string]any", map[string]any(nil), ErrUnsupportedValue},
+		{"a nil []any inside", map[string]any{"a": []any(nil)}, ErrUnsupportedValue},
 	}
 	for _, c := range cases {
 		c := c
@@ -159,7 +163,7 @@ func TestCanonicalJSONOfTextBounds(t *testing.T) {
 		// as a key to the secret scanner.
 		{"401 digits", "1" + strings.Repeat("0", 400), ErrInexactInteger},
 		{"5001 digits, negative", "-" + strings.Repeat("9", 5000), ErrInexactInteger},
-		{"nesting too deep", strings.Repeat("[", maxCanonicalDepth+2) + strings.Repeat("]", maxCanonicalDepth+2), ErrUnsupportedValue},
+		{"nesting one level past the bound", strings.Repeat("[", maxCanonicalDepth+1) + strings.Repeat("]", maxCanonicalDepth+1), ErrUnsupportedValue},
 		{"text that is not UTF-8", "\"\xff\"", ErrNotJSON},
 		{"an encoded surrogate, not UTF-8", "\"\xed\xa0\x80\"", ErrNotJSON},
 		{"a high surrogate before a non-surrogate escape", `"\ud800\u0041"`, ErrLoneSurrogate},
@@ -184,5 +188,16 @@ func TestCanonicalJSONOfTextBounds(t *testing.T) {
 	deepest := strings.Repeat("[", maxCanonicalDepth) + strings.Repeat("]", maxCanonicalDepth)
 	if _, err := CanonicalJSONOfText(deepest); err != nil {
 		t.Fatalf("nesting at the bound is refused: %v", err)
+	}
+	// The same bounds for a Go value.
+	var value any = []any{}
+	for i := 1; i < maxCanonicalDepth; i++ {
+		value = []any{value}
+	}
+	if _, err := CanonicalJSON(value); err != nil {
+		t.Fatalf("a value nested %d deep is refused: %v", maxCanonicalDepth, err)
+	}
+	if _, err := CanonicalJSON([]any{value}); !errors.Is(err, ErrUnsupportedValue) {
+		t.Fatalf("a value nested %d deep is encoded: %v", maxCanonicalDepth+1, err)
 	}
 }
