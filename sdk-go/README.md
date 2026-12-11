@@ -106,6 +106,28 @@ still `IsAdmitted()`.
 
 A token lives for 24 hours by default (30 days at most). To check one kept with a record after it has expired, give `opts.At`, the record's time: the token must have been issued by then and not yet expired then, and the time cannot be later than now; everything else is checked as usual. The leeway widens the token's bounds, as it does for the current time: a token that expired within the leeway of that time still verifies. Take the time from the record itself (an audit row's `timestamp`, which the audit chain covers), never from the token or from whoever hands it to you. The key that signed it must still be in the JWKS you give: run the server with a configured signing key (`QWED_SIGNING_KEY`, the same on every replica), since an ephemeral one is replaced on every restart, and save the server's JWKS before you rotate that key (#578).
 
+### Rebuilding a `proof_ref`
+
+When the token names `canonical-json-1`, rebuild the `proof_ref` from the evidence instead of trusting it (#773):
+
+```go
+if claims.QWED.ProofEncoding == qwed.ProofEncodingCanonicalJSON {
+    // An audit row's proof_evidence is already the canonical text: hash it as it is.
+    fromRow := qwed.StatementHash(row.ProofEvidence)
+    // Evidence you hold as ordinary JSON text: encode it, then hash.
+    fromJSON, err := qwed.ProofRefOfJSONText(evidenceJSON)
+    if err != nil || fromRow != claims.QWED.ProofHash || fromJSON != claims.QWED.ProofHash {
+        return errors.New("the evidence is not what the token signed")
+    }
+}
+```
+
+- `CanonicalJSONOfText(text)` reads JSON text as the server does, and `CanonicalJSON(value)` encodes a Go value (`nil`, `bool`, `string`, `float64`, `float32`, the integer kinds, `[]any`, `map[string]any`): keys sorted by UTF-16 code units, no whitespace, non-ASCII kept as it is (no Unicode normalization), numbers as RFC 8785 writes them (`1.0` is `1`, `-0` is `0`). `ComputeProofRef` and `ProofRefOfJSONText` return `sha256:<hex>` of it.
+- Read text with `CanonicalJSONOfText`, not `encoding/json`: it keeps the last value of a key named twice, replaces a lone surrogate with U+FFFD, and reads `9007199254740993` into a `float64` as `9007199254740992`, so it would hash text that says something else. To encode a struct, marshal it to JSON text first.
+- Every refusal wraps `ErrCanonicalJSON`, and one of `ErrNotJSON`, `ErrNonFinite`, `ErrInexactInteger`, `ErrLoneSurrogate`, `ErrDuplicateKey` or `ErrUnsupportedValue` (a value JSON has not, a string that is not UTF-8, or nesting more than 10,000 deep). Nothing is encoded another way.
+- Hash stored canonical text, such as an audit row's `proof_evidence`, as it is: read back, the canonical encoding of 2^64 (`18446744073709552000`) is an integer no double holds exactly, and is refused.
+- A token without `ProofEncoding` has a `proof_ref` in the earlier, Python-specific encoding: these functions do not rebuild it. A `proof_ref` is a commitment under its encoding, not an identifier to compare across encodings ([ADR-006](../docs/adr/ADR-006-proof-ref-versioned-commitment.md)).
+
 ## Features
 
 - **Zero Dependencies** - Uses only Go standard library, attestation checks included

@@ -27,8 +27,9 @@ provider, so the Python test checks only their envelope rules.
 Not a response, so in its own directory: vectors for the canonical JSON encoding of spec v1.0 section 3.3 (RFC 8785),
 the one an engine's `proof_ref` names as `qwed.proof_encoding`
 `"canonical-json-1"`. The server's tests
-(`tests/test_issue_773_canonical_vectors.py`) and the TypeScript SDK's
-(`sdk-ts/tests/canonical.test.ts`) read the same file.
+(`tests/test_issue_773_canonical_vectors.py`), the TypeScript SDK's
+(`sdk-ts/tests/canonical.test.ts`) and the Go SDK's
+(`sdk-go/canonical_test.go`) read the same file.
 
 - `encodes`: JSON text (`json`), its canonical encoding (`canonical`) and the
   SHA-256 of that (`proof_ref`). Each expected encoding is written by hand
