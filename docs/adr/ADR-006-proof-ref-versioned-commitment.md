@@ -28,9 +28,22 @@ of encoding or hash algorithm does not reopen the question.
 > It is not a permanent, version-independent identifier of the evidence or of
 > the verification.**
 
-1. **What a `proof_ref` means.** `sha256:<hex>` is the hash of the evidence
-   in one encoding. It says "this record's evidence is these bytes". It does
-   not name the claim, the verdict or the verification.
+1. **What a `proof_ref` means.** `sha256:<hex>` is a hash in one encoding.
+   What it hashes depends on the artifact, and a checker rebuilds the one it
+   holds:
+   - **An engine's `proof_ref`** (on a `/verify` answer, in its token as
+     `qwed.proof_hash`, on its audit row) hashes the engine's evidence
+     (`diagnostics.compute_proof_ref`). It says "this record's evidence is
+     these bytes".
+   - **A Verification Context document's `proof_ref`** hashes the formal
+     statement together with the context, its own `proof_ref` left out
+     (`verification_context.compute_document_proof_ref`, spec section 3.3).
+     The document's `document_hash` is a third, over the whole document
+     except its `attestation`, and means something only under the server's
+     signature.
+
+   Neither names the claim, the verdict or the verification, and neither is
+   rebuilt by the other's rule.
 2. **It is immutable for its record.** A stored `proof_ref`, the token that
    signs it as `qwed.proof_hash` and the audit row that holds it are never
    rewritten. A record keeps verifying under the encoding it was made with.

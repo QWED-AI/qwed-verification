@@ -58,9 +58,11 @@ accepted wrongly.
     with a hash you compute from the evidence in the encoding the token
     names. Do not compare values of different encodings.
   - To link records of the same evidence across the change, recompute from
-    the evidence. Rows written from 16.0.0 store it (`proof_evidence`);
-    rows written before do not, so their old values cannot be mapped to new
-    ones.
+    the evidence. Rows written from 16.0.0 store it (`proof_evidence`) when
+    it is at most 64,000 characters; for longer evidence the row records
+    only its length (`proof_evidence_chars`), so keep that evidence yourself
+    if you need to link it. Rows written before 16.0.0 store none, so their
+    old values cannot be mapped to new ones.
 - **Upgrade every process together.** Do not run 15.0.1 and 16.0.0 side by
   side behind one load balancer or on one database:
   - a 15.0.1 server cannot verify an audit row 16.0.0 wrote (its entry hash
@@ -73,9 +75,9 @@ accepted wrongly.
 - **Database:** the new nullable columns `VerificationLog.engine_versions`,
   `proof_evidence` and `proof_evidence_chars` are added at startup; there is
   no migration to run.
-- **Dependencies (#583):** `sympy>=1.13,<2` and `sqlglot>=28.0.0,<31`. An
-  environment with SymPy 2 or SQLGlot 31 installed is moved back within the
-  range. SymPy 1.12 is no longer allowed (it read a claimed `0.0` in a
+- **Dependencies (#583):** `sympy>=1.13,<2` and `sqlglot>=28.0.0,<31`.
+  Installing 16.0.0 into an environment with a release outside these ranges
+  replaces it with one inside them. SymPy 1.12 is no longer allowed (it read a claimed `0.0` in a
   matrix as an exact zero).
 - **`API_KEY_SECRET`** (#670) is ignored if set, and no longer required.
 - **New, optional:** `GET /audit/checkpoint` and `POST /audit/checkpoint/check`
