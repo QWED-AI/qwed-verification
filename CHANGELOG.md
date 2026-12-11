@@ -7,6 +7,32 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Added
+
+- **The TypeScript SDK rebuilds a `proof_ref` (#773).** A consumer in
+  TypeScript could read `qwed.proof_encoding` but not act on it: only the
+  server and the Python SDK had the canonical encoding.
+  - `canonicalJson(value)`, `canonicalJsonOfText(text)`,
+    `computeProofRef(value)` and `proofRefOfJsonText(text)`, with
+    `CanonicalJsonError` (a `reason`) and `PROOF_ENCODING`. Text is read by
+    the SDK's own reader, not `JSON.parse`, which keeps the last value of a
+    repeated key and rounds integers past 2^53.
+  - Shared vectors, `sdk-fixtures/encoding/canonical-json.json`: 60 texts with their
+    canonical encodings, written by hand from the spec and RFC 8785 (the
+    RFC's own examples among them), and 27 texts to refuse. The server's
+    tests and the TypeScript SDK's read the same file. The Go and Rust SDKs
+    follow.
+
+### Changed
+
+- **A key named twice in one object is refused by the canonical encoding
+  (#773).** `canonical_json_of_json_text` kept the last value, as
+  `json.loads` does, so the hash was of text that says something else. RFC
+  8785 reads I-JSON, which has no repeated keys. An engine's evidence text
+  with one (none writes it) is hashed as given, with no encoding named, as
+  for any text the encoding cannot hold. Every other `proof_ref` is
+  unchanged.
+
 ## [16.0.0] - 2026-12-11
 
 A major release. It finishes #578: an audit record can be re-checked from the

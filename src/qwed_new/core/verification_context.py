@@ -475,15 +475,31 @@ def canonical_json_of_json_text(text: str) -> str:
     Text that is not ASCII, or that escapes a surrogate (a character beyond
     U+FFFF, or a lone surrogate), and numbers the hooks do not pass, go
     through ``canonical_json``. Raises as ``canonical_json``, and ValueError
-    for text that is not JSON.
+    for text that is not JSON or names a key twice in one object (#773: RFC
+    8785 reads I-JSON, which has no duplicate keys; json.loads would keep
+    the last value and hash text that says something else).
     """
     if not text.isascii() or _ESCAPED_SURROGATE.search(text):
-        return canonical_json(json.loads(text))
+        return canonical_json(json.loads(text, object_pairs_hook=_object_with_unique_keys))
     try:
-        value = json.loads(text, parse_int=_plain_int, parse_float=_plain_float, parse_constant=_not_plain)
+        value = json.loads(
+            text,
+            parse_int=_plain_int,
+            parse_float=_plain_float,
+            parse_constant=_not_plain,
+            object_pairs_hook=_object_with_unique_keys,
+        )
     except _NotPlain:
-        return canonical_json(json.loads(text))
+        return canonical_json(json.loads(text, object_pairs_hook=_object_with_unique_keys))
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _object_with_unique_keys(pairs: list) -> Dict[str, Any]:
+    """A JSON object as a dict, refusing one that names a key twice."""
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise VerificationContextValidationError("duplicate object key not allowed in proof_ref payload")
+    return value
 
 
 # \ud800 to \udfff as json.dumps escapes them, in either case.

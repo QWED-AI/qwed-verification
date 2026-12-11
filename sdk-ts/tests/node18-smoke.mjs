@@ -40,4 +40,17 @@ const verified = await sdk.verifyAttestation(token, jwks, { proofRef: PROOF, que
 if (verified.qwed.proof_hash !== PROOF) {
     throw new Error('verifyAttestation returned the wrong claims');
 }
+// #773: the canonical encoding and its proof_ref (BigInt, the reader, the
+// node:crypto fallback for the hash) on the oldest runtime.
+const evidence = '{"b":[1e-7,9007199254740992],"a":"\\u00e9"}';
+const canonical = '{"a":"\u00e9","b":[1e-7,9007199254740992]}';
+if (sdk.canonicalJsonOfText(evidence) !== canonical
+    || await sdk.proofRefOfJsonText(evidence) !== 'sha256:' + createHash('sha256').update(canonical).digest('hex')) {
+    throw new Error('the canonical encoding disagrees');
+}
+let refused = false;
+try { sdk.canonicalJsonOfText('9007199254740993'); } catch (error) { refused = error instanceof sdk.CanonicalJsonError; }
+if (!refused) {
+    throw new Error('an inexact integer was not refused');
+}
 process.stdout.write(`attestation smoke OK on Node ${process.version} (global crypto: ${typeof globalThis.crypto !== 'undefined'})\n`);
