@@ -37,7 +37,8 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - A verdict is restated in a Verification Context document only if its engine reproduces it; the stats dataset fingerprint covers the whole dataset (v14.0.0)
 - Attestations sign the deciding version, the issuer and the organisation; SDKs pin the server's keys; the server image is signed (v15.0.0)
 - One SQL check's work is bounded, and its quadratic paths are linear (v15.0.1)
-- Security and soundness fixes (v7.2.0 to v15.0.1)
+- Audit records re-checkable from the record: canonical proof_ref, stored evidence, engine versions, stored tokens checked at their time, signed chain checkpoints (v16.0.0)
+- Security and soundness fixes (v7.2.0 to v16.0.0)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust
 

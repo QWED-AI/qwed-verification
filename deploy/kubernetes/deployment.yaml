@@ -24,7 +24,7 @@ spec:
       containers:
         - name: qwed-core
           # The API server image (#467). Before 8.0.0 this tag ran the GitHub
-          # Action, not the server, so no earlier tag works here. Until 15.0.1
+          # Action, not the server, so no earlier tag works here. Until 16.0.0
           # is published, this tag does not exist and the pod stays in
           # ImagePullBackOff.
           #
@@ -32,7 +32,7 @@ spec:
           # image's signature (SECURITY.md, "Verifying the server image") and
           # pin the digest it prints: ...qwed-verification:<tag>@sha256:<digest>.
           # Images are signed from 15.0.0.
-          image: docker.io/qwedai/qwed-verification:15.0.1
+          image: docker.io/qwedai/qwed-verification:16.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000

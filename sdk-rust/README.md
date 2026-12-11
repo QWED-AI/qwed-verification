@@ -11,7 +11,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-qwed = "15.0.1"
+qwed = "16.0.0"
 tokio = { version = "1.0", features = ["rt-multi-thread", "macros"] }
 ```
 

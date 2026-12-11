@@ -7,6 +7,88 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [16.0.0] - 2026-12-11
+
+A major release. It finishes #578: an audit record can be re-checked from the
+record itself. Each row stores the engine releases of the server that wrote
+it and the evidence its `proof_ref` hashes; every engine's `proof_ref` is in
+one canonical encoding, named in the token; a stored token is checked at its
+record's time; and a signed checkpoint of the chain head shows when the
+newest entries were removed. The major version is for one change: **the same
+evidence now gives a different `proof_ref` than in 15.0.1**, and
+`proof_ref` is a public field. [ADR-006](docs/adr/ADR-006-proof-ref-versioned-commitment.md)
+records what a `proof_ref` is from now on: a commitment to evidence under a
+named encoding, not a permanent identifier. SymPy and SQLGlot are capped
+below their next major, and `API_KEY_SECRET` is no longer required. The Go
+module path ends in `/v16`. Read "Upgrading to 16.0.0" below. No advisory is
+fixed in this release. The soundness eval has 207 known-answer claims, 0
+accepted wrongly.
+
+### Upgrading to 16.0.0
+
+- **`proof_ref` values change (#578).** An engine's `proof_ref` was SHA-256
+  of `json.dumps(evidence, sort_keys=True)` (and, on the natural-language
+  maths path, of a Python dict repr). It is now SHA-256 of the evidence in
+  the canonical encoding of spec v1.0 section 3.3 (no whitespace, keys
+  sorted by UTF-16 code units, non-ASCII kept, numbers as RFC 8785 writes
+  them), and the verdict's token says so: `qwed.proof_encoding` is
+  `"canonical-json-1"`. Almost every result with evidence gets a new value
+  for the same evidence. Unchanged: evidence given as a string (hashed as
+  given), evidence the canonical encoding cannot hold (hashed as before,
+  with no `proof_encoding` in the token), and the `proof_ref` and
+  `document_hash` of Verification Context documents (canonical since spec
+  v1.0).
+- **What a `proof_ref` is** ([ADR-006](docs/adr/ADR-006-proof-ref-versioned-commitment.md)).
+  A commitment to the evidence under the encoding its token names, immutable
+  for its record. It is not a version-independent identifier: a later
+  encoding or hash algorithm gives new values, under a new name, in a major
+  release.
+- **Records made before 16.0.0** are not rewritten and still verify:
+  - an audit row keeps its `proof_ref`, and its entry hash still verifies;
+  - a token keeps its `qwed.proof_hash`. With no `qwed.proof_encoding`, it
+    is read as the earlier encoding: `/verification-context/from-diagnostic`
+    re-runs the engine and compares in that encoding;
+  - the SDKs of 15.0.1 and earlier verify 16.0.0 tokens: the token format
+    is still 1.1, and they ignore the claim they do not know.
+- **If you keep `proof_ref`s as identifiers** (deduplication, a lookup key,
+  a join between systems): from 16.0.0 the same evidence has another value.
+  - Identify a verification by its record: the audit entry's id, or the
+    token's `jti`.
+  - Compare a `proof_ref` only with its own token's `qwed.proof_hash`, or
+    with a hash you compute from the evidence in the encoding the token
+    names. Do not compare values of different encodings.
+  - To link records of the same evidence across the change, recompute from
+    the evidence. Rows written from 16.0.0 store it (`proof_evidence`);
+    rows written before do not, so their old values cannot be mapped to new
+    ones.
+- **Upgrade every process together.** Do not run 15.0.1 and 16.0.0 side by
+  side behind one load balancer or on one database:
+  - a 15.0.1 server cannot verify an audit row 16.0.0 wrote (its entry hash
+    covers `engine_versions` and `proof_evidence`, as with #484, #307 and
+    #528), so `verify-trail` reports it as failed;
+  - a 15.0.1 server given a 16.0.0 token at
+    `/verification-context/from-diagnostic` recomputes the `proof_ref` in
+    the earlier encoding, finds it differs, and answers `BLOCKED`
+    (fail-closed, never a looser match).
+- **Database:** the new nullable columns `VerificationLog.engine_versions`,
+  `proof_evidence` and `proof_evidence_chars` are added at startup; there is
+  no migration to run.
+- **Dependencies (#583):** `sympy>=1.13,<2` and `sqlglot>=28.0.0,<31`. An
+  environment with SymPy 2 or SQLGlot 31 installed is moved back within the
+  range. SymPy 1.12 is no longer allowed (it read a claimed `0.0` in a
+  matrix as an exact zero).
+- **`API_KEY_SECRET`** (#670) is ignored if set, and no longer required.
+- **New, optional:** `GET /audit/checkpoint` and `POST /audit/checkpoint/check`
+  (admins), the token type `qwed-checkpoint+jwt`, `at` on the Python, TypeScript,
+  Go and Rust SDKs' attestation checks, and the CLI commands
+  `qwed audit checkpoint` and `qwed audit check-checkpoint`. Nothing existing
+  needs them.
+- **Go:** import `github.com/QWED-AI/qwed-verification/sdk-go/v16`.
+- **Docker:** images are signed, as from 15.0.0; `SECURITY.md`, "Verifying
+  the server image", says how to check one.
+- **Not yet:** the TypeScript, Go and Rust SDKs cannot rebuild a canonical
+  `proof_ref` from evidence, or read a checkpoint (#773).
+
 ### Removed
 
 - **`API_KEY_SECRET` is no longer required (#670).** `Settings` refused to
