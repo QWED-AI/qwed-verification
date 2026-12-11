@@ -407,3 +407,120 @@ def test_the_service_signs_no_checkpoint_of_another_shape(values):
 
     with pytest.raises(ValueError):
         service.create_checkpoint_attestation(**arguments)
+
+
+
+# ---------------------------------------------------------------- round 3: qwed audit checkpoint
+
+def _fetch(client, monkeypatch, tmp_path, *, token="owner", server="https://testserver", output=None, get=None):  # noqa: F811
+    import httpx
+
+    from qwed_sdk.cli import cli
+
+    headers = _owner()
+
+    def through_the_app(url, headers=None, **kwargs):
+        sent = {"Authorization": headers["Authorization"]} if headers else {}
+        return client.get(httpx.URL(url).path, headers=sent)
+
+    monkeypatch.setattr(httpx, "get", get or through_the_app)
+    bearer = headers["Authorization"].removeprefix("Bearer ") if token == "owner" else token
+    output = output or tmp_path / "checkpoint.json"
+    result = CliRunner().invoke(cli, ["audit", "checkpoint", "--server", server, "--token", bearer, "--output", str(output)])
+    return result.exit_code, json.loads(result.output), output
+
+
+def test_the_cli_saves_a_checkpoint_that_check_checkpoint_reads(client, isolated_audit_chain, tmp_path, monkeypatch):  # noqa: F811
+    from qwed_sdk.cli import cli
+
+    _append("a")
+    _append("b")
+    code, answer, output = _fetch(client, monkeypatch, tmp_path)
+
+    assert (code, answer["entries"]) == (0, 2)
+    export = tmp_path / "export.csv"
+    export.write_text(client.get("/audit/export", headers=_owner()).text, encoding="utf-8")
+    jwks = tmp_path / "jwks.json"
+    jwks.write_text(json.dumps(_jwks()), encoding="utf-8")
+    result = CliRunner().invoke(cli, [
+        "audit", "check-checkpoint", str(output), "--export", str(export), "--jwks-file", str(jwks),
+    ])
+    assert (result.exit_code, json.loads(result.output)) == (0, {"holds": True, "reason": None})
+
+
+def test_the_cli_does_not_overwrite_a_kept_checkpoint(client, isolated_audit_chain, tmp_path, monkeypatch):  # noqa: F811
+    _append("a")
+    kept = tmp_path / "checkpoint.json"
+    kept.write_text("kept", encoding="utf-8")
+
+    assert _fetch(client, monkeypatch, tmp_path, output=kept)[:2] == (1, {"saved": None, "error": "output_exists"})
+    assert kept.read_text(encoding="utf-8") == "kept"
+
+
+@pytest.mark.parametrize(("server", "token", "entries", "reason"), [
+    ("http://qwed.example.com", "owner", True, "server_not_https"),
+    ("https://testserver", "not-a-token", True, "not_authorized"),
+    ("https://testserver", "owner", False, "no_chained_entries"),
+], ids=["plain http to another host", "a bad token", "no entries"])
+def test_the_cli_saves_nothing_when_refused(client, isolated_audit_chain, tmp_path, monkeypatch, server, token, entries, reason):  # noqa: F811
+    if entries:
+        _append("a")
+
+    code, answer, output = _fetch(client, monkeypatch, tmp_path, server=server, token=token)
+
+    assert (code, answer) == (1, {"saved": None, "error": reason})
+    assert not output.exists()
+
+
+def _replying(status, content):
+    import httpx
+
+    def get(url, **kwargs):
+        return httpx.Response(status, content=content, request=httpx.Request("GET", url))
+
+    return get
+
+
+def _unreachable(url, **kwargs):
+    import httpx
+
+    raise httpx.ConnectError("refused")
+
+
+@pytest.mark.parametrize(("get", "reason"), [
+    (_unreachable, "server_unavailable"),
+    (_replying(200, b"not json"), "no_checkpoint_returned"),
+    (_replying(200, b'{"checkpoint": 5}'), "no_checkpoint_returned"),
+    (_replying(500, b'{"checkpoint": "a.b.c"}'), "no_checkpoint_returned"),
+    (_replying(409, b'{"detail": "<script>anything the server says</script>"}'), "checkpoint_refused"),
+], ids=["unreachable", "not json", "not a string", "a 500", "an unknown refusal"])
+def test_the_cli_saves_nothing_from_a_bad_answer(client, tmp_path, monkeypatch, get, reason):  # noqa: F811
+    code, answer, output = _fetch(client, monkeypatch, tmp_path, get=get)
+
+    assert (code, answer) == (1, {"saved": None, "error": reason})
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("at", [True, float("nan"), float("inf"), 10 ** 400, "1700000000", -1],
+                         ids=["bool", "nan", "inf", "huge", "string", "negative"])
+def test_the_sdk_checks_a_checkpoint_at_a_real_time_only(client, isolated_audit_chain, at):  # noqa: F811
+    _append("a")
+    checkpoint = _issue(client).json()["checkpoint"]
+    jwks = _jwks()
+
+    with pytest.raises(AttestationError):
+        verify_checkpoint(checkpoint, jwks, at=at)
+
+
+def test_the_package_exports_the_checkpoint_checks():
+    import qwed_sdk
+
+    assert qwed_sdk.verify_checkpoint is verify_checkpoint
+    assert qwed_sdk.checkpoint_holds is checkpoint_holds
+
+
+def test_the_cli_says_when_it_cannot_write_the_checkpoint(client, isolated_audit_chain, tmp_path, monkeypatch):  # noqa: F811
+    _append("a")
+    missing = tmp_path / "no-such-directory" / "checkpoint.json"
+
+    assert _fetch(client, monkeypatch, tmp_path, output=missing)[:2] == (1, {"saved": None, "error": "output_unwritable"})

@@ -10,9 +10,72 @@ from typing import Any, NoReturn, Optional
 import click
 
 
+# Why GET /audit/checkpoint gave no checkpoint: the server's reasons, and
+# none other is echoed.
+_REFUSALS = frozenset({"audit_trail_does_not_verify", "no_chained_entries"})
+
+
 @click.group()
 def audit():
-    """Check an audit trail against a kept checkpoint."""
+    """Keep checkpoints of an audit trail, and check the trail against them."""
+
+
+@audit.command(name="checkpoint")
+@click.option("--server", required=True, help="QWED server URL.")
+@click.option("--token", required=True, envvar="QWED_ACCESS_TOKEN",
+              help="An admin's access token (or set QWED_ACCESS_TOKEN).")
+@click.option("--output", "output_file", required=True, type=click.Path(dir_okay=False),
+              help="File to write the checkpoint to. It must not exist: a kept checkpoint is not overwritten.")
+def fetch_checkpoint(server: str, token: str, output_file: str):
+    """Get a signed checkpoint of the organisation's audit trail and save it.
+
+    Keep the file outside the server's database: removing the newest entries
+    leaves a chain that still verifies, and only a kept checkpoint shows they
+    are gone. Check it later with ``qwed audit check-checkpoint``. The token
+    is sent only over https, or plain http to this machine.
+    """
+    import httpx
+
+    from qwed_sdk.attestation import key_fetch_refusal
+
+    if key_fetch_refusal(server) is not None:
+        _fail("server_not_https")
+    try:
+        response = httpx.get(
+            f"{server.rstrip('/')}/audit/checkpoint", headers={"Authorization": f"Bearer {token}"}, timeout=30.0,
+        )
+    except (httpx.HTTPError, httpx.InvalidURL):
+        _fail("server_unavailable")
+    body = _json_of(response)
+    if response.status_code in (401, 403):
+        _fail("not_authorized")
+    if response.status_code == 409:
+        detail = body.get("detail") if isinstance(body, dict) else None
+        _fail(detail if detail in _REFUSALS else "checkpoint_refused")
+    checkpoint = body.get("checkpoint") if isinstance(body, dict) and response.status_code == 200 else None
+    if not isinstance(checkpoint, str) or not checkpoint:
+        _fail("no_checkpoint_returned")
+    try:
+        with open(output_file, "x", encoding="utf-8") as handle:
+            json.dump(body, handle, indent=2)
+    except FileExistsError:
+        _fail("output_exists")
+    except OSError:
+        _fail("output_unwritable")
+    click.echo(json.dumps({"saved": output_file, "head": body.get("head"), "entries": body.get("entries"),
+                           "issued_at": body.get("issued_at")}, indent=2))
+
+
+def _json_of(response: Any) -> Any:
+    try:
+        return response.json()
+    except (ValueError, RecursionError):
+        return None
+
+
+def _fail(reason: str) -> NoReturn:
+    click.echo(json.dumps({"saved": None, "error": reason}, indent=2))
+    raise SystemExit(1)
 
 
 @audit.command(name="check-checkpoint")

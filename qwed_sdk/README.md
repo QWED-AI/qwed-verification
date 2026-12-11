@@ -231,8 +231,9 @@ verifies. Keep a checkpoint outside the server's database, and check the
 trail against it later:
 
 ```bash
-# An admin's token. The trail is verified first; one that does not verify gets no checkpoint.
-curl -H "Authorization: Bearer $TOKEN" https://qwed.example.com/audit/checkpoint > checkpoint.json
+# An admin's access token. The trail is verified first; one that does not verify gets no checkpoint.
+QWED_ACCESS_TOKEN=$TOKEN qwed audit checkpoint --server https://qwed.example.com --output checkpoint-$(date +%F).json
+# (or: curl -H "Authorization: Bearer $TOKEN" https://qwed.example.com/audit/checkpoint > checkpoint.json)
 
 # Later: does the trail still hold it? On the server...
 curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -246,8 +247,9 @@ qwed audit check-checkpoint checkpoint.json --export audit.csv --jwks-file qwed-
 A checkpoint signs the newest chained entry (its id and hash) and how many
 chained entries the trail had up to it. It holds while the trail still has
 that entry, unchanged, and exactly that many chained entries up to it.
-`qwed_sdk.attestation.verify_checkpoint` and `checkpoint_holds` do the
-offline check in code. A kept checkpoint is checked at its `issued_at`, so
+`qwed audit checkpoint` sends the token only over https (or plain http to
+this machine) and never overwrites a file. `qwed_sdk.verify_checkpoint` and
+`checkpoint_holds` do the offline check in code. A kept checkpoint is checked at its `issued_at`, so
 as for any kept token the server needs a configured signing key (#578).
 
 #### Pin the server's keys in production

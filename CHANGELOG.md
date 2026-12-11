@@ -45,6 +45,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     head entry, unchanged, and exactly its number of chained entries up to
     it. Otherwise `reason` says which failed; `trail_verifies` says whether
     every chained entry verifies now.
+  - `qwed audit checkpoint --server URL --output FILE` (an admin's token in
+    `--token` or `QWED_ACCESS_TOKEN`) saves one; it sends the token only over
+    https or to this machine, and does not overwrite an existing file.
   - Offline: the Python SDK's `verify_checkpoint` and `checkpoint_holds`
     (against the rows of `/audit/export`), and `qwed audit check-checkpoint
     CHECKPOINT --export CSV (--jwks-file | --server)`. One export holds at
