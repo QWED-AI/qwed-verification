@@ -154,6 +154,32 @@ if (result.attestation) {
 
 The `proof_ref` is SHA-256 of the engine's evidence in the canonical encoding of the Verification Context spec (v1.0, section 3.3) when the token's `qwed.proof_encoding` is `canonical-json-1`; a token without that claim has one from Python's `json.dumps(evidence, sort_keys=True)` (evidence that encoding cannot hold, and tokens issued before it), except a natural-language maths token issued before it, whose `proof_ref` is SHA-256 of `str(evidence)`, a Python dict repr. A proof an engine already holds as text (the agent-state guard's committed bytes) is hashed as that text.
 
+### Rebuild a `proof_ref`
+
+When the token names `canonical-json-1`, rebuild the `proof_ref` from the evidence instead of trusting it (#773):
+
+```typescript
+import { proofRefOfJsonText, statementHash, PROOF_ENCODING } from '@qwed-ai/sdk';
+
+if (claims.qwed.proof_encoding === PROOF_ENCODING) {
+  // An audit row's proof_evidence is already the canonical text: hash it as it is.
+  const fromRow = await statementHash(row.proof_evidence);
+  // Evidence you hold as ordinary JSON text: encode it, then hash.
+  const fromJson = await proofRefOfJsonText(evidenceJson);
+  if (fromRow !== claims.qwed.proof_hash || fromJson !== claims.qwed.proof_hash) {
+    throw new Error('the evidence is not what the token signed');
+  }
+}
+```
+
+`statementHash(text)` is `sha256:<hex>` of the text's UTF-8 bytes, nothing more.
+
+- `canonicalJsonOfText(text)` reads JSON text as the server does, and `canonicalJson(value)` encodes a JavaScript value: keys sorted by UTF-16 code units, no whitespace, non-ASCII kept as it is (no Unicode normalization), numbers as RFC 8785 writes them (`1.0` is `1`, `-0` is `0`). `computeProofRef(value)` and `proofRefOfJsonText(text)` return `sha256:<hex>` of it.
+- Read text with `canonicalJsonOfText`, not `JSON.parse`: `JSON.parse` keeps the last value of a key named twice and reads `9007199254740993` as `9007199254740992`, so it would hash text that says something else.
+- Anything the encoding cannot hold is refused with `CanonicalJsonError` (its `reason`): a number that is not finite, an integer no double holds exactly, a lone UTF-16 surrogate, a key named twice in one object, text that is not JSON, or a value JSON has not (`undefined`, a `Date`, a `Map`, a cycle). It is never encoded another way.
+- Hash stored canonical text, such as an audit row's `proof_evidence`, as it is: read back, the canonical encoding of 2^64 (`18446744073709552000`) is an integer no double holds exactly, and is refused.
+- A token without `qwed.proof_encoding` has a `proof_ref` in the earlier, Python-specific encoding: these functions do not rebuild it. A `proof_ref` is a commitment under its encoding, not an identifier to compare across encodings ([ADR-006](../docs/adr/ADR-006-proof-ref-versioned-commitment.md)).
+
 To verify offline, or against keys you pinned, call
 `verifyAttestation(token, jwks, { proofRef, query, admission })` with the JWKS you
 hold. A failure throws `AttestationError`. A token says the server reached
