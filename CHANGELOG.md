@@ -30,6 +30,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Added
 
+- **A signed checkpoint of the audit chain head (#578).** The chain
+  detected an edited, reordered or removed entry between the ones that
+  remain, but not the removal of the newest ones: the shorter chain still
+  verified, and nothing in QWED kept its head anywhere else.
+  - `GET /audit/checkpoint` (admins) verifies the organisation's trail and
+    signs its newest chained entry (id and hash) and the number of chained
+    entries up to it, as a `qwed-checkpoint+jwt` token (format 1.0, ES256,
+    the attestation key). A trail with a failed entry, or with no chained
+    entry, gets none (409). Keep it outside the database.
+  - `POST /audit/checkpoint/check` (admins) says whether the trail still
+    holds one: the checkpoint verifies (now, or at `at`, its `issued_at`,
+    for a kept one), names this organisation, and the trail still has its
+    head entry, unchanged, and exactly its number of chained entries up to
+    it. Otherwise `reason` says which failed; `trail_verifies` says whether
+    the whole trail verifies now.
+  - Offline: the Python SDK's `verify_checkpoint` and `checkpoint_holds`
+    (against the rows of `/audit/export`), and `qwed audit check-checkpoint
+    CHECKPOINT --export CSV (--jwks-file | --server)`. One export holds at
+    most 1,000 rows, so a longer trail is checked on the server or with
+    joined exports. The TypeScript, Go and Rust SDKs do not read checkpoints.
+
 - **A token kept with a record can be checked after it has expired
   (#578).** Attestations live for 24 hours by default and 30 days at most,
   and every check refused an expired one, so a token stored with an audit

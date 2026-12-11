@@ -265,9 +265,10 @@ def test_no_route_left_on_bare_get_current_user():
         if route.path.startswith(("/auth/api-keys", "/auth/me", "/audit/"))
     ]
     # POST, GET and DELETE /auth/api-keys, /auth/me, and /audit/logs,
-    # /audit/logs/{log_id}, /audit/export and /audit/seed: an empty list
-    # would pass every assertion below without checking anything.
-    assert len(guarded) == 8
+    # /audit/logs/{log_id}, /audit/export, /audit/seed, /audit/checkpoint
+    # and /audit/checkpoint/check (#578): an empty list would pass every
+    # assertion below without checking anything.
+    assert len(guarded) == 10
     for route in guarded:
         calls = {dep.call.__qualname__ for dep in route.dependant.dependencies}
         assert "get_current_user" not in calls, route.path

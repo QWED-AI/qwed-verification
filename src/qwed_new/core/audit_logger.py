@@ -6,8 +6,9 @@ HMAC-signed with QWED_AUDIT_SECRET_KEY.
 What verification detects: an edited entry, a reordered entry, and a removed
 entry that breaks a link between the entries that remain. What it does not
 detect: removal of the newest entries (the shorter chain is still valid), so
-completeness needs an externally stored checkpoint of the latest hash; and a
-rewrite by anyone holding both the signing key and database write access.
+completeness needs an externally stored checkpoint of the latest hash
+(core/audit_checkpoint.py, GET /audit/checkpoint, #578); and a rewrite by
+anyone holding both the signing key and database write access.
 
 Rows written before the API was wired into the chain carry no hash. They stay
 unverified, and the first chained row after them opens a new segment.

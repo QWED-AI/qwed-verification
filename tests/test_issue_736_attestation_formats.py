@@ -29,6 +29,8 @@ from qwed_new.core.attestation import (
     get_attestation_service,
 )
 from qwed_new.core.attestation_formats import (
+    CHECKPOINT_TOKEN_TYPE,
+    CHECKPOINT_V1_0,
     CONTEXT_TOKEN_TYPE,
     CONTEXT_V1_1,
     FORMATS,
@@ -91,6 +93,7 @@ def test_the_formats_accepted_today():
         (TOKEN_TYPE, "1.0"): VERDICT_V1_0,
         (TOKEN_TYPE, "1.1"): VERDICT_V1_1,
         (CONTEXT_TOKEN_TYPE, "1.1"): CONTEXT_V1_1,
+        (CHECKPOINT_TOKEN_TYPE, "1.0"): CHECKPOINT_V1_0,  # #578
     }
     for known in FORMATS.values():
         assert (known.algorithm, known.key_type, known.curve, known.hash_tag) == ("ES256", "EC", "P-256", "sha256")
