@@ -163,7 +163,8 @@ func TestCanonicalJSONOfTextBounds(t *testing.T) {
 		// as a key to the secret scanner.
 		{"401 digits", "1" + strings.Repeat("0", 400), ErrInexactInteger},
 		{"5001 digits, negative", "-" + strings.Repeat("9", 5000), ErrInexactInteger},
-		{"nesting one level past the bound", strings.Repeat("[", maxCanonicalDepth+1) + strings.Repeat("]", maxCanonicalDepth+1), ErrUnsupportedValue},
+		{"arrays one level past the bound", strings.Repeat("[", maxCanonicalDepth+1) + strings.Repeat("]", maxCanonicalDepth+1), ErrUnsupportedValue},
+		{"objects one level past the bound", strings.Repeat(`{"a":`, maxCanonicalDepth+1) + "1" + strings.Repeat("}", maxCanonicalDepth+1), ErrUnsupportedValue},
 		{"text that is not UTF-8", "\"\xff\"", ErrNotJSON},
 		{"an encoded surrogate, not UTF-8", "\"\xed\xa0\x80\"", ErrNotJSON},
 		{"a high surrogate before a non-surrogate escape", `"\ud800\u0041"`, ErrLoneSurrogate},
@@ -185,12 +186,18 @@ func TestCanonicalJSONOfTextBounds(t *testing.T) {
 			}
 		})
 	}
-	deepest := strings.Repeat("[", maxCanonicalDepth) + strings.Repeat("]", maxCanonicalDepth)
-	if _, err := CanonicalJSONOfText(deepest); err != nil {
-		t.Fatalf("nesting at the bound is refused: %v", err)
+	// At the bound, with a value innermost: scalars do not count (Gitar).
+	for _, deepest := range []string{
+		strings.Repeat("[", maxCanonicalDepth) + strings.Repeat("]", maxCanonicalDepth),
+		strings.Repeat("[", maxCanonicalDepth) + "1" + strings.Repeat("]", maxCanonicalDepth),
+		strings.Repeat(`{"a":`, maxCanonicalDepth) + `"x"` + strings.Repeat("}", maxCanonicalDepth),
+	} {
+		if _, err := CanonicalJSONOfText(deepest); err != nil {
+			t.Fatalf("nesting at the bound is refused: %v", err)
+		}
 	}
-	// The same bounds for a Go value.
-	var value any = []any{}
+	// The same bounds for a Go value, with a number innermost.
+	var value any = []any{1}
 	for i := 1; i < maxCanonicalDepth; i++ {
 		value = []any{value}
 	}

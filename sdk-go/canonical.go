@@ -27,9 +27,18 @@ import (
 // this encoding.
 const ProofEncodingCanonicalJSON = "canonical-json-1"
 
-// maxCanonicalDepth bounds how deeply arrays and objects nest, so a hostile
-// text cannot make the reader recurse without end.
+// maxCanonicalDepth bounds how many arrays and objects may enclose one
+// another, so a hostile text cannot make the reader recurse without end.
+// Scalars do not count: 10,000 nested arrays holding a number are fine.
 const maxCanonicalDepth = 10000
+
+// tooDeep refuses a container opened inside depth others already.
+func tooDeep(depth int) error {
+	if depth >= maxCanonicalDepth {
+		return fmt.Errorf("%w: arrays and objects nested more than %d deep", ErrUnsupportedValue, maxCanonicalDepth)
+	}
+	return nil
+}
 
 var (
 	// ErrCanonicalJSON is wrapped by every refusal below.
@@ -118,10 +127,8 @@ func ProofRefOfJSONText(text string) (string, error) {
 
 // ---------------------------------------------------------------- encoding
 
+// depth is how many arrays and objects enclose value.
 func encodeCanonical(out *strings.Builder, value any, depth int) error {
-	if depth >= maxCanonicalDepth {
-		return fmt.Errorf("%w: nested more than %d deep", ErrUnsupportedValue, maxCanonicalDepth)
-	}
 	switch v := value.(type) {
 	case nil:
 		out.WriteString("null")
@@ -159,6 +166,9 @@ func encodeCanonical(out *strings.Builder, value any, depth int) error {
 		if v == nil {
 			return fmt.Errorf("%w: a nil []any (say []any{} or nil)", ErrUnsupportedValue)
 		}
+		if err := tooDeep(depth); err != nil {
+			return err
+		}
 		out.WriteByte('[')
 		for i, item := range v {
 			if i > 0 {
@@ -172,6 +182,9 @@ func encodeCanonical(out *strings.Builder, value any, depth int) error {
 	case map[string]any:
 		if v == nil {
 			return fmt.Errorf("%w: a nil map[string]any (say map[string]any{} or nil)", ErrUnsupportedValue)
+		}
+		if err := tooDeep(depth); err != nil {
+			return err
 		}
 		return encodeCanonicalObject(out, v, depth)
 	default:
@@ -337,10 +350,8 @@ func (r *canonicalReader) space() {
 	}
 }
 
+// depth is how many arrays and objects enclose the value read here.
 func (r *canonicalReader) value(depth int) (any, error) {
-	if depth >= maxCanonicalDepth {
-		return nil, fmt.Errorf("%w: nested more than %d deep", ErrUnsupportedValue, maxCanonicalDepth)
-	}
 	if r.at >= len(r.text) {
 		return nil, r.fail("no JSON value")
 	}
@@ -366,6 +377,9 @@ func (r *canonicalReader) value(depth int) (any, error) {
 }
 
 func (r *canonicalReader) object(depth int) (any, error) {
+	if err := tooDeep(depth); err != nil {
+		return nil, err
+	}
 	r.at++
 	value := map[string]any{}
 	r.space()
@@ -408,6 +422,9 @@ func (r *canonicalReader) object(depth int) (any, error) {
 }
 
 func (r *canonicalReader) array(depth int) (any, error) {
+	if err := tooDeep(depth); err != nil {
+		return nil, err
+	}
 	r.at++
 	items := []any{}
 	r.space()
