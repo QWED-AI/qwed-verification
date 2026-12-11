@@ -5,6 +5,7 @@ Its own module: qwed_sdk/cli.py is near QWED Security's scan size limit.
 
 import csv
 import json
+import os
 from typing import Any, NoReturn, Optional
 
 import click
@@ -51,19 +52,30 @@ def fetch_checkpoint(server: str, token: str, output_file: str):
         _fail("not_authorized")
     if response.status_code == 409:
         detail = body.get("detail") if isinstance(body, dict) else None
-        _fail(detail if detail in _REFUSALS else "checkpoint_refused")
+        _fail(detail if isinstance(detail, str) and detail in _REFUSALS else "checkpoint_refused")
     checkpoint = body.get("checkpoint") if isinstance(body, dict) and response.status_code == 200 else None
     if not isinstance(checkpoint, str) or not checkpoint:
         _fail("no_checkpoint_returned")
+    _save(output_file, body)
+    click.echo(json.dumps({"saved": output_file, "head": body.get("head"), "entries": body.get("entries"),
+                           "issued_at": body.get("issued_at")}, indent=2))
+
+
+def _save(output_file: str, body: Any) -> None:
+    """Write ``body`` to a new file; a file this command created but could
+    not finish is removed, so the next attempt is not refused as existing."""
     try:
-        with open(output_file, "x", encoding="utf-8") as handle:
-            json.dump(body, handle, indent=2)
+        handle = open(output_file, "x", encoding="utf-8")
     except FileExistsError:
         _fail("output_exists")
     except OSError:
         _fail("output_unwritable")
-    click.echo(json.dumps({"saved": output_file, "head": body.get("head"), "entries": body.get("entries"),
-                           "issued_at": body.get("issued_at")}, indent=2))
+    try:
+        with handle:
+            json.dump(body, handle, indent=2)
+    except OSError:
+        os.remove(output_file)
+        _fail("output_unwritable")
 
 
 def _json_of(response: Any) -> Any:

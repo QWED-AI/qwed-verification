@@ -232,16 +232,17 @@ trail against it later:
 
 ```bash
 # An admin's access token. The trail is verified first; one that does not verify gets no checkpoint.
-QWED_ACCESS_TOKEN=$TOKEN qwed audit checkpoint --server https://qwed.example.com --output checkpoint-$(date +%F).json
-# (or: curl -H "Authorization: Bearer $TOKEN" https://qwed.example.com/audit/checkpoint > checkpoint.json)
+CHECKPOINT=checkpoint-$(date +%F).json
+QWED_ACCESS_TOKEN=$TOKEN qwed audit checkpoint --server https://qwed.example.com --output "$CHECKPOINT"
+# (or: curl -H "Authorization: Bearer $TOKEN" https://qwed.example.com/audit/checkpoint > "$CHECKPOINT")
 
 # Later: does the trail still hold it? On the server...
 curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -X POST https://qwed.example.com/audit/checkpoint/check \
-     -d "$(jq '{checkpoint, at: .issued_at}' checkpoint.json)"
+     -d "$(jq '{checkpoint, at: .issued_at}' "$CHECKPOINT")"
 
 # ...or offline, against an export (every entry up to the checkpoint's head) and the keys you hold.
-qwed audit check-checkpoint checkpoint.json --export audit.csv --jwks-file qwed-jwks.json
+qwed audit check-checkpoint "$CHECKPOINT" --export audit.csv --jwks-file qwed-jwks.json
 ```
 
 A checkpoint signs the newest chained entry (its id and hash) and how many

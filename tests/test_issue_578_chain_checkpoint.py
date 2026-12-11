@@ -493,7 +493,11 @@ def _unreachable(url, **kwargs):
     (_replying(200, b'{"checkpoint": 5}'), "no_checkpoint_returned"),
     (_replying(500, b'{"checkpoint": "a.b.c"}'), "no_checkpoint_returned"),
     (_replying(409, b'{"detail": "<script>anything the server says</script>"}'), "checkpoint_refused"),
-], ids=["unreachable", "not json", "not a string", "a 500", "an unknown refusal"])
+    (_replying(409, b'{"detail": []}'), "checkpoint_refused"),
+    (_replying(409, b'{"detail": {}}'), "checkpoint_refused"),
+    (_replying(409, b'[]'), "checkpoint_refused"),
+], ids=["unreachable", "not json", "not a string", "a 500", "an unknown refusal", "a list detail", "a dict detail",
+        "a list body"])
 def test_the_cli_saves_nothing_from_a_bad_answer(client, tmp_path, monkeypatch, get, reason):  # noqa: F811
     code, answer, output = _fetch(client, monkeypatch, tmp_path, get=get)
 
@@ -513,10 +517,11 @@ def test_the_sdk_checks_a_checkpoint_at_a_real_time_only(client, isolated_audit_
 
 
 def test_the_package_exports_the_checkpoint_checks():
-    import qwed_sdk
+    from qwed_sdk import checkpoint_holds as exported_holds
+    from qwed_sdk import verify_checkpoint as exported_verify
 
-    assert qwed_sdk.verify_checkpoint is verify_checkpoint
-    assert qwed_sdk.checkpoint_holds is checkpoint_holds
+    assert exported_verify is verify_checkpoint
+    assert exported_holds is checkpoint_holds
 
 
 def test_the_cli_says_when_it_cannot_write_the_checkpoint(client, isolated_audit_chain, tmp_path, monkeypatch):  # noqa: F811
@@ -524,3 +529,19 @@ def test_the_cli_says_when_it_cannot_write_the_checkpoint(client, isolated_audit
     missing = tmp_path / "no-such-directory" / "checkpoint.json"
 
     assert _fetch(client, monkeypatch, tmp_path, output=missing)[:2] == (1, {"saved": None, "error": "output_unwritable"})
+
+
+def test_a_checkpoint_the_cli_could_not_finish_writing_is_removed(client, isolated_audit_chain, tmp_path, monkeypatch):  # noqa: F811
+    # CodeRabbit: the half-written file made the next attempt output_exists.
+    from qwed_sdk import cli_audit
+
+    _append("a")
+
+    def disk_full(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(cli_audit.json, "dump", disk_full)
+    code, answer, output = _fetch(client, monkeypatch, tmp_path)
+
+    assert (code, answer) == (1, {"saved": None, "error": "output_unwritable"})
+    assert not output.exists()
