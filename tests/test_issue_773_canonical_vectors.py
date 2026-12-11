@@ -32,7 +32,8 @@ def test_the_vectors_are_whole():
     names = [vector["name"] for vector in ENCODES + REFUSES]
     assert len(names) == len(set(names)), "each vector has its own name"
     assert VECTORS["encoding"] == PROOF_ENCODING
-    assert len(ENCODES) >= 50 and len(REFUSES) >= 20
+    assert len(ENCODES) >= 50
+    assert len(REFUSES) >= 20
     assert {vector["why"] for vector in REFUSES} == {
         "not_json", "non_finite", "inexact_integer", "lone_surrogate", "duplicate_key",
     }
@@ -56,6 +57,14 @@ def test_each_text_is_encoded_as_the_spec_says(vector):
 def test_each_refused_text_is_refused(vector):
     with pytest.raises(ValueError):
         canonical_json_of_json_text(vector["json"])
+
+
+@pytest.mark.parametrize("text", ["1" + "0" * 400, "-" + "9" * 4000], ids=["401 digits", "4001 digits"])
+def test_an_integer_beyond_every_double_is_refused(text):
+    # Built here: in the vectors file, a run of 40 such characters reads as a
+    # key to the secret scanner.
+    with pytest.raises(ValueError):
+        canonical_json_of_json_text(text)
 
 
 def test_nfc_and_nfd_are_not_normalised_into_one():

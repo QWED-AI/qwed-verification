@@ -159,14 +159,20 @@ The `proof_ref` is SHA-256 of the engine's evidence in the canonical encoding of
 When the token names `canonical-json-1`, rebuild the `proof_ref` from the evidence instead of trusting it (#773):
 
 ```typescript
-import { proofRefOfJsonText, PROOF_ENCODING } from '@qwed-ai/sdk';
+import { proofRefOfJsonText, statementHash, PROOF_ENCODING } from '@qwed-ai/sdk';
 
 if (claims.qwed.proof_encoding === PROOF_ENCODING) {
-  // evidenceText: the evidence as JSON text, such as an audit row's proof_evidence.
-  const rebuilt = await proofRefOfJsonText(evidenceText);
-  if (rebuilt !== claims.qwed.proof_hash) throw new Error('the evidence is not what the token signed');
+  // An audit row's proof_evidence is already the canonical text: hash it as it is.
+  const fromRow = await statementHash(row.proof_evidence);
+  // Evidence you hold as ordinary JSON text: encode it, then hash.
+  const fromJson = await proofRefOfJsonText(evidenceJson);
+  if (fromRow !== claims.qwed.proof_hash || fromJson !== claims.qwed.proof_hash) {
+    throw new Error('the evidence is not what the token signed');
+  }
 }
 ```
+
+`statementHash(text)` is `sha256:<hex>` of the text's UTF-8 bytes, nothing more.
 
 - `canonicalJsonOfText(text)` reads JSON text as the server does, and `canonicalJson(value)` encodes a JavaScript value: keys sorted by UTF-16 code units, no whitespace, non-ASCII kept as it is (no Unicode normalization), numbers as RFC 8785 writes them (`1.0` is `1`, `-0` is `0`). `computeProofRef(value)` and `proofRefOfJsonText(text)` return `sha256:<hex>` of it.
 - Read text with `canonicalJsonOfText`, not `JSON.parse`: `JSON.parse` keeps the last value of a key named twice and reads `9007199254740993` as `9007199254740992`, so it would hash text that says something else.

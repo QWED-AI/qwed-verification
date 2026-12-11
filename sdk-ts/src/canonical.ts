@@ -172,7 +172,8 @@ function encodeContainer(value: object, path: Set<object>): string {
 function encodeArray(value: unknown[], path: Set<object>): string {
     const items: string[] = [];
     for (let i = 0; i < value.length; i++) {
-        if (!(i in value)) {
+        // Own elements only: an index the prototype supplies is a hole.
+        if (!Object.prototype.hasOwnProperty.call(value, i)) {
             throw new CanonicalJsonError('unsupported_value', 'an array with a hole has no JSON encoding');
         }
         items.push(encode(value[i], path));

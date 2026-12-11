@@ -87,6 +87,7 @@ describe('canonicalJson on JavaScript values', () => {
         ['a Map', new Map([['a', 1]]), 'unsupported_value'],
         ['a typed array', new Uint8Array([1]), 'unsupported_value'],
         ['an array with a hole', new Array(3), 'unsupported_value'],
+        ['an array whose element its prototype supplies', Object.setPrototypeOf(new Array(1), { 0: 7 }), 'unsupported_value'],
     ] as const)('refuses %s', (_name, value, why) => {
         expect(refusal(() => canonicalJson(value))).toBe(why);
     });
@@ -103,9 +104,15 @@ describe('canonicalJson on JavaScript values', () => {
 
     it('takes an object with no prototype, and a key named after one', () => {
         const value = Object.create(null) as Record<string, unknown>;
-        value['__proto__'] = 1;
+        Object.defineProperty(value, '__proto__', { value: 1, enumerable: true });
         value['constructor'] = 2;
         expect(canonicalJson(value)).toBe('{"__proto__":1,"constructor":2}');
+    });
+
+    it('refuses an integer beyond every double, and takes an ordinary array', () => {
+        expect(refusal(() => canonicalJsonOfText('1' + '0'.repeat(400)))).toBe('inexact_integer');
+        expect(refusal(() => canonicalJsonOfText('-' + '9'.repeat(5000)))).toBe('inexact_integer');
+        expect(canonicalJson([7])).toBe('[7]');
     });
 
     it('refuses text that is not a string', () => {
