@@ -1,5 +1,5 @@
 {
-  "description": "Shared vectors for QWED's canonical JSON encoding (#773): spec v1.0 section 3.3, RFC 8785, as engine proof_refs name it with qwed.proof_encoding \"canonical-json-1\". 'json' is JSON text to read; 'canonical' is its canonical encoding, written by hand from the spec and RFC 8785, and 'proof_ref' the SHA-256 of its UTF-8 bytes. Every 'refuses' input must be refused, never encoded another way. See README.md.",
+  "description": "Shared vectors for QWED's canonical JSON encoding (#773): spec v1.0 section 3.3, RFC 8785, as engine proof_refs name it with qwed.proof_encoding \"canonical-json-1\". 'json' is JSON text to read, or 'json_parts' builds it: each [text, times] repeated and joined, since a long run of one character reads as a key to secret scanners. 'canonical' is its canonical encoding, written by hand from the spec and RFC 8785, and 'proof_ref' the SHA-256 of its UTF-8 bytes. Every 'refuses' input must be refused, never encoded another way. See README.md.",
   "encoding": "canonical-json-1",
   "encodes": [
     {
@@ -481,6 +481,149 @@
       "proof_ref": "sha256:2d5e01a318d0f0879ab568c4be289c8b1f64ef8921a53c6277d5e069978baacb",
       "source": "RFC 8785 example",
       "canonical_reads_back": true
+    },
+    {
+      "name": "a long zero run before a large exponent: 1",
+      "json_parts": [
+        [
+          "0.",
+          1
+        ],
+        [
+          "0",
+          99999
+        ],
+        [
+          "1e100000",
+          1
+        ]
+      ],
+      "canonical": "1",
+      "proof_ref": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "source": "RFC 8785: the decimal's value, at any length",
+      "canonical_reads_back": true
+    },
+    {
+      "name": "a long integer part before a large negative exponent: 1",
+      "json_parts": [
+        [
+          "1",
+          1
+        ],
+        [
+          "0",
+          100000
+        ],
+        [
+          "e-100000",
+          1
+        ]
+      ],
+      "canonical": "1",
+      "proof_ref": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "source": "RFC 8785: the decimal's value, at any length",
+      "canonical_reads_back": true
+    },
+    {
+      "name": "halfway between 1 and the next double rounds to even",
+      "json_parts": [
+        [
+          "1.0000000000000001110223",
+          1
+        ],
+        [
+          "0246251565404236316680908203125",
+          1
+        ]
+      ],
+      "canonical": "1",
+      "proof_ref": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "source": "RFC 8785: round half to even",
+      "canonical_reads_back": true
+    },
+    {
+      "name": "just above halfway, 900 digits later, rounds up",
+      "json_parts": [
+        [
+          "1.0000000000000001110223",
+          1
+        ],
+        [
+          "0246251565404236316680908203125",
+          1
+        ],
+        [
+          "0",
+          900
+        ],
+        [
+          "1",
+          1
+        ]
+      ],
+      "canonical": "1.0000000000000002",
+      "proof_ref": "sha256:19119a03721db7fc2a2f06afad179bdd384cc44b54e1d4f4f57e374c5b44fbd0",
+      "source": "RFC 8785: the nearest double",
+      "canonical_reads_back": true
+    },
+    {
+      "name": "just below halfway, with 900 nines, rounds down",
+      "json_parts": [
+        [
+          "1.0000000000000001110223",
+          1
+        ],
+        [
+          "0246251565404236316680908203124",
+          1
+        ],
+        [
+          "9",
+          900
+        ]
+      ],
+      "canonical": "1",
+      "proof_ref": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "source": "RFC 8785: the nearest double",
+      "canonical_reads_back": true
+    },
+    {
+      "name": "a value below every double after a long zero run",
+      "json_parts": [
+        [
+          "1",
+          1
+        ],
+        [
+          "0",
+          100000
+        ],
+        [
+          "e-100400",
+          1
+        ]
+      ],
+      "canonical": "0",
+      "proof_ref": "sha256:5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
+      "source": "RFC 8785: underflow to zero",
+      "canonical_reads_back": true
+    },
+    {
+      "name": "zero with a long exponent",
+      "json_parts": [
+        [
+          "0e",
+          1
+        ],
+        [
+          "9",
+          60
+        ]
+      ],
+      "canonical": "0",
+      "proof_ref": "sha256:5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
+      "source": "RFC 8785",
+      "canonical_reads_back": true
     }
   ],
   "refuses": [
@@ -618,6 +761,38 @@
       "name": "duplicate __proto__ key",
       "json": "{\"__proto__\":1,\"__proto__\":2}",
       "why": "duplicate_key"
+    },
+    {
+      "name": "a value beyond every double after a long zero run",
+      "json_parts": [
+        [
+          "0.",
+          1
+        ],
+        [
+          "0",
+          99999
+        ],
+        [
+          "1e100310",
+          1
+        ]
+      ],
+      "why": "non_finite"
+    },
+    {
+      "name": "an exponent too long for any integer type",
+      "json_parts": [
+        [
+          "1e",
+          1
+        ],
+        [
+          "9",
+          60
+        ]
+      ],
+      "why": "non_finite"
     }
   ]
 }

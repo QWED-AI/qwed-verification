@@ -18,18 +18,47 @@ import (
 	"testing"
 )
 
+// builtText is a vector's JSON text: JSON, or JSONParts joined (each text
+// repeated its times; a long run of one character in the file would read as
+// a key to the secret scanner).
+type builtText struct {
+	JSON      *string           `json:"json"`
+	JSONParts []json.RawMessage `json:"json_parts"`
+}
+
+func (b builtText) text(t *testing.T) string {
+	t.Helper()
+	if b.JSON != nil {
+		return *b.JSON
+	}
+	var out strings.Builder
+	for _, raw := range b.JSONParts {
+		var part []any
+		if err := json.Unmarshal(raw, &part); err != nil || len(part) != 2 {
+			t.Fatalf("a json_parts entry is not [text, times]: %s", raw)
+		}
+		text, ok := part[0].(string)
+		times, isNumber := part[1].(float64)
+		if !ok || !isNumber {
+			t.Fatalf("a json_parts entry is not [text, times]: %s", raw)
+		}
+		out.WriteString(strings.Repeat(text, int(times)))
+	}
+	return out.String()
+}
+
 type canonicalVectors struct {
 	Encoding string `json:"encoding"`
 	Encodes  []struct {
+		builtText
 		Name               string `json:"name"`
-		JSON               string `json:"json"`
 		Canonical          string `json:"canonical"`
 		ProofRef           string `json:"proof_ref"`
 		CanonicalReadsBack bool   `json:"canonical_reads_back"`
 	} `json:"encodes"`
 	Refuses []struct {
+		builtText
 		Name string `json:"name"`
-		JSON string `json:"json"`
 		Why  string `json:"why"`
 	} `json:"refuses"`
 }
@@ -62,11 +91,12 @@ func TestCanonicalVectorsEncode(t *testing.T) {
 	for _, vector := range loadCanonicalVectors(t).Encodes {
 		vector := vector
 		t.Run(vector.Name, func(t *testing.T) {
-			got, err := CanonicalJSONOfText(vector.JSON)
+			text := vector.text(t)
+			got, err := CanonicalJSONOfText(text)
 			if err != nil || got != vector.Canonical {
-				t.Fatalf("CanonicalJSONOfText(%q) = %q, %v; want %q", vector.JSON, got, err, vector.Canonical)
+				t.Fatalf("CanonicalJSONOfText(%.80q) = %q, %v; want %q", text, got, err, vector.Canonical)
 			}
-			ref, err := ProofRefOfJSONText(vector.JSON)
+			ref, err := ProofRefOfJSONText(text)
 			if err != nil || ref != vector.ProofRef {
 				t.Fatalf("ProofRefOfJSONText = %q, %v; want %q", ref, err, vector.ProofRef)
 			}
@@ -91,9 +121,10 @@ func TestCanonicalVectorsRefuse(t *testing.T) {
 			if !known {
 				t.Fatalf("unknown reason %q", vector.Why)
 			}
-			got, err := CanonicalJSONOfText(vector.JSON)
+			text := vector.text(t)
+			got, err := CanonicalJSONOfText(text)
 			if !errors.Is(err, want) || !errors.Is(err, ErrCanonicalJSON) {
-				t.Fatalf("CanonicalJSONOfText(%q) = %q, %v; want %v", vector.JSON, got, err, want)
+				t.Fatalf("CanonicalJSONOfText(%.80q) = %q, %v; want %v", text, got, err, want)
 			}
 		})
 	}

@@ -24,6 +24,13 @@ ENCODES = VECTORS["encodes"]
 REFUSES = VECTORS["refuses"]
 
 
+def _text(vector) -> str:
+    """The vector's JSON text: 'json', or 'json_parts' joined."""
+    if "json" in vector:
+        return vector["json"]
+    return "".join(part * times for part, times in vector["json_parts"])
+
+
 def _sha256_ref(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -41,8 +48,8 @@ def test_the_vectors_are_whole():
 
 @pytest.mark.parametrize("vector", ENCODES, ids=lambda vector: vector["name"])
 def test_each_text_is_encoded_as_the_spec_says(vector):
-    assert canonical_json_of_json_text(vector["json"]) == vector["canonical"]
-    assert canonical_json(json.loads(vector["json"])) == vector["canonical"]
+    assert canonical_json_of_json_text(_text(vector)) == vector["canonical"]
+    assert canonical_json(json.loads(_text(vector))) == vector["canonical"]
     assert _sha256_ref(vector["canonical"]) == vector["proof_ref"]
     # The canonical text encodes to itself, except where read back it holds
     # an integer literal no double holds exactly (canonical_reads_back false;
@@ -50,13 +57,13 @@ def test_each_text_is_encoded_as_the_spec_says(vector):
     if vector["canonical_reads_back"]:
         assert canonical_json_of_json_text(vector["canonical"]) == vector["canonical"]
     else:
-        assert vector["canonical"] in {refused["json"] for refused in REFUSES}
+        assert vector["canonical"] in {_text(refused) for refused in REFUSES}
 
 
 @pytest.mark.parametrize("vector", REFUSES, ids=lambda vector: vector["name"])
 def test_each_refused_text_is_refused(vector):
     with pytest.raises(ValueError):
-        canonical_json_of_json_text(vector["json"])
+        canonical_json_of_json_text(_text(vector))
 
 
 @pytest.mark.parametrize("text", ["1" + "0" * 400, "-" + "9" * 4000], ids=["401 digits", "4001 digits"])

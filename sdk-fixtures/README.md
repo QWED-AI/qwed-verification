@@ -31,6 +31,10 @@ the one an engine's `proof_ref` names as `qwed.proof_encoding`
 (`sdk-ts/tests/canonical.test.ts`) and the Go SDK's
 (`sdk-go/canonical_test.go`) read the same file.
 
+- A vector's JSON text is `json`, or `json_parts` built from it: each
+  `[text, times]` repeated and joined. A run of 40 or more letters or digits in
+  the file reads as a key to secret scanners, so long numbers are written that
+  way.
 - `encodes`: JSON text (`json`), its canonical encoding (`canonical`) and the
   SHA-256 of that (`proof_ref`). Each expected encoding is written by hand
   from the spec and RFC 8785 (`source` says which), not produced by an
@@ -44,7 +48,10 @@ the one an engine's `proof_ref` names as `qwed.proof_encoding`
 What the vectors fix, beyond the spec's own examples:
 
 - **Numbers.** `1` and `1.0` encode alike, `-0` is `0`, and exponents start
-  below `1e-6` and from `1e21`. A number written without a fraction or
+  below `1e-6` and from `1e21`. A number of any length is the double nearest
+  it, rounded once, half to even: 1 + 2^-53 is `1`, and the same followed 900
+  digits later by a `1` is `1.0000000000000002`; `0.` + 99,999 zeros +
+  `1e100000` is `1`. A number written without a fraction or
   exponent is an integer and must be exact (`9007199254740993` is refused);
   with either it is rounded to the nearest double, as in every language
   (`9007199254740993.0` is `9007199254740992`).

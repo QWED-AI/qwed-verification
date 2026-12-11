@@ -18,8 +18,14 @@ import {
     proofRefOfJsonText,
 } from '../src';
 
-interface Encodes { name: string; json: string; canonical: string; proof_ref: string; canonical_reads_back: boolean }
-interface Refuses { name: string; json: string; why: string }
+interface Built { json?: string; json_parts?: [string, number][] }
+interface Encodes extends Built { name: string; canonical: string; proof_ref: string; canonical_reads_back: boolean }
+interface Refuses extends Built { name: string; why: string }
+
+/** The vector's JSON text: `json`, or `json_parts` joined. */
+function textOf(vector: Built): string {
+    return vector.json ?? (vector.json_parts ?? []).map(([part, times]) => part.repeat(times)).join('');
+}
 
 const VECTORS = JSON.parse(
     readFileSync(new URL('../../sdk-fixtures/encoding/canonical-json.json', import.meta.url), 'utf-8'),
@@ -43,8 +49,8 @@ describe('the shared vectors', () => {
     });
 
     it.each(VECTORS.encodes.map(v => [v.name, v] as const))('encodes %s', async (_name, vector) => {
-        expect(canonicalJsonOfText(vector.json)).toBe(vector.canonical);
-        expect(await proofRefOfJsonText(vector.json)).toBe(vector.proof_ref);
+        expect(canonicalJsonOfText(textOf(vector))).toBe(vector.canonical);
+        expect(await proofRefOfJsonText(textOf(vector))).toBe(vector.proof_ref);
         const sha = 'sha256:' + createHash('sha256').update(vector.canonical, 'utf8').digest('hex');
         expect(sha).toBe(vector.proof_ref);
         if (vector.canonical_reads_back) {
@@ -53,7 +59,7 @@ describe('the shared vectors', () => {
     });
 
     it.each(VECTORS.refuses.map(v => [v.name, v] as const))('refuses %s', (_name, vector) => {
-        expect(refusal(() => canonicalJsonOfText(vector.json))).toBe(vector.why);
+        expect(refusal(() => canonicalJsonOfText(textOf(vector)))).toBe(vector.why);
     });
 });
 

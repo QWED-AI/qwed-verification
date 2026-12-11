@@ -540,9 +540,11 @@ func (r *canonicalReader) hex4(at int) (rune, error) {
 
 func (r *canonicalReader) number() (any, error) {
 	start := r.at
-	if r.at < len(r.text) && r.text[r.at] == '-' {
+	negative := r.at < len(r.text) && r.text[r.at] == '-'
+	if negative {
 		r.at++
 	}
+	intStart := r.at
 	switch {
 	case r.at < len(r.text) && r.text[r.at] == '0':
 		r.at++
@@ -552,50 +554,129 @@ func (r *canonicalReader) number() (any, error) {
 		r.at = start
 		return nil, r.fail("not a JSON value")
 	}
+	intDigits := r.text[intStart:r.at]
 	integer := true
+	fracDigits := ""
 	if r.at < len(r.text) && r.text[r.at] == '.' {
 		integer = false
 		r.at++
+		fracStart := r.at
 		if r.digits() == 0 {
 			return nil, r.fail("a fraction needs digits")
 		}
+		fracDigits = r.text[fracStart:r.at]
 	}
+	exponent := ""
 	if r.at < len(r.text) && (r.text[r.at] == 'e' || r.text[r.at] == 'E') {
 		integer = false
 		r.at++
+		expStart := r.at
 		if r.at < len(r.text) && (r.text[r.at] == '+' || r.text[r.at] == '-') {
 			r.at++
 		}
 		if r.digits() == 0 {
 			return nil, r.fail("an exponent needs digits")
 		}
+		exponent = r.text[expStart:r.at]
 	}
 	literal := r.text[start:r.at]
-	value, err := strconv.ParseFloat(literal, 64)
 	if integer {
-		// Exactly, or not at all. Checked as a double first, so a huge
-		// literal is refused before it is read as a big integer.
-		if err != nil || math.IsInf(value, 0) {
-			return nil, fmt.Errorf("%w: %s", ErrInexactInteger, literal)
+		return exactInteger(literal)
+	}
+	value, err := nearestDouble(intDigits, fracDigits, exponent)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, literal)
+	}
+	if negative {
+		value = -value
+	}
+	return value, nil
+}
+
+// exactInteger reads an integer literal: exactly, or not at all. It is
+// checked as a double first, so a huge literal is refused before it is read
+// as a big integer.
+func exactInteger(literal string) (any, error) {
+	value, err := strconv.ParseFloat(literal, 64)
+	if err != nil || math.IsInf(value, 0) {
+		return nil, fmt.Errorf("%w: %s", ErrInexactInteger, literal)
+	}
+	exact, ok := new(big.Int).SetString(literal, 10)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrInexactInteger, literal)
+	}
+	if back, _ := new(big.Float).SetFloat64(value).Int(nil); back.Cmp(exact) != 0 {
+		return nil, fmt.Errorf("%w: %s", ErrInexactInteger, literal)
+	}
+	return value, nil
+}
+
+// nearestDouble is the double nearest the decimal intDigits.fracDigits ?
+// 10^exponent, rounded once, half to even, as Python's float() and
+// JavaScript's Number() give it for any length. strconv.ParseFloat is not
+// used on the literal itself: it caps an exponent at 10,000, so
+// "0." + 99,999 zeros + "1e100000", which is 1, read as 0.
+func nearestDouble(intDigits, fracDigits, exponent string) (float64, error) {
+	all := intDigits + fracDigits
+	significant := strings.TrimRight(strings.TrimLeft(all, "0"), "0")
+	if significant == "" {
+		return 0, nil
+	}
+	leadingZeros := len(all) - len(strings.TrimLeft(all, "0"))
+	// The value is 0.significant ? 10^point.
+	point := int64(len(intDigits)-leadingZeros) + exponentOf(exponent)
+	switch {
+	case point >= 310: // at least 10^309, beyond the largest double
+		return 0, ErrNonFinite
+	case point <= -324: // below 10^-324, under half the smallest double
+		return 0, nil
+	case len(significant) <= 19:
+		// Few digits and a small exponent: strconv is exact here.
+		value, err := strconv.ParseFloat("0."+significant+"e"+strconv.FormatInt(point, 10), 64)
+		if math.IsInf(value, 0) {
+			return 0, ErrNonFinite
 		}
-		exact, ok := new(big.Int).SetString(literal, 10)
-		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrInexactInteger, literal)
-		}
-		if back, _ := new(big.Float).SetFloat64(value).Int(nil); back.Cmp(exact) != 0 {
-			return nil, fmt.Errorf("%w: %s", ErrInexactInteger, literal)
+		if err != nil {
+			return 0, ErrNotJSON
 		}
 		return value, nil
 	}
-	// A fraction or an exponent: the nearest double, as everywhere. Only
-	// overflow is an error (underflow reads as 0, as in Python).
-	if math.IsInf(value, 0) {
-		return nil, fmt.Errorf("%w: %s", ErrNonFinite, literal)
+	// Many digits: exactly, as a fraction, then rounded once.
+	numerator, _ := new(big.Int).SetString(significant, 10)
+	scale := int64(len(significant)) - point // value = numerator / 10^scale
+	exact := new(big.Rat)
+	if scale >= 0 {
+		exact.SetFrac(numerator, new(big.Int).Exp(big.NewInt(10), big.NewInt(scale), nil))
+	} else {
+		exact.SetInt(numerator.Mul(numerator, new(big.Int).Exp(big.NewInt(10), big.NewInt(-scale), nil)))
 	}
-	if err != nil {
-		return nil, r.fail("a number strconv cannot read")
+	value, _ := exact.Float64()
+	if math.IsInf(value, 0) {
+		return 0, ErrNonFinite
 	}
 	return value, nil
+}
+
+// exponentOf reads an exponent's digits, saturating far beyond any double's
+// range, so a long exponent cannot overflow an int64.
+func exponentOf(exponent string) int64 {
+	if exponent == "" {
+		return 0
+	}
+	sign := int64(1)
+	switch exponent[0] {
+	case '-':
+		sign = -1
+		exponent = exponent[1:]
+	case '+':
+		exponent = exponent[1:]
+	}
+	exponent = strings.TrimLeft(exponent, "0")
+	if len(exponent) > 9 {
+		return sign * 1_000_000_000
+	}
+	value, _ := strconv.ParseInt("0"+exponent, 10, 64)
+	return sign * value
 }
 
 func (r *canonicalReader) digits() int {

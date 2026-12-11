@@ -111,20 +111,33 @@ A token lives for 24 hours by default (30 days at most). To check one kept with 
 When the token names `canonical-json-1`, rebuild the `proof_ref` from the evidence instead of trusting it (#773):
 
 ```go
-if claims.QWED.ProofEncoding == qwed.ProofEncodingCanonicalJSON {
+// Only a proof_ref in this encoding can be rebuilt here; refuse any other.
+if claims.QWED.ProofEncoding != qwed.ProofEncodingCanonicalJSON {
+    return errors.New("the token names no encoding this check rebuilds")
+}
+var rebuilt string
+switch {
+case haveRow:
     // An audit row's proof_evidence is already the canonical text: hash it as it is.
-    fromRow := qwed.StatementHash(row.ProofEvidence)
+    rebuilt = qwed.StatementHash(row.ProofEvidence)
+case haveJSON:
     // Evidence you hold as ordinary JSON text: encode it, then hash.
-    fromJSON, err := qwed.ProofRefOfJSONText(evidenceJSON)
-    if err != nil || fromRow != claims.QWED.ProofHash || fromJSON != claims.QWED.ProofHash {
-        return errors.New("the evidence is not what the token signed")
+    var err error
+    if rebuilt, err = qwed.ProofRefOfJSONText(evidenceJSON); err != nil {
+        return err
     }
+default:
+    return errors.New("no evidence to rebuild the proof_ref from")
+}
+if rebuilt != claims.QWED.ProofHash {
+    return errors.New("the evidence is not what the token signed")
 }
 ```
 
 - `CanonicalJSONOfText(text)` reads JSON text as the server does, and `CanonicalJSON(value)` encodes a Go value (`nil`, `bool`, `string`, `float64`, the integer kinds, `[]any`, `map[string]any`): keys sorted by UTF-16 code units, no whitespace, non-ASCII kept as it is (no Unicode normalization), numbers as RFC 8785 writes them (`1.0` is `1`, `-0` is `0`). `ComputeProofRef` and `ProofRefOfJSONText` return `sha256:<hex>` of it.
 - Read text with `CanonicalJSONOfText`, not `encoding/json`: it keeps the last value of a key named twice, replaces a lone surrogate with U+FFFD, and reads `9007199254740993` into a `float64` as `9007199254740992`, so it would hash text that says something else. To encode a struct, marshal it to JSON text first. A `float32` and a nil `[]any` or `map[string]any` are refused: each would say two things (`float32(0.1)` is not the double `0.1`, and `encoding/json` writes a nil slice as `null`).
-- Every refusal wraps `ErrCanonicalJSON`, and one of `ErrNotJSON`, `ErrNonFinite`, `ErrInexactInteger`, `ErrLoneSurrogate`, `ErrDuplicateKey` or `ErrUnsupportedValue` (a value JSON has not, a string that is not UTF-8, or more than 10,000 arrays and objects nested in one another; the values inside do not count). Nothing is encoded another way.
+- Every refusal wraps `ErrCanonicalJSON`, and one of `ErrNotJSON`, `ErrNonFinite`, `ErrInexactInteger`, `ErrLoneSurrogate`, `ErrDuplicateKey` or `ErrUnsupportedValue`. Text that is not UTF-8, given to `CanonicalJSONOfText`, is `ErrNotJSON`; a Go string or key that is not UTF-8, given to `CanonicalJSON`, is `ErrUnsupportedValue`, as is a value JSON has not, or more than 10,000 arrays and objects nested in one another (the values inside do not count). Nothing is encoded another way.
+- A number of any length reads as the double nearest it, rounded once, as Python and JavaScript read it: `strconv.ParseFloat` is not used on a literal whose exponent it would cap.
 - Hash stored canonical text, such as an audit row's `proof_evidence`, as it is: read back, the canonical encoding of 2^64 (`18446744073709552000`) is an integer no double holds exactly, and is refused.
 - A token without `ProofEncoding` has a `proof_ref` in the earlier, Python-specific encoding: these functions do not rebuild it. A `proof_ref` is a commitment under its encoding, not an identifier to compare across encodings ([ADR-006](../docs/adr/ADR-006-proof-ref-versioned-commitment.md)).
 
