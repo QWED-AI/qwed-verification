@@ -72,7 +72,7 @@ TenantDependency = Annotated[TenantContext, Depends(get_current_tenant)]
 SessionDependency = Annotated[Session, Depends(get_session)]
 AgentTokenHeader = Annotated[str, Header(...)]
 
-APP_VERSION = "15.0.1"
+APP_VERSION = "16.0.0"
 
 app = FastAPI(
     title="QWED API",

@@ -22,6 +22,11 @@ Defined once, used everywhere:
 `proof_ref` is one field of the Verification Context — the evidence-integrity
 field. It is not the center of the model and it is not a proof of truth.
 
+Immutable means for its record: a stored `proof_ref` is never rewritten. The
+same evidence may give another `proof_ref` under another encoding or hash in a
+later release; a `proof_ref` is not a version-independent identifier. See
+[ADR-006](ADR-006-proof-ref-versioned-commitment.md).
+
 ### What it binds
 
 `proof_ref` commits to the **formal statement together with the complete

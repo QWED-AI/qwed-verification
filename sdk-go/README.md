@@ -2,19 +2,19 @@
 
 Official Go SDK for the [QWED Verification Protocol](https://github.com/QWED-AI/qwed-verification).
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/QWED-AI/qwed-verification/sdk-go/v15.svg)](https://pkg.go.dev/github.com/QWED-AI/qwed-verification/sdk-go/v15)
-[![Go Report Card](https://goreportcard.com/badge/github.com/QWED-AI/qwed-verification/sdk-go/v15)](https://goreportcard.com/report/github.com/QWED-AI/qwed-verification/sdk-go/v15)
+[![Go Reference](https://pkg.go.dev/badge/github.com/QWED-AI/qwed-verification/sdk-go/v16.svg)](https://pkg.go.dev/github.com/QWED-AI/qwed-verification/sdk-go/v16)
+[![Go Report Card](https://goreportcard.com/badge/github.com/QWED-AI/qwed-verification/sdk-go/v16)](https://goreportcard.com/report/github.com/QWED-AI/qwed-verification/sdk-go/v16)
 [![CI](https://github.com/QWED-AI/qwed-verification/actions/workflows/ci.yml/badge.svg)](https://github.com/QWED-AI/qwed-verification/actions)
 
 ## Installation
 
 ```bash
-go get github.com/QWED-AI/qwed-verification/sdk-go/v15
+go get github.com/QWED-AI/qwed-verification/sdk-go/v16
 ```
 
 The module lives in the `sdk-go/` subdirectory and tracks the main QWED version
-line, so it carries the `/v15` major-version suffix and is released under
-`sdk-go/vX.Y.Z` tags, such as `go get github.com/QWED-AI/qwed-verification/sdk-go/v15@v15.0.1`.
+line, so it carries the `/v16` major-version suffix and is released under
+`sdk-go/vX.Y.Z` tags, such as `go get github.com/QWED-AI/qwed-verification/sdk-go/v16@v16.0.0`.
 
 ## Quick Start
 
@@ -26,7 +26,7 @@ import (
     "fmt"
     "log"
 
-    qwed "github.com/QWED-AI/qwed-verification/sdk-go/v15"
+    qwed "github.com/QWED-AI/qwed-verification/sdk-go/v16"
 )
 
 func main() {

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 15.0.x (latest release) | :white_check_mark: |
-| < 15.0  | :x: |
+| 16.0.x (latest release) | :white_check_mark: |
+| < 16.0  | :x: |
 
 Security fixes are released for the latest version only.
 
@@ -70,7 +70,7 @@ built it and the ref it ran on. No signing key is stored anywhere. Check a
 release's image with [cosign](https://docs.sigstore.dev/cosign/):
 
 ```bash
-VERSION=15.0.1   # the release you mean to run
+VERSION=16.0.0   # the release you mean to run
 cosign verify "docker.io/qwedai/qwed-verification:$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity "https://github.com/QWED-AI/qwed-verification/.github/workflows/docker-publish.yml@refs/tags/v$VERSION" \
