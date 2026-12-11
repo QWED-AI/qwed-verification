@@ -615,7 +615,8 @@ func exactInteger(literal string) (any, error) {
 // 10^exponent, rounded once, half to even, as Python's float() and
 // JavaScript's Number() give it for any length. strconv.ParseFloat is not
 // used on the literal itself: it caps an exponent at 10,000, so
-// "0." + 99,999 zeros + "1e100000", which is 1, read as 0.
+// "0." + 99,999 zeros + "1e100000", which is 1, read as 0. It gets the
+// significant digits and the point's position instead, both bounded.
 func nearestDouble(intDigits, fracDigits, exponent string) (float64, error) {
 	all := intDigits + fracDigits
 	significant := strings.TrimRight(strings.TrimLeft(all, "0"), "0")
@@ -630,32 +631,26 @@ func nearestDouble(intDigits, fracDigits, exponent string) (float64, error) {
 		return 0, ErrNonFinite
 	case point <= -324: // below 10^-324, under half the smallest double
 		return 0, nil
-	case len(significant) <= 19:
-		// Few digits and a small exponent: strconv is exact here.
-		value, err := strconv.ParseFloat("0."+significant+"e"+strconv.FormatInt(point, 10), 64)
-		if math.IsInf(value, 0) {
-			return 0, ErrNonFinite
-		}
-		if err != nil {
-			return 0, ErrNotJSON
-		}
-		return value, nil
 	}
-	// Many digits: exactly, as a fraction, then rounded once.
-	numerator, _ := new(big.Int).SetString(significant, 10)
-	scale := int64(len(significant)) - point // value = numerator / 10^scale
-	exact := new(big.Rat)
-	if scale >= 0 {
-		exact.SetFrac(numerator, new(big.Int).Exp(big.NewInt(10), big.NewInt(scale), nil))
-	} else {
-		exact.SetInt(numerator.Mul(numerator, new(big.Int).Exp(big.NewInt(10), big.NewInt(-scale), nil)))
+	// 767 significant digits settle any halfway case for a double; past
+	// them, digits matter only as "something nonzero follows". significant
+	// has no trailing zeros, so a dropped tail is nonzero: keep 780 digits
+	// and a sticky 1. That stays within the 800 strconv reads exactly, the
+	// exponent is bounded above, and the work is linear in the text.
+	if len(significant) > maxSignificantDigits {
+		significant = significant[:maxSignificantDigits] + "1"
 	}
-	value, _ := exact.Float64()
+	value, err := strconv.ParseFloat("0."+significant+"e"+strconv.FormatInt(point, 10), 64)
 	if math.IsInf(value, 0) {
 		return 0, ErrNonFinite
 	}
+	if err != nil {
+		return 0, ErrNotJSON
+	}
 	return value, nil
 }
+
+const maxSignificantDigits = 780
 
 // exponentOf reads an exponent's digits, saturating far beyond any double's
 // range, so a long exponent cannot overflow an int64.

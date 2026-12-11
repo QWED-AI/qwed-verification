@@ -62,8 +62,10 @@ def test_each_text_is_encoded_as_the_spec_says(vector):
 
 @pytest.mark.parametrize("vector", REFUSES, ids=lambda vector: vector["name"])
 def test_each_refused_text_is_refused(vector):
+    text = _text(vector)
+
     with pytest.raises(ValueError):
-        canonical_json_of_json_text(_text(vector))
+        canonical_json_of_json_text(text)
 
 
 @pytest.mark.parametrize("text", ["1" + "0" * 400, "-" + "9" * 4000], ids=["401 digits", "4001 digits"])

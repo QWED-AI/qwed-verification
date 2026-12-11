@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // builtText is a vector's JSON text: JSON, or JSONParts joined (each text
@@ -216,6 +217,17 @@ func TestCanonicalJSONOfTextBounds(t *testing.T) {
 				t.Fatalf("CanonicalJSONOfText = %q, %v; want %v", got, err, c.want)
 			}
 		})
+	}
+	// A 5 MB fraction: read in linear time, as the double nearest it (that of
+	// 1/3, which it is within 10^-5000000 of), not by exact arithmetic on
+	// every digit (Gitar).
+	started := time.Now()
+	third, err := CanonicalJSONOfText("0." + strings.Repeat("3", 5_000_000))
+	if err != nil || third != "0.3333333333333333" {
+		t.Fatalf("a 5 MB fraction = %q, %v", third, err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("a 5 MB fraction took %v", elapsed)
 	}
 	// At the bound, with a value innermost: scalars do not count (Gitar).
 	for _, deepest := range []string{
