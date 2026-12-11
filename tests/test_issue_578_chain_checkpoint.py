@@ -394,3 +394,16 @@ def test_a_signed_checkpoint_of_another_shape_is_invalid(client, isolated_audit_
     assert _check(client, token)["reason"] == audit_checkpoint.CHECKPOINT_INVALID
     with pytest.raises(AttestationError):
         verify_checkpoint(token, jwks)
+
+
+@pytest.mark.parametrize("values", [
+    {"audience": "org:01"}, {"audience": "org:\uff11"}, {"audience": ""},
+    {"head_id": 0}, {"head_id": True}, {"head_id": "1"}, {"entries": 0}, {"entries": 1.0},
+    {"head_hash": "A" * 64}, {"head_hash": "a" * 63}, {"head_hash": "a" * 65}, {"head_hash": "a" * 64 + "\n"},
+], ids=lambda values: repr(values)[:30])
+def test_the_service_signs_no_checkpoint_of_another_shape(values):
+    arguments = {"audience": "org:1", "head_id": 1, "head_hash": "a" * 64, "entries": 1, **values}
+    service = get_attestation_service()
+
+    with pytest.raises(ValueError):
+        service.create_checkpoint_attestation(**arguments)
