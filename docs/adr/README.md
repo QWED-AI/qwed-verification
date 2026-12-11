@@ -14,6 +14,7 @@ Read in order; each builds on the previous.
 | [ADR-003](ADR-003-truth-vs-admission.md) | Truth vs Admission | Accepted |
 | [ADR-004](ADR-004-formalization-boundary.md) | The Formalization Boundary | Accepted |
 | [ADR-005](ADR-005-root-of-trust.md) | Root of Trust | Proposed |
+| [ADR-006](ADR-006-proof-ref-versioned-commitment.md) | proof_ref Is a Versioned Evidence Commitment | Accepted |
 
 ## Core vocabulary (frozen)
 
@@ -23,5 +24,5 @@ Read in order; each builds on the previous.
 - **VERIFIED / UNVERIFIABLE / BLOCKED** — the tri-state verdict.
 - **Truth vs Admission** — VERIFIED is a truth guarantee, not a safe-to-run permit.
 - **Formalization** — the NL→formal mapping; exposed but never verified.
-- **proof_ref** — an evidence commitment, not a mathematical proof.
+- **proof_ref** — an evidence commitment, not a mathematical proof. Versioned: a commitment under a named encoding, not a permanent identifier (ADR-006).
 - **Admission** — the separate safe-to-run decision.
