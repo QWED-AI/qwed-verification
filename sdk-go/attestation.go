@@ -120,6 +120,43 @@ func KeyFetchRefusal(baseURL string) error {
 	return ErrInsecureKeyFetch
 }
 
+// checkTimes checks expiry and nbf at the current time, or, with opts.At,
+// the token as it stood then (#578). As RFC 7519, PyJWT and the TypeScript
+// SDK: expired once the time reaches exp, and not valid while it is before
+// an nbf the token carries. The leeway counts in full, a fraction of a
+// second included.
+func checkTimes(claims *AttestationClaims, current time.Time, opts AttestationOptions) error {
+	// A negative leeway would narrow the bounds it is documented to widen
+	// (CodeAnt); the other SDKs refuse one too.
+	if opts.Leeway < 0 {
+		return rejected("leeway must not be negative")
+	}
+	if opts.At.IsZero() {
+		if !current.Before(time.Unix(claims.Expiry, 0).Add(opts.Leeway)) {
+			return rejected("attestation has expired")
+		}
+		if claims.NotBefore != nil && current.Add(opts.Leeway).Before(time.Unix(*claims.NotBefore, 0)) {
+			return rejected("attestation is not yet valid (nbf)")
+		}
+		return nil
+	}
+	at := opts.At
+	// The leeway widens the token's bounds, not this one.
+	if at.After(current) {
+		return rejected("the time to verify at is in the future")
+	}
+	if time.Unix(claims.IssuedAt, 0).After(at.Add(opts.Leeway)) {
+		return rejected("attestation was issued after that time")
+	}
+	if claims.NotBefore != nil && time.Unix(*claims.NotBefore, 0).After(at.Add(opts.Leeway)) {
+		return rejected("attestation was not yet valid at that time (nbf)")
+	}
+	if !at.Before(time.Unix(claims.Expiry, 0).Add(opts.Leeway)) {
+		return rejected("attestation had expired at that time")
+	}
+	return nil
+}
+
 func rejected(reason string) error {
 	return fmt.Errorf("%w: %s", ErrAttestation, reason)
 }
@@ -212,6 +249,11 @@ type AttestationOptions struct {
 	Audience string
 	// Now is the current time (tests); time.Now when nil.
 	Now func() time.Time
+	// At, when not zero and not after now, checks the token as it stood
+	// then instead of now: issued by then and not yet expired then (#578).
+	// For a token kept with a record, at the record's time, once it has
+	// expired; the key that signed it must still be in the JWKS given.
+	At time.Time
 }
 
 // StatementHash is the query_hash a token carries for statement.
@@ -424,15 +466,8 @@ func VerifyAttestation(token string, jwks *JWKS, proofRef string, opts Attestati
 	if opts.Now != nil {
 		now = opts.Now
 	}
-	// As RFC 7519, PyJWT and the TypeScript SDK: expired once now reaches
-	// exp, and not valid while now is before an nbf the token carries. The
-	// leeway counts in full, a fraction of a second included.
-	current := now()
-	if !current.Before(time.Unix(claims.Expiry, 0).Add(opts.Leeway)) {
-		return nil, rejected("attestation has expired")
-	}
-	if claims.NotBefore != nil && current.Add(opts.Leeway).Before(time.Unix(*claims.NotBefore, 0)) {
-		return nil, rejected("attestation is not yet valid (nbf)")
+	if err := checkTimes(&claims, now(), opts); err != nil {
+		return nil, err
 	}
 	// A format this client does not know is refused (#736), and a 1.1 token
 	// says which QWED version decided it (#734).

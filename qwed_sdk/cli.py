@@ -2457,10 +2457,23 @@ def _context_attestation_options(command):
         help="QWED server URL whose keys (/.well-known/jwks.json) verify the attestation. "
              "https, or http on this machine: keys are not fetched over plain http from another.",
     )(command)
+    command = click.option(
+        "--at", "at", default=None, callback=_parse_at,
+        help="Check the attestation at this time (the record's), not now: Unix seconds or ISO 8601 with offset.",
+    )(command)
     return click.option(
         "--jwks-file", default=None, type=click.Path(exists=True, dir_okay=False),
         help="JWKS file whose keys verify the attestation, for offline or pinned keys.",
     )(command)
+
+
+def _parse_at(_ctx, _param, value: Optional[str]) -> Any:
+    from qwed_sdk.attestation import TIME_FORMAT_HELP, parse_time
+
+    try:
+        return None if value is None else parse_time(value)
+    except ValueError:
+        raise click.BadParameter(TIME_FORMAT_HELP) from None
 
 
 def _names_a_host(server: str) -> bool:
@@ -2475,10 +2488,12 @@ def _names_a_host(server: str) -> bool:
 
 def _context_attestation_refusal(
     document: Any, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str] = None,
+    at: Any = None,
 ) -> Optional[str]:
     """Why ``document``'s attestation is refused, or None if it verifies
     with the keys given, names ``issuer`` (the default one when None) and
-    signs this document (spec v1.1 section 4)."""
+    signs this document (spec v1.1 section 4), now or, given ``at``, at that
+    time (#578)."""
     import httpx
 
     from qwed_sdk.attestation import (
@@ -2515,7 +2530,7 @@ def _context_attestation_refusal(
     except (OSError, ValueError, httpx.HTTPError, httpx.InvalidURL, RecursionError):
         return "attestation_keys_unavailable"
     try:
-        verify_document_attestation(document, jwks, issuer=DEFAULT_ISSUER if issuer is None else issuer)
+        verify_document_attestation(document, jwks, issuer=DEFAULT_ISSUER if issuer is None else issuer, at=at)
     except AttestationError:
         return "attestation_invalid"
     return None
@@ -2545,6 +2560,7 @@ def _load_context_document(path: str, failure: Dict[str, Any]) -> Any:
 @_context_attestation_options
 def context_validate(
     path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
+    at: Any,
 ):
     """Validate a Verification Context document.
 
@@ -2558,7 +2574,7 @@ def context_validate(
 
     _check_key_options(jwks_file, server)
     document = _load_context_document(path, {"valid": False})
-    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server, issuer)):
+    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server, issuer, at)):
         click.echo(json.dumps({"valid": False, "error": refusal}, indent=2))
         raise SystemExit(1)
     try:
@@ -2574,6 +2590,7 @@ def context_validate(
 @_context_attestation_options
 def context_resolve(
     path: str, jwks_file: Optional[str], server: Optional[str], issuer: Optional[str], require_attestation: bool,
+    at: Any,
 ):
     """Resolve the proof_ref commitment for a Verification Context document.
 
@@ -2584,7 +2601,7 @@ def context_resolve(
 
     _check_key_options(jwks_file, server)
     document = _load_context_document(path, {"resolved": False})
-    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server, issuer)):
+    if require_attestation and (refusal := _context_attestation_refusal(document, jwks_file, server, issuer, at)):
         click.echo(json.dumps({"resolved": False, "error": refusal}, indent=2))
         raise SystemExit(1)
     click.echo(json.dumps({"resolved": resolve_document_proof_ref(document)}, indent=2))

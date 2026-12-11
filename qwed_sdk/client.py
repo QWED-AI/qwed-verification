@@ -21,6 +21,7 @@ from qwed_sdk.attestation import (
     InsecureKeyFetchError,
     KeyMismatchError,
     KeysUnavailableError,
+    archive_time,
     check_admission,
     document_attestation,
     key_fetch_refusal,
@@ -48,6 +49,27 @@ _JWKS_MIN_REFRESH_SECONDS = 30.0
 # one whose attestation does not verify or is not this document's.
 ATTESTATION_REQUIRED = "attestation_required"
 ATTESTATION_INVALID = "attestation_invalid"
+
+
+def _document_request(document: Dict[str, Any], require_attestation: bool, at: Any) -> Dict[str, Any]:
+    """The body of /verification-context/validate and /resolve; ``at`` as
+    Unix seconds, where given and an attestation is checked (#578): the
+    server reads it only then."""
+    body: Dict[str, Any] = {"document": document, "require_attestation": require_attestation}
+    if at is not None and require_attestation:
+        body["at"] = _sent_seconds(at)
+    return body
+
+
+def _sent_seconds(at: Any) -> float:
+    """``at`` as the JSON number the server receives. The document is checked
+    locally at this same value, so the client and the server judge one time,
+    not one each side of a rounding (CodeRabbit). A time no float holds is
+    refused, not raised as OverflowError (Gitar)."""
+    try:
+        return float(archive_time(at))
+    except OverflowError:
+        raise AttestationError("the time to verify at must be Unix seconds or an aware datetime") from None
 
 
 def _require_document_attestation(document: Any) -> None:
@@ -221,6 +243,7 @@ class QWEDClient:
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
         audience: Optional[str] = None,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation against this server's keys and
         return its claims; raise qwed_sdk.attestation.AttestationError if it
@@ -234,14 +257,16 @@ class QWEDClient:
         decided by an older QWED version, or one that signs no version
         (#734). ``audience``, when given ("org:" and your organisation's
         number), refuses a token issued for another organisation, or one
-        that names none. To verify against keys you pinned, use
-        qwed_sdk.attestation.verify_attestation with your JWKS.
+        that names none. ``at``, when given, checks the token as it stood
+        at that time, not now (#578): see
+        qwed_sdk.attestation.verify_attestation. To verify against keys you
+        pinned, use qwed_sdk.attestation.verify_attestation with your JWKS.
         """
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
             issuer=self.issuer if issuer is None else issuer,
-            min_verifier_version=min_verifier_version, audience=audience,
+            min_verifier_version=min_verifier_version, audience=audience, at=at,
         )
         jwks = self.get_jwks()
         try:
@@ -341,6 +366,7 @@ class QWEDClient:
         *,
         issuer: Optional[str] = None,
         leeway: int = 0,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify a Verification Context document's ``attestation`` against
         this server's keys and return its claims; raise
@@ -351,6 +377,7 @@ class QWEDClient:
         _require_document_attestation(document)
         verify = functools.partial(
             verify_document_attestation, document, leeway=leeway, issuer=self.issuer if issuer is None else issuer,
+            at=at,
         )
         jwks = self.get_jwks()
         try:
@@ -362,14 +389,14 @@ class QWEDClient:
                 raise
             return verify(newer)
 
-    def _document_refusal(self, document: Dict[str, Any]) -> Optional[str]:
+    def _document_refusal(self, document: Dict[str, Any], at: Any = None) -> Optional[str]:
         """The error to report for a document whose attestation is required,
         or None if it verifies. Keys that cannot be fetched decide nothing,
         so KeysUnavailableError is raised, not reported as invalid."""
         if document_attestation(document) is None:
             return ATTESTATION_REQUIRED
         try:
-            self.verify_document_attestation(document)
+            self.verify_document_attestation(document, at=None if at is None else _sent_seconds(at))
         except KeysUnavailableError:
             raise
         except AttestationError:
@@ -377,7 +404,7 @@ class QWEDClient:
         return None
 
     def validate_verification_context(
-        self, document: Dict[str, Any], require_attestation: bool = True,
+        self, document: Dict[str, Any], require_attestation: bool = True, at: Any = None,
     ) -> Dict[str, Any]:
         """Validate a Verification Context document against its schema.
 
@@ -387,18 +414,20 @@ class QWEDClient:
         "attestation_required"}``; one whose attestation does not verify or
         is not this document's, ``"attestation_invalid"``. Pass
         ``require_attestation=False`` to validate the schema alone, as for a
-        v1.0 document built locally.
+        v1.0 document built locally. ``at``, when given, checks the
+        attestation at that time instead of now, here and on the server
+        (#578): see qwed_sdk.attestation.verify_document_attestation.
         """
-        if require_attestation and (refusal := self._document_refusal(document)) is not None:
+        if require_attestation and (refusal := self._document_refusal(document, at)) is not None:
             return {"valid": False, "error": refusal}
         return self._request(
             "POST",
             "/verification-context/validate",
-            json={"document": document, "require_attestation": require_attestation},
+            json=_document_request(document, require_attestation, at),
         )
 
     def resolve_verification_context(
-        self, document: Dict[str, Any], require_attestation: bool = True,
+        self, document: Dict[str, Any], require_attestation: bool = True, at: Any = None,
     ) -> Dict[str, Any]:
         """Resolve the proof_ref commitment for a Verification Context document.
 
@@ -409,12 +438,12 @@ class QWEDClient:
         issued the document. Pass ``require_attestation=False`` to resolve
         the commitment alone.
         """
-        if require_attestation and (refusal := self._document_refusal(document)) is not None:
+        if require_attestation and (refusal := self._document_refusal(document, at)) is not None:
             return {"resolved": False, "error": refusal}
         return self._request(
             "POST",
             "/verification-context/resolve",
-            json={"document": document, "require_attestation": require_attestation},
+            json=_document_request(document, require_attestation, at),
         )
 
     def verify(
@@ -804,13 +833,14 @@ class QWEDAsyncClient:
         leeway: int = 0,
         min_verifier_version: Optional[str] = None,
         audience: Optional[str] = None,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify an answer's attestation; see QWEDClient.verify_attestation."""
         token, proof_ref, admission = _attestation_of(result)
         verify = functools.partial(
             verify_attestation, token, proof_ref=proof_ref, query=query, leeway=leeway,
             issuer=self.issuer if issuer is None else issuer,
-            min_verifier_version=min_verifier_version, audience=audience,
+            min_verifier_version=min_verifier_version, audience=audience, at=at,
         )
         jwks = await self.get_jwks()
         try:
@@ -915,12 +945,14 @@ class QWEDAsyncClient:
         *,
         issuer: Optional[str] = None,
         leeway: int = 0,
+        at: Any = None,
     ) -> Dict[str, Any]:
         """Verify a Verification Context document's attestation; see
         QWEDClient.verify_document_attestation."""
         _require_document_attestation(document)
         verify = functools.partial(
             verify_document_attestation, document, leeway=leeway, issuer=self.issuer if issuer is None else issuer,
+            at=at,
         )
         jwks = await self.get_jwks()
         try:
@@ -931,12 +963,12 @@ class QWEDAsyncClient:
                 raise
             return verify(newer)
 
-    async def _document_refusal(self, document: Dict[str, Any]) -> Optional[str]:
+    async def _document_refusal(self, document: Dict[str, Any], at: Any = None) -> Optional[str]:
         """See QWEDClient._document_refusal."""
         if document_attestation(document) is None:
             return ATTESTATION_REQUIRED
         try:
-            await self.verify_document_attestation(document)
+            await self.verify_document_attestation(document, at=None if at is None else _sent_seconds(at))
         except KeysUnavailableError:
             raise
         except AttestationError:
@@ -944,29 +976,29 @@ class QWEDAsyncClient:
         return None
 
     async def validate_verification_context(
-        self, document: Dict[str, Any], require_attestation: bool = True,
+        self, document: Dict[str, Any], require_attestation: bool = True, at: Any = None,
     ) -> Dict[str, Any]:
         """Validate a Verification Context document; see
         QWEDClient.validate_verification_context."""
-        if require_attestation and (refusal := await self._document_refusal(document)) is not None:
+        if require_attestation and (refusal := await self._document_refusal(document, at)) is not None:
             return {"valid": False, "error": refusal}
         return await self._request(
             "POST",
             "/verification-context/validate",
-            json={"document": document, "require_attestation": require_attestation},
+            json=_document_request(document, require_attestation, at),
         )
 
     async def resolve_verification_context(
-        self, document: Dict[str, Any], require_attestation: bool = True,
+        self, document: Dict[str, Any], require_attestation: bool = True, at: Any = None,
     ) -> Dict[str, Any]:
         """Resolve a Verification Context document's proof_ref; see
         QWEDClient.resolve_verification_context."""
-        if require_attestation and (refusal := await self._document_refusal(document)) is not None:
+        if require_attestation and (refusal := await self._document_refusal(document, at)) is not None:
             return {"resolved": False, "error": refusal}
         return await self._request(
             "POST",
             "/verification-context/resolve",
-            json={"document": document, "require_attestation": require_attestation},
+            json=_document_request(document, require_attestation, at),
         )
 
     async def verify(

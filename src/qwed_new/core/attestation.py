@@ -15,6 +15,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import stat
@@ -389,6 +390,33 @@ class IssuerKeyPair:
 # The admission decisions a token can sign as qwed.admission (#321), the
 # values of diagnostics.AdmissionDecision.
 ADMISSION_CLAIMS = frozenset({"ADMIT", "BLOCKED"})
+
+
+def _valid_now_or_at(claims: Dict[str, Any], at: Any) -> bool:
+    """True without ``at`` (PyJWT checked expiry and nbf now); else ``_valid_at``."""
+    return at is None or _valid_at(claims, at)
+
+
+def _valid_at(claims: Dict[str, Any], at: Any) -> bool:
+    """Whether verified ``claims`` were valid at ``at`` (Unix seconds), a
+    time not after now: issued by then, valid by then (nbf, where there is
+    one), not yet expired then (#578)."""
+    if not _is_seconds(at) or at > time.time():
+        return False
+    issued, expires, not_before = claims.get("iat"), claims.get("exp"), claims.get("nbf")
+    if not _is_seconds(issued) or not _is_seconds(expires):
+        return False
+    if not_before is not None and (not _is_seconds(not_before) or not_before > at):
+        return False
+    return issued <= at < expires
+
+
+def _is_seconds(value: Any) -> bool:
+    """An int, or a finite float: math.isfinite would raise OverflowError
+    for an int too large for a float."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _is_proof_hash(value: Any) -> bool:
@@ -856,6 +884,7 @@ class AttestationService:
         jwt_token: str,
         trusted_issuers: Optional[List[str]] = None,
         token_type: str = TOKEN_TYPE,
+        at: Optional[int] = None,
     ) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
         """
         Verify an attestation JWT.
@@ -866,6 +895,11 @@ class AttestationService:
             token_type:       The typ its verified header must have: a
                               verdict's token by default, or
                               CONTEXT_TOKEN_TYPE for a document's (#319).
+            at:               Unix seconds, not after now: check the token
+                              as it stood then instead of now, issued by
+                              then and not yet expired then (#578), for a
+                              token kept with a record. The key that signed
+                              it must still be this service's.
 
         Returns:
             Tuple of (is_valid, claims, error_message).
@@ -909,9 +943,17 @@ class AttestationService:
                 jwt_token,
                 public_key,
                 algorithms=algorithms_of(token_type),
-                options={"verify_signature": True, "verify_exp": True, "require": ["iss", "sub", "iat", "exp", "jti"]},
+                options={
+                    "verify_signature": True,
+                    "verify_exp": at is None,
+                    "verify_nbf": at is None,
+                    "require": ["iss", "sub", "iat", "exp", "jti"],
+                },
             )
             claims = decoded["payload"]
+            if not _valid_now_or_at(claims, at):
+                logger.debug("Attestation not valid at the time asked (verified)")
+                return False, None, _GENERIC_REJECTION_MSG
 
             # The verified header says which kind of token this is: a
             # document's token is not a verdict's, nor the reverse (#319).
@@ -935,20 +977,7 @@ class AttestationService:
                 logger.debug("Attestation naming another key rejected (verified)")
                 return False, None, _GENERIC_REJECTION_MSG
 
-            # Now verified: apply issuer authorization. External issuers have no
-            # key resolution implemented (#275) — silent generic, never enumerate.
-            if claims.get("iss") != self.issuer_did:
-                logger.debug("Attestation issuer not supported (verified)")
-                return False, None, _GENERIC_REJECTION_MSG
-
-            if claims.get("iss") not in trusted_issuers:
-                logger.debug("Untrusted issuer (verified)")
-                return False, None, _GENERIC_REJECTION_MSG
-
-            # Check revocation
-            jti = claims.get("jti")
-            if jti in self._revoked_attestations:
-                logger.debug("Revoked attestation jti=%s rejected", jti)
+            if not self._issued_here_and_not_revoked(claims, trusted_issuers):
                 return False, None, _GENERIC_REJECTION_MSG
 
             return True, claims, None
@@ -964,6 +993,22 @@ class AttestationService:
             # malformed token, not the server's failure (#523 review).
             logger.debug("Attestation header too deeply nested (silent)")
             return False, None, _GENERIC_REJECTION_MSG
+
+    def _issued_here_and_not_revoked(self, claims: Dict[str, Any], trusted_issuers: List[str]) -> bool:
+        """Verified ``claims``: issuer authorization, then revocation.
+        External issuers have no key resolution implemented (#275), so the
+        refusal is the silent generic one, never enumerated."""
+        if claims.get("iss") != self.issuer_did:
+            logger.debug("Attestation issuer not supported (verified)")
+            return False
+        if claims.get("iss") not in trusted_issuers:
+            logger.debug("Untrusted issuer (verified)")
+            return False
+        jti = claims.get("jti")
+        if jti in self._revoked_attestations:
+            logger.debug("Revoked attestation jti=%s rejected", jti)
+            return False
+        return True
 
     def revoke_attestation(self, attestation_id: str) -> bool:
         """Revoke an attestation by ID, in this service only.

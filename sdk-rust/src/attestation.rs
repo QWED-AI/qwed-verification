@@ -196,6 +196,11 @@ pub struct AttestationOptions {
     /// have been issued for (#734). A token that names no audience is
     /// refused.
     pub audience: Option<String>,
+    /// When set, not after now: check the token as it stood then instead of
+    /// now, issued by then and not yet expired then (#578). For a token kept
+    /// with a record, at the record's time, once it has expired; the key that
+    /// signed it must still be in the JWKS given.
+    pub at: Option<SystemTime>,
 }
 
 impl AttestationOptions {
@@ -225,6 +230,12 @@ impl AttestationOptions {
     /// Verify as at `now` instead of the system clock.
     pub fn now(mut self, now: SystemTime) -> Self {
         self.now = Some(now);
+        self
+    }
+
+    /// Check the token as it stood at `at`, a time not after now (#578).
+    pub fn at(mut self, at: SystemTime) -> Self {
+        self.at = Some(at);
         self
     }
 
@@ -379,6 +390,48 @@ fn verifying_key(jwk: &Jwk) -> Result<VerifyingKey, AttestationError> {
 
 const NANOS: i128 = 1_000_000_000;
 
+/// Expiry and `nbf` at the current time, or, with `options.at`, the token as
+/// it stood then (#578). As RFC 7519, PyJWT and the other SDKs: expired once
+/// the time reaches exp, and not valid while it is before an nbf the token
+/// carries. The leeway counts in full, a fraction of a second included.
+fn check_times(
+    claims: &AttestationClaims,
+    options: &AttestationOptions,
+) -> Result<(), AttestationError> {
+    let now = unix_nanos(options.now.unwrap_or_else(SystemTime::now));
+    let leeway = options.leeway.as_nanos() as i128;
+    let Some(at) = options.at else {
+        if now >= i128::from(claims.exp) * NANOS + leeway {
+            return Err(rejected("attestation has expired"));
+        }
+        if claims
+            .nbf
+            .is_some_and(|nbf| now + leeway < i128::from(nbf) * NANOS)
+        {
+            return Err(rejected("attestation is not yet valid (nbf)"));
+        }
+        return Ok(());
+    };
+    let at = unix_nanos(at);
+    // The leeway widens the token's bounds, not this one.
+    if at > now {
+        return Err(rejected("the time to verify at is in the future"));
+    }
+    if i128::from(claims.iat) * NANOS > at + leeway {
+        return Err(rejected("attestation was issued after that time"));
+    }
+    if claims
+        .nbf
+        .is_some_and(|nbf| i128::from(nbf) * NANOS > at + leeway)
+    {
+        return Err(rejected("attestation was not yet valid at that time (nbf)"));
+    }
+    if at >= i128::from(claims.exp) * NANOS + leeway {
+        return Err(rejected("attestation had expired at that time"));
+    }
+    Ok(())
+}
+
 /// `time` in nanoseconds since the Unix epoch.
 fn unix_nanos(time: SystemTime) -> i128 {
     match time.duration_since(UNIX_EPOCH) {
@@ -446,20 +499,7 @@ pub fn verify_attestation(
     if claims.iss != issuer {
         return Err(rejected("claims do not verify (issuer differs)"));
     }
-    // As RFC 7519, PyJWT and the other SDKs: expired once now reaches exp,
-    // and not valid while now is before an nbf the token carries. The leeway
-    // counts in full, a fraction of a second included.
-    let now = unix_nanos(options.now.unwrap_or_else(SystemTime::now));
-    let leeway = options.leeway.as_nanos() as i128;
-    if now >= i128::from(claims.exp) * NANOS + leeway {
-        return Err(rejected("attestation has expired"));
-    }
-    if claims
-        .nbf
-        .is_some_and(|nbf| now + leeway < i128::from(nbf) * NANOS)
-    {
-        return Err(rejected("attestation is not yet valid (nbf)"));
-    }
+    check_times(&claims, options)?;
     // A format this client does not know is refused (#736), and a 1.1 token
     // says which QWED version decided it (#734).
     match claims.qwed.version.as_deref() {

@@ -30,6 +30,41 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Added
 
+- **A token kept with a record can be checked after it has expired
+  (#578).** Attestations live for 24 hours by default and 30 days at most,
+  and every check refused an expired one, so a token stored with an audit
+  row stopped verifying long before the row was read, even with the key
+  that signed it.
+  - The server's `verify_attestation`, the Python SDK's `verify_attestation`
+    and `verify_document_attestation` (and the clients' methods), the
+    TypeScript SDK's `verifyAttestation`, the Go SDK's `VerifyAttestation`
+    and the Rust SDK's `verify_attestation` take a time to check the token
+    at: `at` (Unix seconds, or a timezone-aware `datetime` or a `Date`),
+    `AttestationOptions.At`, `AttestationOptions::at`, each kept as precise
+    as given. `qwed context validate` and `resolve` take `--at` (Unix
+    seconds, a fraction allowed, or an ISO 8601 time with its offset), and
+    so do `/verification-context/validate` and `/resolve` (`at` in the body,
+    a number) and the Python clients' `validate_verification_context` and
+    `resolve_verification_context`, which check it locally and send it.
+  - At that time the token must have been issued (`iat`), valid (`nbf`,
+    where it has one) and not yet expired (`exp`), each widened by the
+    leeway; and the time cannot be later than now, whatever the leeway. The
+    signature, key, issuer, format and what the token binds are checked as
+    without it. Check a stored token at its row's time, which the audit
+    chain covers, never at a time the token or its holder gives.
+  - Changed for callers that do not pass a time either: a leeway that is
+    not a finite, non-negative number of seconds a float can hold is
+    refused by the Python and TypeScript SDKs (a NaN leeway made every time
+    check pass), a negative one by the Go SDK, and a `now` that is not a
+    finite number by the TypeScript SDK.
+  - The key that signed it must still be in the JWKS given: run the server
+    with a configured signing key (`QWED_SIGNING_KEY`, the same on every
+    replica), since an ephemeral one is replaced on every restart, and save
+    its JWKS before rotating it. The four SDK READMEs say so.
+  - The Python SDK compares these times exactly (as fractions), so no
+    rounding moves a time across a bound and no number too large for a
+    float raises; `--at` keeps up to nine decimal places as written.
+
 - **An audit row stores what its `proof_ref` is the hash of (#578).** A row
   stored the result, with its `proof_ref`, but not the evidence the
   `proof_ref` is the SHA-256 of, so the `proof_ref` could not be rebuilt

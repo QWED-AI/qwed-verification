@@ -591,6 +591,49 @@ fn a_token_of_another_format_is_refused_though_its_signature_is_good() {
 }
 
 #[test]
+fn a_token_kept_with_a_record_is_checked_at_that_time() {
+    // #578: issued by then, not yet expired then, and not later than now.
+    let (signing, jwks) = key("genuine", KID);
+    let issued = now() - 3 * 86_400;
+    let mut old = claims();
+    old["iat"] = json!(issued);
+    old["exp"] = json!(issued + 86_400);
+    let token = sign(&signing, &header(), &old, false);
+    let at = |seconds: i64| UNIX_EPOCH + Duration::from_secs(seconds as u64);
+    let verify = |options: &AttestationOptions| verify_attestation(&token, &jwks, PROOF, options);
+
+    assert!(verify(&AttestationOptions::new()).is_err(), "expired now");
+    for seconds in [issued + 60, issued, issued + 86_399] {
+        assert!(verify(&AttestationOptions::new().at(at(seconds))).is_ok(), "{seconds}");
+    }
+    for seconds in [issued - 1, issued + 86_400, now() + 3_600] {
+        assert!(verify(&AttestationOptions::new().at(at(seconds))).is_err(), "{seconds}");
+    }
+    let with_leeway = AttestationOptions::new()
+        .at(at(issued - 5))
+        .leeway(Duration::from_secs(5));
+    assert!(verify(&with_leeway).is_ok());
+    // Half a second ahead is still the future (CodeRabbit: flooring to whole
+    // seconds let it pass). A token that verifies, and a now 200 ms into its
+    // second, so flooring `at` would land it at or before now.
+    let current = sign(&signing, &header(), &claims(), false);
+    let frozen = UNIX_EPOCH + Duration::from_secs(now() as u64) + Duration::from_millis(200);
+    let ahead = AttestationOptions::new()
+        .now(frozen)
+        .at(frozen + Duration::from_millis(500));
+    rejected(
+        verify_attestation(&current, &jwks, PROOF, &ahead),
+        "in the future",
+    );
+
+    let mut not_before = old.clone();
+    not_before["nbf"] = json!(issued + 100);
+    let token = sign(&signing, &header(), &not_before, false);
+    let options = AttestationOptions::new().at(at(issued + 50));
+    assert!(verify_attestation(&token, &jwks, PROOF, &options).is_err());
+}
+
+#[test]
 fn the_claims_name_the_proof_encoding_where_the_token_does() {
     // #578: how qwed.proof_hash was computed; absent in earlier tokens.
     let (signing, jwks) = key("genuine", KID);

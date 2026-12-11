@@ -532,6 +532,47 @@ describe('the attested admission (#321)', () => {
             .rejects.toThrow(/format this client does not know/);
     });
 
+    it('checks a token kept with a record at that time, after it has expired (#578)', async () => {
+        const { privateKey, jwks } = await keyPair();
+        const issued = Math.floor(Date.now() / 1000) - 3 * 86400;
+        const token = await sign(privateKey, await claims({ iat: issued, exp: issued + 86400 }));
+        const at = (seconds: number | Date) => verifyAttestation(token, jwks, { proofRef: PROOF, at: seconds });
+
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF })).rejects.toThrow(/has expired/);
+        expect((await at(issued + 60)).qwed.proof_hash).toBe(PROOF);
+        expect((await at(new Date((issued + 60) * 1000))).qwed.proof_hash).toBe(PROOF);
+        await at(issued);
+        await at(issued + 86399);
+        await expect(at(issued - 1)).rejects.toThrow(/issued after that time/);
+        await expect(at(issued + 86400)).rejects.toThrow(/had expired at that time/);
+        await expect(at(Math.floor(Date.now() / 1000) + 3600)).rejects.toThrow(/in the future/);
+        await expect(at(Number.NaN)).rejects.toThrow(/time to verify at/);
+        await expect(at(new Date(Number.NaN))).rejects.toThrow(/time to verify at/);
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: issued - 5, leewaySeconds: 5 }))
+            .resolves.toBeDefined();
+        const now = Math.floor(Date.now() / 1000);
+        await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: now + 0.5, now }))
+            .rejects.toThrow(/in the future/);
+        // A NaN now would make every comparison false, so pass (CodeAnt).
+        for (const badNow of [Number.NaN, Number.POSITIVE_INFINITY]) {
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: issued + 60, now: badNow }))
+                .rejects.toThrow(/now must be/);
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, now: badNow })).rejects.toThrow(/now must be/);
+        }
+        // The current instant, a fraction into its second, is not the future (Gitar).
+        const fresh = await sign(privateKey, await claims({ iat: now - 1 }));
+        await expect(verifyAttestation(fresh, jwks, { proofRef: PROOF, at: new Date() })).resolves.toBeDefined();
+        for (const leewaySeconds of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, at: issued + 60, leewaySeconds }))
+                .rejects.toThrow(/leewaySeconds/);
+            await expect(verifyAttestation(token, jwks, { proofRef: PROOF, leewaySeconds }))
+                .rejects.toThrow(/leewaySeconds/);
+        }
+        const notBefore = await sign(privateKey, await claims({ iat: issued, nbf: issued + 100, exp: issued + 86400 }));
+        await expect(verifyAttestation(notBefore, jwks, { proofRef: PROOF, at: issued + 50 }))
+            .rejects.toThrow(/not yet valid at that time/);
+    });
+
     it('reads the proof encoding a token names', async () => {
         // #578: how qwed.proof_hash was computed; absent in earlier tokens.
         const { privateKey, jwks } = await keyPair();

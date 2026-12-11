@@ -194,6 +194,51 @@ export interface VerifyAttestationOptions {
     leewaySeconds?: number;
     /** The current time in seconds (tests). */
     now?: number;
+    /**
+     * When given (Unix seconds, or a Date), not after now: check the token as
+     * it stood then instead of now, issued by then and not yet expired then
+     * (#578). For a token kept with a record, at the record's time, once it
+     * has expired; the key that signed it must still be in the JWKS given.
+     */
+    at?: number | Date;
+}
+
+/** `at` as Unix seconds, as precise as given, or an AttestationError for anything else. */
+function archiveTime(at: unknown): number {
+    const seconds = at instanceof Date ? at.getTime() / 1000 : at;
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
+        throw new AttestationError('the time to verify at must be Unix seconds or a Date');
+    }
+    return seconds;
+}
+
+/**
+ * As the Python SDK's check_times_at (#578): the claims were valid at `at`,
+ * a time not after now: issued by then, valid by then (nbf, where there is
+ * one), and not yet expired then. `leeway` widens each bound.
+ */
+function checkTimesAt(claims: Record<string, unknown>, at: number, leeway: number, now: number): void {
+    // The leeway widens the token's bounds, not this one.
+    if (at > now) {
+        throw new AttestationError('the time to verify at is in the future');
+    }
+    const { iat, exp, nbf } = claims;
+    if (!isSeconds(iat) || !isSeconds(exp) || (nbf !== undefined && !isSeconds(nbf))) {
+        throw new AttestationError('attestation signature or claims do not verify');
+    }
+    if (iat > at + leeway) {
+        throw new AttestationError('attestation was issued after that time');
+    }
+    if (nbf !== undefined && (nbf as number) > at + leeway) {
+        throw new AttestationError('attestation was not yet valid at that time (nbf)');
+    }
+    if (at >= exp + leeway) {
+        throw new AttestationError('attestation had expired at that time');
+    }
+}
+
+function isSeconds(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value);
 }
 
 type Subtle = typeof globalThis.crypto.subtle;
@@ -344,13 +389,27 @@ export async function verifyAttestation(
     }
     const now = options.now ?? Math.floor(Date.now() / 1000);
     const leeway = options.leewaySeconds ?? 0;
-    // As RFC 7519 and PyJWT: expired once now reaches exp, and not valid
-    // while now is before an nbf the token carries.
-    if (typeof claims.exp !== 'number' || now >= claims.exp + leeway) {
-        throw new AttestationError('attestation has expired');
+    // A NaN now would make every time comparison false, so pass (CodeAnt).
+    if (options.now !== undefined && (typeof options.now !== 'number' || !Number.isFinite(options.now))) {
+        throw new AttestationError('now must be a finite number of seconds');
     }
-    if (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || now + leeway < claims.nbf)) {
-        throw new AttestationError('attestation is not yet valid (nbf)');
+    // A NaN or infinite leeway would make every time check pass.
+    if (typeof leeway !== 'number' || !Number.isFinite(leeway) || leeway < 0) {
+        throw new AttestationError('leewaySeconds must be a finite number of seconds, not negative');
+    }
+    if (options.at !== undefined) {
+        // Not floored: `at` keeps its fraction, so the time it is compared
+        // with must too (Gitar).
+        checkTimesAt(claims, archiveTime(options.at), leeway, options.now ?? Date.now() / 1000);
+    } else {
+        // As RFC 7519 and PyJWT: expired once now reaches exp, and not valid
+        // while now is before an nbf the token carries.
+        if (typeof claims.exp !== 'number' || now >= claims.exp + leeway) {
+            throw new AttestationError('attestation has expired');
+        }
+        if (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || now + leeway < claims.nbf)) {
+            throw new AttestationError('attestation is not yet valid (nbf)');
+        }
     }
 
     const qwed = claims.qwed as

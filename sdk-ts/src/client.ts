@@ -205,13 +205,16 @@ export class QWEDClient {
      * this answer's: its `proof_ref`, and the `admission` it carries, which
      * the token must sign (none if it carries none, #321). `query`, when
      * given, must be the statement the verdict
-     * covers. To verify against keys you pinned, call `verifyAttestation`
-     * with your JWKS.
+     * covers. `options.at` checks the token as it stood at that time (#578);
+     * see `verifyAttestation`. To verify against keys you pinned, call
+     * `verifyAttestation` with your JWKS.
      */
     async verifyAttestation(
         result: Pick<VerificationResponse, 'attestation' | 'proof_ref' | 'admission'>,
         query?: string,
-        options: { issuer?: string; leewaySeconds?: number; minVerifierVersion?: string; audience?: string } = {},
+        options: {
+            issuer?: string; leewaySeconds?: number; minVerifierVersion?: string; audience?: string; at?: number | Date;
+        } = {},
     ): Promise<AttestationClaims> {
         // A missing token or proof_ref is an AttestationError, not a network
         // error from the key fetch.
@@ -223,6 +226,7 @@ export class QWEDClient {
             leewaySeconds: options.leewaySeconds,
             minVerifierVersion: options.minVerifierVersion,
             ...(options.audience !== undefined ? { audience: options.audience } : {}),
+            ...(options.at !== undefined ? { at: options.at } : {}),
         });
         const jwks = await this.getJwks();
         let claims: AttestationClaims;

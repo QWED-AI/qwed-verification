@@ -82,11 +82,14 @@ failure is returned to every caller for 30 seconds after the fetch ends,
 without another request (a token the cached keys do not verify gets it too),
 and keys past their five minutes are not used instead. To verify offline, or
 against keys you pinned, call `qwed::verify_attestation(token, &jwks,
-proof_ref, &options)` with the JWKS you hold (`options.admission(...)` checks
+proof_ref, &options)` with the JWKS you hold (`options.at(time)` checks a
+token kept with a record at that time, after it has expired; see below) (`options.admission(...)` checks
 the admission too; for an answer without one, `qwed::check_admission(&claims,
 None)` requires that the token signs none). A token says the server reached
 the verdict; whether to act on it is still `is_admitted()`. The checks use
 the RustCrypto `p256` crate.
+
+A token lives for 24 hours by default (30 days at most). To check one kept with a record after it has expired, give `options.at(time)`, the record's time: the token must have been issued by then and not yet expired then, and the time cannot be later than now; everything else is checked as usual. The leeway widens the token's bounds, as it does for the current time: a token that expired within the leeway of that time still verifies. Take the time from the record itself (an audit row's `timestamp`, which the audit chain covers), never from the token or from whoever hands it to you. The key that signed it must still be in the JWKS you give: run the server with a configured signing key (`QWED_SIGNING_KEY`, the same on every replica), since an ephemeral one is replaced on every restart, and save the server's JWKS before you rotate that key (#578).
 
 ## Verification Methods
 

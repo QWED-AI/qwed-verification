@@ -784,6 +784,68 @@ func TestVerifyAttestationRefusesATokenOfAnotherFormat(t *testing.T) {
 	mustReject(t, err, ErrAttestation, "format this client does not know")
 }
 
+func TestVerifyAttestationAtARecordsTime(t *testing.T) {
+	// #578: a token kept with a record is checked at that time, after it
+	// has expired: issued by then, not yet expired then, and not later than now.
+	key := newTestKey(t)
+	issued := time.Now().Unix() - 3*86400
+	token := sign(t, key.private, defaultHeader(), testClaims(map[string]interface{}{"iat": issued, "exp": issued + 86400}), false)
+	at := func(seconds int64, leeway time.Duration) error {
+		_, err := VerifyAttestation(token, key.jwks, testProof, AttestationOptions{At: time.Unix(seconds, 0), Leeway: leeway})
+		return err
+	}
+
+	if _, err := VerifyAttestation(token, key.jwks, testProof, AttestationOptions{}); !errors.Is(err, ErrAttestation) {
+		t.Fatalf("expired now: want a refusal, got %v", err)
+	}
+	for name, seconds := range map[string]int64{"a minute in": issued + 60, "at iat": issued, "its last second": issued + 86399} {
+		if err := at(seconds, 0); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	refused := map[string]int64{
+		"before iat": issued - 1, "at exp": issued + 86400, "in the future": time.Now().Unix() + 3600,
+	}
+	for name, seconds := range refused {
+		if err := at(seconds, 0); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("%s: want a refusal, got %v", name, err)
+		}
+	}
+	if err := at(issued-5, 5*time.Second); err != nil {
+		t.Fatalf("leeway: %v", err)
+	}
+	// A negative leeway is refused, with or without At (CodeAnt): here
+	// on tokens that verify with no leeway.
+	current := sign(t, key.private, defaultHeader(), testClaims(nil), false)
+	for name, check := range map[string]struct {
+		token string
+		opts  AttestationOptions
+	}{
+		"with At":    {token, AttestationOptions{At: time.Unix(issued+60, 0), Leeway: -time.Second}},
+		"without At": {current, AttestationOptions{Leeway: -time.Second}},
+	} {
+		if _, err := VerifyAttestation(check.token, key.jwks, testProof, check.opts); !errors.Is(err, ErrAttestation) {
+			t.Fatalf("negative leeway %s: want a refusal, got %v", name, err)
+		}
+	}
+	// Half a second ahead is still the future (CodeRabbit: truncating to
+	// whole seconds let it pass). A token that verifies, and a now 200 ms
+	// into its second, so truncating At would land it at or before now.
+	frozen := time.Unix(time.Now().Unix(), int64(200*time.Millisecond))
+	_, err := VerifyAttestation(current, key.jwks, testProof, AttestationOptions{
+		At: frozen.Add(500 * time.Millisecond), Now: func() time.Time { return frozen },
+	})
+	if !errors.Is(err, ErrAttestation) || !strings.Contains(err.Error(), "in the future") {
+		t.Fatalf("half a second ahead: want a refusal for the future, got %v", err)
+	}
+	notBefore := sign(t, key.private, defaultHeader(), testClaims(map[string]interface{}{
+		"iat": issued, "nbf": issued + 100, "exp": issued + 86400,
+	}), false)
+	if _, err := VerifyAttestation(notBefore, key.jwks, testProof, AttestationOptions{At: time.Unix(issued+50, 0)}); !errors.Is(err, ErrAttestation) {
+		t.Fatalf("before nbf: want a refusal, got %v", err)
+	}
+}
+
 func TestVerifyAttestationReadsTheProofEncoding(t *testing.T) {
 	// #578: how qwed.proof_hash was computed; absent in earlier tokens.
 	key := newTestKey(t)
