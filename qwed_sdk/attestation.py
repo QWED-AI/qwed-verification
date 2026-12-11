@@ -564,6 +564,9 @@ def verify_document_attestation(
 # (qwed_new.core.audit_checkpoint).
 HEAD_MISSING = "checkpoint_head_missing_or_changed"
 ENTRIES_CHANGED = "checkpoint_entries_changed"
+# Offline only: the same entry twice in the export, with another hash or
+# status, so it cannot say which the trail holds.
+EXPORT_INCONSISTENT = "checkpoint_export_inconsistent"
 _ENTRY_HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
 
@@ -603,7 +606,7 @@ def verify_checkpoint(
 
 def checkpoint_holds(claims: Mapping[str, Any], rows: Any) -> str | None:
     """None if an export of the trail still holds a verified checkpoint;
-    otherwise why not (HEAD_MISSING or ENTRIES_CHANGED).
+    otherwise why not (HEAD_MISSING, ENTRIES_CHANGED or EXPORT_INCONSISTENT).
 
     ``rows`` are the rows of ``GET /audit/export`` (or
     ``/admin/compliance/export/csv``), as ``csv.DictReader`` reads them: the
@@ -612,28 +615,32 @@ def checkpoint_holds(claims: Mapping[str, Any], rows: Any) -> str | None:
     export must cover every row up to the head: one export holds at most
     1,000 rows (see its ``X-Export-Truncated`` header), so join periods for a
     longer trail, or ask the server (``POST /audit/checkpoint/check``).
+
+    Each entry counts once, so joined periods may repeat a boundary row; a
+    repeated row cannot stand in for a missing one. The same entry with
+    another hash or status is EXPORT_INCONSISTENT.
     """
     head = claims["qwed"]["head"]
     head_id, head_hash, entries = head["id"], head["entry_hash"], claims["qwed"]["entries"]
-    found = False
-    chained = 0
+    seen: dict[int, tuple[Any, Any]] = {}
     for row in rows:
         row_id = _row_id(row)
         if row_id is None or row_id > head_id:
             continue
-        if row.get("Chain Status") == "Chained":
-            chained += 1
-        if row_id == head_id and row.get("Entry Hash") == head_hash:
-            found = True
-    if not found:
+        entry = (row.get("Entry Hash"), row.get("Chain Status"))
+        if seen.setdefault(row_id, entry) != entry:
+            return EXPORT_INCONSISTENT
+    if seen.get(head_id, (None,))[0] != head_hash:
         return HEAD_MISSING
-    if chained != entries:
+    if sum(1 for _hash, status in seen.values() if status == "Chained") != entries:
         return ENTRIES_CHANGED
     return None
 
 
 def _row_id(row: Any) -> int | None:
     value = row.get("ID") if isinstance(row, Mapping) else None
-    if not isinstance(value, str) or not value.isascii() or not value.isdigit():
+    # An id is at most a BIGINT, 19 digits: a longer one is not an entry's,
+    # and int() refuses some lengths with ValueError.
+    if not isinstance(value, str) or not value.isascii() or not value.isdigit() or len(value) > 19:
         return None
     return int(value)

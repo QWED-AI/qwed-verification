@@ -24,12 +24,13 @@ from qwed_new.core.attestation import create_verification_attestation, get_attes
 from qwed_new.core.models import VerificationLog
 from qwed_sdk.attestation import (
     ENTRIES_CHANGED,
+    EXPORT_INCONSISTENT,
     HEAD_MISSING,
     AttestationError,
     checkpoint_holds,
     verify_checkpoint,
 )
-from tests.test_issue_578_engine_versions import ORG_ID, _append, _owner, _rows, client  # noqa: F401
+from tests.test_issue_578_engine_versions import _append, _owner, _rows, client  # noqa: F401
 
 
 def _issue(client):  # noqa: F811
@@ -211,15 +212,16 @@ def test_the_sdk_refuses_other_tokens_as_checkpoints(client, isolated_audit_chai
         status="VERIFIED", verified=True, engine="math", query="q", proof_hash="sha256:" + "e" * 64,
     ).token
     checkpoint = _issue(client).json()["checkpoint"]
-
-    with pytest.raises(AttestationError):
-        verify_checkpoint(verdict, _jwks())
-    with pytest.raises(AttestationError):
-        verify_checkpoint(checkpoint, _jwks(), audience="org:2")
+    jwks = _jwks()
+    proof_ref = "sha256:" + "e" * 64
     from qwed_sdk import verify_attestation
 
     with pytest.raises(AttestationError):
-        verify_attestation(checkpoint, _jwks(), proof_ref="sha256:" + "e" * 64)
+        verify_checkpoint(verdict, jwks)
+    with pytest.raises(AttestationError):
+        verify_checkpoint(checkpoint, jwks, audience="org:2")
+    with pytest.raises(AttestationError):
+        verify_attestation(checkpoint, jwks, proof_ref=proof_ref)
 
 
 def _cli(tmp_path, checkpoint_body, export_rows, *extra):
@@ -264,3 +266,131 @@ def test_the_cli_takes_one_source_of_keys(tmp_path):
     result = CliRunner().invoke(cli, ["audit", "check-checkpoint", str(checkpoint), "--export", str(checkpoint)])
 
     assert result.exit_code == 2
+
+
+# ---------------------------------------------------------------- round 2 (bots)
+
+def test_a_row_the_logger_cannot_read_back_refuses_issuing_and_fails_the_trail(client, isolated_audit_chain):  # noqa: F811
+    # CodeRabbit, CodeAnt: verify_audit_trail raises SecurityError for it,
+    # which escaped as a 500.
+    _append("a")
+    _append("b")
+    checkpoint = _issue(client).json()["checkpoint"]
+    first = _rows(isolated_audit_chain)[0]
+    with isolated_audit_chain.begin() as connection:
+        connection.execute(update(VerificationLog).where(VerificationLog.id == first.id).values(result="{"))
+
+    response = _issue(client)
+    check = _check(client, checkpoint)
+
+    assert (response.status_code, response.json()["detail"]) == (409, audit_checkpoint.TRAIL_DOES_NOT_VERIFY)
+    assert check["trail_verifies"] is False
+
+
+def test_entries_that_predate_the_chain_are_not_counted(client, isolated_audit_chain):  # noqa: F811
+    from sqlmodel import Session
+
+    with Session(isolated_audit_chain) as session:
+        session.add(VerificationLog(organization_id=1, query="legacy", result="{}", is_verified=True, domain="MATH"))
+        session.commit()
+    _append("a")
+    _append("b")
+
+    answer = _issue(client).json()
+
+    assert answer["entries"] == 2
+    assert _check(client, answer["checkpoint"]) == {"holds": True, "reason": None, "trail_verifies": True}
+
+
+def test_a_repeated_row_counts_once_and_cannot_stand_in_for_a_missing_one(client, isolated_audit_chain):  # noqa: F811
+    # Gitar, CodeRabbit.
+    for query in ("a", "b", "c"):
+        _append(query)
+    claims = verify_checkpoint(_issue(client).json()["checkpoint"], _jwks())
+    export = _export(client)
+    first = next(row for row in export if row["Query"] == "a")
+    second = next(row for row in export if row["Query"] == "b")
+
+    assert checkpoint_holds(claims, export + export) is None
+    assert checkpoint_holds(claims, [row for row in export if row is not first] + [second]) == ENTRIES_CHANGED
+    assert checkpoint_holds(claims, export + [{**first, "Entry Hash": "0" * 64}]) == EXPORT_INCONSISTENT
+    assert checkpoint_holds(claims, export + [{**first, "Chain Status": "Legacy"}]) == EXPORT_INCONSISTENT
+
+
+@pytest.mark.parametrize("row_id", ["9" * 5000, "1" * 20, "\uff11", "-1", "1.0", ""],
+                         ids=["5000 digits", "20 digits", "fullwidth", "negative", "decimal", "empty"])
+def test_a_row_id_that_is_not_an_entrys_is_skipped(client, isolated_audit_chain, row_id):  # noqa: F811
+    _append("a")
+    claims = verify_checkpoint(_issue(client).json()["checkpoint"], _jwks())
+
+    assert checkpoint_holds(claims, _export(client) + [{"ID": row_id, "Chain Status": "Chained"}]) is None
+
+
+def test_the_cli_reads_the_servers_keys_and_a_bare_token(client, isolated_audit_chain, tmp_path, monkeypatch):  # noqa: F811
+    import httpx
+
+    from qwed_sdk.cli import cli
+
+    _append("a")
+    answer = _issue(client).json()
+    token_file = tmp_path / "checkpoint.jwt"
+    token_file.write_text(answer["checkpoint"], encoding="utf-8")
+    export = tmp_path / "export.csv"
+    export.write_text(client.get("/audit/export", headers=_owner()).text, encoding="utf-8")
+    monkeypatch.setattr(httpx, "get", lambda url, **kwargs: client.get(httpx.URL(url).path))
+
+    def run(*args):
+        result = CliRunner().invoke(cli, ["audit", "check-checkpoint", str(token_file), "--export", str(export), *args])
+        return result.exit_code, json.loads(result.output)
+
+    assert run("--server", "https://testserver") == (0, {"holds": True, "reason": None})
+    # Keys over plain http from another machine are refused, not fetched.
+    assert run("--server", "http://qwed.example.com") == (1, {"holds": False, "reason": "keys_unavailable"})
+
+
+def test_unreadable_files_are_refused_not_raised(client, isolated_audit_chain, tmp_path):  # noqa: F811
+    from qwed_sdk.cli import cli
+
+    _append("a")
+    answer = _issue(client).json()
+    good = tmp_path / "checkpoint.json"
+    good.write_text(json.dumps(answer), encoding="utf-8")
+    export = tmp_path / "export.csv"
+    export.write_text(client.get("/audit/export", headers=_owner()).text, encoding="utf-8")
+    jwks = tmp_path / "jwks.json"
+    jwks.write_text(json.dumps(_jwks()), encoding="utf-8")
+    latin = tmp_path / "latin.bin"
+    latin.write_bytes(b"\xff\xfe\x00bad")
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+
+    def run(checkpoint, export_file, keys):
+        result = CliRunner().invoke(cli, [
+            "audit", "check-checkpoint", str(checkpoint), "--export", str(export_file), "--jwks-file", str(keys),
+        ])
+        return result.exit_code, json.loads(result.output)["reason"]
+
+    assert run(latin, export, jwks) == (1, "checkpoint_unreadable")
+    assert run(broken, export, jwks) == (1, "checkpoint_unreadable")
+    assert run(good, export, broken) == (1, "keys_unavailable")
+    assert run(good, latin, jwks) == (1, "export_unreadable")
+
+
+def test_a_signed_checkpoint_of_another_shape_is_invalid(client, isolated_audit_chain):  # noqa: F811
+    import time
+
+    from qwed_new.core.attestation_formats import CHECKPOINT_TOKEN_TYPE
+
+    _append("a")
+    now = int(time.time())
+    payload = {
+        "iss": get_attestation_service().issuer_did, "sub": "a" * 64, "iat": now, "exp": now + 3600, "jti": "x",
+        "qwed": {"version": "1.0", "audience": "org:1", "head": {"id": "1", "entry_hash": "a" * 64}, "entries": 1},
+    }
+    token, _header = get_attestation_service()._sign(payload, CHECKPOINT_TOKEN_TYPE)
+
+    jwks = _jwks()
+
+    assert _check(client, token)["reason"] == audit_checkpoint.CHECKPOINT_INVALID
+    with pytest.raises(AttestationError):
+        verify_checkpoint(token, jwks)

@@ -280,8 +280,9 @@ def post_checkpoint_check(payload: CheckpointCheckRequest, current_user: User = 
     ``holds`` is true when the checkpoint verifies with this server's key,
     names this organisation, and the trail still has its head entry,
     unchanged, and exactly its number of chained entries up to it. Otherwise
-    ``reason`` says which failed. ``trail_verifies`` says whether the whole
-    trail verifies now.
+    ``reason`` says which failed. ``trail_verifies`` says whether every
+    chained entry verifies now (entries that predate the chain are not
+    counted, as for issuing).
     """
     return check_checkpoint(current_user.organization_id, payload.checkpoint, at=payload.at).to_dict()
 

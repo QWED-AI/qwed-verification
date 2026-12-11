@@ -235,7 +235,8 @@ trail against it later:
 curl -H "Authorization: Bearer $TOKEN" https://qwed.example.com/audit/checkpoint > checkpoint.json
 
 # Later: does the trail still hold it? On the server...
-curl -H "Authorization: Bearer $TOKEN" -X POST https://qwed.example.com/audit/checkpoint/check \
+curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -X POST https://qwed.example.com/audit/checkpoint/check \
      -d "$(jq '{checkpoint, at: .issued_at}' checkpoint.json)"
 
 # ...or offline, against an export (every entry up to the checkpoint's head) and the keys you hold.

@@ -53,6 +53,17 @@ class CheckpointCheck:
         return {"holds": self.holds, "reason": self.reason, "trail_verifies": self.trail_verifies}
 
 
+def _chained_entries_verify(organization_id: int) -> tuple[bool, Dict[str, Any]]:
+    """Whether every chained entry of the trail verifies now, and the trail's
+    tally. Entries that predate the chain are not counted. A row the logger
+    cannot read back (SecurityError) is an entry that does not verify."""
+    try:
+        trail = _audit.get_audit_logger().verify_audit_trail(organization_id)
+    except _audit.SecurityError:
+        return False, {}
+    return not trail["failed_entries"], trail
+
+
 def issue_checkpoint(organization_id: int) -> Dict[str, Any]:
     """A signed checkpoint of the organisation's trail as it is now.
 
@@ -60,8 +71,8 @@ def issue_checkpoint(organization_id: int) -> Dict[str, Any]:
     entry, is refused (CheckpointRefused). The answer carries the token and,
     for reading without decoding it, what it signs.
     """
-    trail = _audit.get_audit_logger().verify_audit_trail(organization_id)
-    if trail["failed_entries"]:
+    verifies, trail = _chained_entries_verify(organization_id)
+    if not verifies:
         raise CheckpointRefused(TRAIL_DOES_NOT_VERIFY)
     head_id, head_hash = trail.get("last_entry_id"), trail.get("head_hash")
     entries = trail["verified_entries"]
@@ -86,8 +97,9 @@ def check_checkpoint(organization_id: int, token: Any, at: Optional[float] = Non
     The token must verify with this service's key, now or, given ``at``
     (its ``issued_at``, for a kept one), at that time, and name this
     organisation. Then the trail must still hold its head entry, with the
-    same hash, and exactly its number of chained entries up to it. Whether
-    the whole trail verifies now is reported beside it.
+    same hash, and exactly its number of chained entries up to it.
+    ``trail_verifies`` says beside it whether every chained entry verifies
+    now; entries that predate the chain are not counted.
     """
     if not isinstance(token, str) or not token:
         return CheckpointCheck(False, CHECKPOINT_INVALID)
@@ -115,7 +127,7 @@ def check_checkpoint(organization_id: int, token: Any, at: Optional[float] = Non
                 VerificationLog.entry_hash != "",
             )
         ).one()
-    trail_verifies = not _audit.get_audit_logger().verify_audit_trail(organization_id)["failed_entries"]
+    trail_verifies, _trail = _chained_entries_verify(organization_id)
     if row is None or row.organization_id != organization_id or row.entry_hash != head_hash:
         return CheckpointCheck(False, HEAD_MISSING, trail_verifies)
     if chained != entries:

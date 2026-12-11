@@ -44,7 +44,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     for a kept one), names this organisation, and the trail still has its
     head entry, unchanged, and exactly its number of chained entries up to
     it. Otherwise `reason` says which failed; `trail_verifies` says whether
-    the whole trail verifies now.
+    every chained entry verifies now.
   - Offline: the Python SDK's `verify_checkpoint` and `checkpoint_holds`
     (against the rows of `/audit/export`), and `qwed audit check-checkpoint
     CHECKPOINT --export CSV (--jwks-file | --server)`. One export holds at
