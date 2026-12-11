@@ -223,6 +223,36 @@ A token lives for 24 hours by default (30 days at most). To check one kept with 
 
 The `proof_ref` is SHA-256 of the engine's evidence in the canonical encoding of the Verification Context spec (v1.0, section 3.3) when the token's `qwed.proof_encoding` is `canonical-json-1`; a token without that claim has one from Python's `json.dumps(evidence, sort_keys=True)` (evidence that encoding cannot hold, and tokens issued before it), except a natural-language maths token issued before it, whose `proof_ref` is SHA-256 of `str(evidence)`, a Python dict repr. A proof an engine already holds as text (the agent-state guard's committed bytes) is hashed as that text.
 
+#### Keep a checkpoint of the audit trail
+
+The audit trail is a hash chain: an edited, reordered or removed entry
+breaks it, but removing the newest entries leaves a shorter chain that still
+verifies. Keep a checkpoint outside the server's database, and check the
+trail against it later:
+
+```bash
+# An admin's access token. The trail is verified first; one that does not verify gets no checkpoint.
+CHECKPOINT=checkpoint-$(date +%F).json
+QWED_ACCESS_TOKEN=$TOKEN qwed audit checkpoint --server https://qwed.example.com --output "$CHECKPOINT"
+# (or: curl -H "Authorization: Bearer $TOKEN" https://qwed.example.com/audit/checkpoint > "$CHECKPOINT")
+
+# Later: does the trail still hold it? On the server...
+curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -X POST https://qwed.example.com/audit/checkpoint/check \
+     -d "$(jq '{checkpoint, at: .issued_at}' "$CHECKPOINT")"
+
+# ...or offline, against an export (every entry up to the checkpoint's head) and the keys you hold.
+qwed audit check-checkpoint "$CHECKPOINT" --export audit.csv --jwks-file qwed-jwks.json
+```
+
+A checkpoint signs the newest chained entry (its id and hash) and how many
+chained entries the trail had up to it. It holds while the trail still has
+that entry, unchanged, and exactly that many chained entries up to it.
+`qwed audit checkpoint` sends the token only over https (or plain http to
+this machine) and never overwrites a file. `qwed_sdk.verify_checkpoint` and
+`checkpoint_holds` do the offline check in code. A kept checkpoint is checked at its `issued_at`, so
+as for any kept token the server needs a configured signing key (#578).
+
 #### Pin the server's keys in production
 
 By default the client fetches the keys from the server it asked, so the

@@ -42,6 +42,10 @@ class AttestationFormat:
 # Verification Context document (#319).
 TOKEN_TYPE = "qwed-attestation+jwt"
 CONTEXT_TOKEN_TYPE = "qwed-context+jwt"
+# A signed checkpoint of an organisation's audit chain head (#578): what an
+# auditor keeps outside the database, so that removing the newest entries is
+# detected.
+CHECKPOINT_TOKEN_TYPE = "qwed-checkpoint+jwt"
 
 VERDICT_V1_0 = AttestationFormat(TOKEN_TYPE, "1.0", "ES256", "EC", "P-256", "sha256")
 # A verdict's token that also signs the QWED version that decided the result,
@@ -49,6 +53,7 @@ VERDICT_V1_0 = AttestationFormat(TOKEN_TYPE, "1.0", "ES256", "EC", "P-256", "sha
 # accepted, for the tokens issued before, until they expire.
 VERDICT_V1_1 = AttestationFormat(TOKEN_TYPE, "1.1", "ES256", "EC", "P-256", "sha256")
 CONTEXT_V1_1 = AttestationFormat(CONTEXT_TOKEN_TYPE, "1.1", "ES256", "EC", "P-256", "sha256")
+CHECKPOINT_V1_0 = AttestationFormat(CHECKPOINT_TOKEN_TYPE, "1.0", "ES256", "EC", "P-256", "sha256")
 
 # How a verdict token's qwed.proof_hash was computed (#578), signed as
 # qwed.proof_encoding: SHA-256 of the evidence in the canonical encoding of
@@ -61,7 +66,8 @@ PROOF_ENCODING = "canonical-json-1"
 
 # Every format this release accepts, by (typ, qwed.version).
 FORMATS = {
-    (known.token_type, known.version): known for known in (VERDICT_V1_0, VERDICT_V1_1, CONTEXT_V1_1)
+    (known.token_type, known.version): known
+    for known in (VERDICT_V1_0, VERDICT_V1_1, CONTEXT_V1_1, CHECKPOINT_V1_0)
 }
 
 # A QWED version as a token signs it: X.Y.Z in ASCII digits, no part with a

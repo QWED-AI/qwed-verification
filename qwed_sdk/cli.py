@@ -2671,5 +2671,10 @@ def context_from_diagnostic(
     click.echo(json.dumps(document.to_dict(), indent=2))
 
 
+from qwed_sdk.cli_audit import audit as _audit  # noqa: E402  (#578)
+
+cli.add_command(_audit)
+
+
 if __name__ == '__main__':
     cli()

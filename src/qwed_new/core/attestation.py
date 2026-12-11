@@ -436,6 +436,8 @@ def is_admission_claim(value: Any) -> bool:
 # Verification Context document (#319). Each, with a qwed.version, names a
 # format, and a format names its one algorithm (attestation_formats, #736).
 from qwed_new.core.attestation_formats import (  # noqa: E402
+    CHECKPOINT_TOKEN_TYPE,
+    CHECKPOINT_V1_0,
     CONTEXT_TOKEN_TYPE,
     CONTEXT_V1_1,
     PROOF_ENCODING,
@@ -451,6 +453,8 @@ from qwed_new.core.attestation_formats import (  # noqa: E402
 )
 
 _PROOF_HASH = hash_reference_pattern(VERDICT_V1_0, VERDICT_V1_1, CONTEXT_V1_1)
+# An audit entry's hash, as audit_logger writes it: SHA-256 in lowercase hex.
+_ENTRY_HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _CONTEXT_VERDICTS = frozenset({"VERIFIED", "UNVERIFIABLE", "BLOCKED"})
 
 
@@ -878,6 +882,49 @@ class AttestationService:
         }
         token, _header = self._sign(payload, CONTEXT_TOKEN_TYPE)
         return token
+
+    def create_checkpoint_attestation(
+        self,
+        *,
+        audience: str,
+        head_id: int,
+        head_hash: str,
+        entries: int,
+        issued_at: Optional[int] = None,
+        jti: Optional[str] = None,
+    ) -> Tuple[str, int]:
+        """Sign a checkpoint of an organisation's audit chain head (#578), and
+        return the token and the time it was issued (its ``iat``).
+
+        ``audience`` names the organisation (``org:`` and its number),
+        ``head_id`` and ``head_hash`` the newest chained entry, and
+        ``entries`` how many chained entries the trail had up to it. The
+        header's typ is ``qwed-checkpoint+jwt``: a verdict's or a document's
+        check refuses it. It lasts as long as a verdict's token; check a kept
+        one at its ``iat``. Values of another shape are refused (ValueError).
+        """
+        if not is_audience(audience):
+            raise ValueError("a checkpoint names its organisation as org:<number>")
+        if type(head_id) is not int or head_id < 1 or type(entries) is not int or entries < 1:
+            raise ValueError("a checkpoint names a head id and a count of entries from 1")
+        if not isinstance(head_hash, str) or _ENTRY_HASH.fullmatch(head_hash) is None:
+            raise ValueError("a checkpoint names its head's entry hash: 64 lowercase hex")
+        now, expiry, attestation_id = self._lifetime_claims(issued_at, jti)
+        payload = {
+            "iss": self.issuer_did,
+            "sub": head_hash,
+            "iat": now,
+            "exp": expiry,
+            "jti": attestation_id,
+            "qwed": {
+                "version": CHECKPOINT_V1_0.version,
+                "audience": audience,
+                "head": {"id": head_id, "entry_hash": head_hash},
+                "entries": entries,
+            },
+        }
+        token, _header = self._sign(payload, CHECKPOINT_TOKEN_TYPE)
+        return token, now
 
     def verify_attestation(
         self,

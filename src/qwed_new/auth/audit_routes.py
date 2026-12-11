@@ -8,6 +8,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query, HTTPException
 from typing import Optional
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, StrictFloat, StrictInt
 from sqlalchemy import and_, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
@@ -21,6 +22,7 @@ from qwed_new.core.audit_export import (
     newest_logs,
     stored_verdict,
 )
+from qwed_new.core.audit_checkpoint import CheckpointRefused, check_checkpoint, issue_checkpoint
 from qwed_new.core.audit_logger import SecurityError, get_audit_logger
 from qwed_new.core.models import VerificationLog, User
 from .roles import ADMIN_ROLES, READ_ROLES
@@ -238,6 +240,52 @@ def export_logs(
             TRUNCATED_HEADER: "true" if truncated else "false",
         },
     )
+
+@router.get(
+    "/checkpoint",
+    responses={**ROLE_REFUSED, 409: {"description": "The trail does not verify, or has no chained entry"}},
+)
+def get_checkpoint(current_user: User = _ADMIN):
+    """A signed checkpoint of the organisation's audit chain head (#578).
+
+    Keep it outside this server's database (a file you hold, another
+    store): removing the newest entries leaves a chain that still verifies,
+    and only a kept checkpoint shows they are gone. Check it later with
+    ``POST /audit/checkpoint/check``, or offline against an export with
+    ``qwed audit check-checkpoint``.
+
+    The trail is verified first. A trail with a failed entry, or with no
+    chained entry, gets no checkpoint (409). ``checkpoint`` is the token
+    (``qwed-checkpoint+jwt``); ``head``, ``entries`` and ``issued_at`` are
+    what it signs, for reading without decoding it.
+    """
+    try:
+        return issue_checkpoint(current_user.organization_id)
+    except CheckpointRefused as refused:
+        raise HTTPException(status_code=409, detail=refused.reason) from None
+
+
+class CheckpointCheckRequest(BaseModel):
+    """``checkpoint``: a token from ``GET /audit/checkpoint``. ``at``: its
+    ``issued_at``, to check a kept one once it has expired (#578)."""
+
+    checkpoint: str
+    at: StrictInt | StrictFloat | None = None
+
+
+@router.post("/checkpoint/check", responses={**ROLE_REFUSED})
+def post_checkpoint_check(payload: CheckpointCheckRequest, current_user: User = _ADMIN):
+    """Whether the organisation's trail still holds a checkpoint (#578).
+
+    ``holds`` is true when the checkpoint verifies with this server's key,
+    names this organisation, and the trail still has its head entry,
+    unchanged, and exactly its number of chained entries up to it. Otherwise
+    ``reason`` says which failed. ``trail_verifies`` says whether every
+    chained entry verifies now (entries that predate the chain are not
+    counted, as for issuing).
+    """
+    return check_checkpoint(current_user.organization_id, payload.checkpoint, at=payload.at).to_dict()
+
 
 SEED_ENABLED_ENV_VAR = "QWED_ENABLE_AUDIT_SEED"
 

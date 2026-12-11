@@ -53,6 +53,7 @@ import jwt
 DEFAULT_ISSUER = "did:qwed:node:local"
 TOKEN_TYPE = "qwed-attestation+jwt"
 CONTEXT_TOKEN_TYPE = "qwed-context+jwt"
+CHECKPOINT_TOKEN_TYPE = "qwed-checkpoint+jwt"
 JWKS_PATH = "/.well-known/jwks.json"
 # A token's format is named by its typ and its qwed.version, and names the
 # one algorithm a token of that format may have (spec v1.1 section 7, #736).
@@ -63,6 +64,7 @@ _FORMAT_ALGORITHMS = {
     (TOKEN_TYPE, "1.0"): "ES256",
     (TOKEN_TYPE, "1.1"): "ES256",
     (CONTEXT_TOKEN_TYPE, "1.1"): "ES256",
+    (CHECKPOINT_TOKEN_TYPE, "1.0"): "ES256",
 }
 _SIGNS_VERIFIER_VERSION = (TOKEN_TYPE, "1.1")
 # A QWED version as a token signs it: X.Y.Z in ASCII digits, no part with a
@@ -552,3 +554,93 @@ def verify_document_attestation(
     if mismatch is not None:
         raise AttestationError(mismatch)
     return claims
+
+
+# ---------------------------------------------------------------------------
+# Audit chain checkpoints (#578)
+# ---------------------------------------------------------------------------
+
+# Why a checkpoint does not hold: the same names as the server's
+# (qwed_new.core.audit_checkpoint).
+HEAD_MISSING = "checkpoint_head_missing_or_changed"
+ENTRIES_CHANGED = "checkpoint_entries_changed"
+# Offline only: the same entry twice in the export, with another hash or
+# status, so it cannot say which the trail holds.
+EXPORT_INCONSISTENT = "checkpoint_export_inconsistent"
+_ENTRY_HASH = re.compile(r"[0-9a-f]{64}", re.ASCII)
+
+
+def verify_checkpoint(
+    token: str,
+    jwks: Mapping[str, Any],
+    *,
+    issuer: str = DEFAULT_ISSUER,
+    leeway: float = 0,
+    at: Any = None,
+    audience: str | None = None,
+) -> dict[str, Any]:
+    """Verify a checkpoint of an audit chain head (``GET /audit/checkpoint``,
+    #578) and return its claims; raise AttestationError otherwise.
+
+    The token must verify with a key in ``jwks`` and be a checkpoint
+    (``qwed-checkpoint+jwt``, ``qwed.version`` "1.0") naming an
+    organisation, a head entry (its id and hash) and a count of entries.
+    Give ``at`` (its ``issued_at``) to check a kept one once it has expired;
+    ``audience`` ("org:" and a number) to require that organisation's.
+    """
+    claims = _verified_claims(token, jwks, issuer=issuer, leeway=leeway, token_type=CHECKPOINT_TOKEN_TYPE, at=at)
+    qwed = claims.get("qwed")
+    head = qwed.get("head") if isinstance(qwed, Mapping) else None
+    if (
+        not isinstance(head, Mapping)
+        or type(head.get("id")) is not int or head["id"] < 1
+        or not isinstance(head.get("entry_hash"), str) or _ENTRY_HASH.fullmatch(head["entry_hash"]) is None
+        or type(qwed.get("entries")) is not int or qwed["entries"] < 1
+        or not isinstance(qwed.get("audience"), str)
+    ):
+        raise AttestationError("checkpoint does not name a head entry, a count and an organisation")
+    if audience is not None:
+        check_audience(claims, audience)
+    return claims
+
+
+def checkpoint_holds(claims: Mapping[str, Any], rows: Any) -> str | None:
+    """None if an export of the trail still holds a verified checkpoint;
+    otherwise why not (HEAD_MISSING, ENTRIES_CHANGED or EXPORT_INCONSISTENT).
+
+    ``rows`` are the rows of ``GET /audit/export`` (or
+    ``/admin/compliance/export/csv``), as ``csv.DictReader`` reads them: the
+    head entry must be there with the same ``Entry Hash``, and there must be
+    exactly the checkpoint's number of ``Chained`` rows up to its id. The
+    export must cover every row up to the head: one export holds at most
+    1,000 rows (see its ``X-Export-Truncated`` header), so join periods for a
+    longer trail, or ask the server (``POST /audit/checkpoint/check``).
+
+    Each entry counts once, so joined periods may repeat a boundary row; a
+    repeated row cannot stand in for a missing one. The same entry with
+    another hash or status is EXPORT_INCONSISTENT.
+    """
+    head = claims["qwed"]["head"]
+    head_id, head_hash, entries = head["id"], head["entry_hash"], claims["qwed"]["entries"]
+    seen: dict[int, tuple[Any, Any]] = {}
+    for row in rows:
+        row_id = _row_id(row)
+        if row_id is None or row_id > head_id:
+            continue
+        entry = (row.get("Entry Hash"), row.get("Chain Status"))
+        if seen.setdefault(row_id, entry) != entry:
+            return EXPORT_INCONSISTENT
+    if seen.get(head_id, (None,))[0] != head_hash:
+        return HEAD_MISSING
+    if sum(1 for _hash, status in seen.values() if status == "Chained") != entries:
+        return ENTRIES_CHANGED
+    return None
+
+
+def _row_id(row: Any) -> int | None:
+    value = row.get("ID") if isinstance(row, Mapping) else None
+    # An id is at most a BIGINT, 19 digits: a longer one is not an entry's,
+    # and int() refuses some lengths with ValueError.
+    if not isinstance(value, str) or not value.isascii() or not value.isdigit() or len(value) > 19:
+        return None
+    return int(value)
