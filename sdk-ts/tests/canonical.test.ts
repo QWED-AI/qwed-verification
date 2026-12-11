@@ -102,11 +102,14 @@ describe('canonicalJson on JavaScript values', () => {
         expect(refusal(() => canonicalJsonOfText('['.repeat(200_000) + ']'.repeat(200_000)))).toBe('unsupported_value');
     });
 
-    it('takes an object with no prototype, and a key named after one', () => {
-        const value = Object.create(null) as Record<string, unknown>;
-        Object.defineProperty(value, '__proto__', { value: 1, enumerable: true });
-        value['constructor'] = 2;
-        expect(canonicalJson(value)).toBe('{"__proto__":1,"constructor":2}');
+    it('takes an object with no prototype, and keys named after object internals', () => {
+        const bare = Object.create(null) as Record<string, unknown>;
+        bare['constructor'] = 2;
+        expect(canonicalJson(bare)).toBe('{"constructor":2}');
+        // JSON.parse makes "__proto__" an own key, not a prototype: what a
+        // caller who parsed evidence with it holds.
+        const parsed: unknown = JSON.parse('{"toString":3,"__proto__":{"a":1},"constructor":2}');
+        expect(canonicalJson(parsed)).toBe('{"__proto__":{"a":1},"constructor":2,"toString":3}');
     });
 
     it('refuses an integer beyond every double, and takes an ordinary array', () => {
