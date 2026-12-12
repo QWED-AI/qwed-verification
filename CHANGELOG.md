@@ -29,12 +29,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     `0.` + 99,999 zeros + `1e100000`, which is 1, as 0. A `float32` and a
     nil `[]any` or `map[string]any` are refused: each would say two
     things.
+  - The Rust SDK has the same: `canonical_json`, `canonical_json_of_text`,
+    `compute_proof_ref`, `proof_ref_of_json_text`,
+    `PROOF_ENCODING_CANONICAL_JSON` and `CanonicalJsonError` (with
+    `reason()`). Its own reader too: a `serde_json::Value` keeps a repeated
+    key's last value and reads an integer past `u64` as an `f64`. A long
+    number is cut to 767 significant digits and a sticky digit before it is
+    parsed, so the work stays linear. Nesting is bounded at 1,000 arrays
+    and objects.
   - Shared vectors, `sdk-fixtures/encoding/canonical-json.json`: 67 texts with their
     canonical encodings, written by hand from the spec and RFC 8785 (the
     RFC's own examples, and numbers of 100,000 digits and halfway between
     two doubles, among them), and 29 texts to refuse. The server's
-    tests and the TypeScript and Go SDKs' read the same file. The Rust SDK
-    follows.
+    tests and the TypeScript, Go and Rust SDKs' read the same file.
 
 ### Changed
 

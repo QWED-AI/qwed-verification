@@ -27,10 +27,14 @@
 //! [`QWEDClient::verify_attestation`] verifies it (see [`attestation`]).
 
 pub mod attestation;
+pub mod canonical;
 
 pub use attestation::{
     check_admission, check_audience, check_verifier_version, key_fetch_refusal, statement_hash, verify_attestation, AttestationClaims, AttestationError, AttestationOptions,
     AttestedResult, Jwk, Jwks, QwedClaims, DEFAULT_ISSUER, JWKS_PATH,
+};
+pub use canonical::{
+    canonical_json, canonical_json_of_text, compute_proof_ref, proof_ref_of_json_text, CanonicalJsonError, MAX_CANONICAL_DEPTH, PROOF_ENCODING_CANONICAL_JSON,
 };
 
 use reqwest::Client;

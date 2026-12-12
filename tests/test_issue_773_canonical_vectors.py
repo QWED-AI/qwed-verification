@@ -4,8 +4,8 @@ and by each SDK's.
 sdk-fixtures/encoding/canonical-json.json holds JSON text, its canonical encoding
 (spec v1.0 section 3.3, RFC 8785), written by hand from the spec and RFC
 8785 rather than produced by an encoder, and the SHA-256 of it; and JSON
-text that must be refused. The TypeScript and Go SDKs' tests read the same
-file, so no implementation can drift from the others or from the spec.
+text that must be refused. The TypeScript, Go and Rust SDKs' tests read the
+same file, so no implementation can drift from the others or from the spec.
 """
 
 import hashlib

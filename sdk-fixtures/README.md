@@ -28,8 +28,9 @@ Not a response, so in its own directory: vectors for the canonical JSON encoding
 the one an engine's `proof_ref` names as `qwed.proof_encoding`
 `"canonical-json-1"`. The server's tests
 (`tests/test_issue_773_canonical_vectors.py`), the TypeScript SDK's
-(`sdk-ts/tests/canonical.test.ts`) and the Go SDK's
-(`sdk-go/canonical_test.go`) read the same file.
+(`sdk-ts/tests/canonical.test.ts`), the Go SDK's
+(`sdk-go/canonical_test.go`) and the Rust SDK's (`sdk-rust/tests/canonical.rs`)
+read the same file.
 
 - A vector's JSON text is `json`, or `json_parts` built from it: each
   `[text, times]` repeated and joined. A run of 40 or more letters or digits in
