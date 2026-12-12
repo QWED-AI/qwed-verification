@@ -17,11 +17,24 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     `CanonicalJsonError` (a `reason`) and `PROOF_ENCODING`. Text is read by
     the SDK's own reader, not `JSON.parse`, which keeps the last value of a
     repeated key and rounds integers past 2^53.
-  - Shared vectors, `sdk-fixtures/encoding/canonical-json.json`: 60 texts with their
+  - The Go SDK has the same: `CanonicalJSON`, `CanonicalJSONOfText`,
+    `ComputeProofRef`, `ProofRefOfJSONText` and
+    `ProofEncodingCanonicalJSON`, refusals wrapping `ErrCanonicalJSON`
+    (`ErrNotJSON`, `ErrNonFinite`, `ErrInexactInteger`, `ErrLoneSurrogate`,
+    `ErrDuplicateKey`, `ErrUnsupportedValue`). Its own reader too:
+    `encoding/json` keeps a repeated key's last value, replaces a lone
+    surrogate with U+FFFD and rounds integers past 2^53 in a `float64`.
+    A number of any length reads as its nearest double, rounded once:
+    `strconv.ParseFloat` caps an exponent at 10,000, so it read
+    `0.` + 99,999 zeros + `1e100000`, which is 1, as 0. A `float32` and a
+    nil `[]any` or `map[string]any` are refused: each would say two
+    things.
+  - Shared vectors, `sdk-fixtures/encoding/canonical-json.json`: 67 texts with their
     canonical encodings, written by hand from the spec and RFC 8785 (the
-    RFC's own examples among them), and 27 texts to refuse. The server's
-    tests and the TypeScript SDK's read the same file. The Go and Rust SDKs
-    follow.
+    RFC's own examples, and numbers of 100,000 digits and halfway between
+    two doubles, among them), and 29 texts to refuse. The server's
+    tests and the TypeScript and Go SDKs' read the same file. The Rust SDK
+    follows.
 
 ### Changed
 

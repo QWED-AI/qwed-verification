@@ -161,14 +161,22 @@ When the token names `canonical-json-1`, rebuild the `proof_ref` from the eviden
 ```typescript
 import { proofRefOfJsonText, statementHash, PROOF_ENCODING } from '@qwed-ai/sdk';
 
-if (claims.qwed.proof_encoding === PROOF_ENCODING) {
+// Only a proof_ref in this encoding can be rebuilt here; refuse any other.
+if (claims.qwed.proof_encoding !== PROOF_ENCODING) {
+  throw new Error('the token names no encoding this check rebuilds');
+}
+let rebuilt: string;
+if (row) {
   // An audit row's proof_evidence is already the canonical text: hash it as it is.
-  const fromRow = await statementHash(row.proof_evidence);
-  // Evidence you hold as ordinary JSON text: encode it, then hash.
-  const fromJson = await proofRefOfJsonText(evidenceJson);
-  if (fromRow !== claims.qwed.proof_hash || fromJson !== claims.qwed.proof_hash) {
-    throw new Error('the evidence is not what the token signed');
-  }
+  rebuilt = await statementHash(row.proof_evidence);
+} else if (evidenceJson !== undefined) {
+  // Evidence you hold as ordinary JSON text: encode it, then hash (throws CanonicalJsonError).
+  rebuilt = await proofRefOfJsonText(evidenceJson);
+} else {
+  throw new Error('no evidence to rebuild the proof_ref from');
+}
+if (rebuilt !== claims.qwed.proof_hash) {
+  throw new Error('the evidence is not what the token signed');
 }
 ```
 
