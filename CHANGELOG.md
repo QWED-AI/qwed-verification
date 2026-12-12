@@ -29,12 +29,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     `0.` + 99,999 zeros + `1e100000`, which is 1, as 0. A `float32` and a
     nil `[]any` or `map[string]any` are refused: each would say two
     things.
-  - Shared vectors, `sdk-fixtures/encoding/canonical-json.json`: 67 texts with their
+  - The Rust SDK has the same: `canonical_json`, `canonical_json_of_text`,
+    `compute_proof_ref`, `proof_ref_of_json_text`,
+    `PROOF_ENCODING_CANONICAL_JSON` and `CanonicalJsonError` (with
+    `reason()`). Its own reader too: a `serde_json::Value` keeps a repeated
+    key's last value and reads an integer past `u64` as an `f64`. A
+    `Number` is read back from its own text, so a wide integer kept by
+    `serde_json`'s `arbitrary_precision` feature is refused, not rounded.
+    Rust's formatter can round a tie between two shortest forms up
+    (`1000000000000000.25` as `...0.3`); the even one is chosen, as RFC 8785
+    asks. Nesting is bounded at 128 arrays and objects, `serde_json`'s own
+    limit, as the reader recurses.
+  - Shared vectors, `sdk-fixtures/encoding/canonical-json.json`: 70 texts with their
     canonical encodings, written by hand from the spec and RFC 8785 (the
-    RFC's own examples, and numbers of 100,000 digits and halfway between
-    two doubles, among them), and 29 texts to refuse. The server's
-    tests and the TypeScript and Go SDKs' read the same file. The Rust SDK
-    follows.
+    RFC's own examples, numbers of 100,000 digits, a 768-digit midpoint
+    between two doubles, and a tie between two shortest forms among them),
+    and 29 texts to refuse. The server's
+    tests and the TypeScript, Go and Rust SDKs' read the same file.
 
 ### Changed
 

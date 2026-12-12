@@ -652,8 +652,9 @@ func nearestDouble(intDigits, fracDigits, exponent string) (float64, error) {
 
 const maxSignificantDigits = 780
 
-// exponentOf reads an exponent's digits, saturating far beyond any double's
-// range, so a long exponent cannot overflow an int64.
+// exponentOf reads an exponent's digits, saturating at 10^17: no text is
+// long enough for the point's offset (at most its length) to bring such a
+// value back into a double's range, and the sum stays within an int64.
 func exponentOf(exponent string) int64 {
 	if exponent == "" {
 		return 0
@@ -667,8 +668,8 @@ func exponentOf(exponent string) int64 {
 		exponent = exponent[1:]
 	}
 	exponent = strings.TrimLeft(exponent, "0")
-	if len(exponent) > 9 {
-		return sign * 1_000_000_000
+	if len(exponent) > 17 {
+		return sign * 100_000_000_000_000_000
 	}
 	value, _ := strconv.ParseInt("0"+exponent, 10, 64)
 	return sign * value

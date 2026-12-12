@@ -28,8 +28,9 @@ Not a response, so in its own directory: vectors for the canonical JSON encoding
 the one an engine's `proof_ref` names as `qwed.proof_encoding`
 `"canonical-json-1"`. The server's tests
 (`tests/test_issue_773_canonical_vectors.py`), the TypeScript SDK's
-(`sdk-ts/tests/canonical.test.ts`) and the Go SDK's
-(`sdk-go/canonical_test.go`) read the same file.
+(`sdk-ts/tests/canonical.test.ts`), the Go SDK's
+(`sdk-go/canonical_test.go`) and the Rust SDK's (`sdk-rust/tests/canonical.rs`)
+read the same file.
 
 - A vector's JSON text is `json`, or `json_parts` built from it: each
   `[text, times]` repeated and joined. A run of 40 or more letters or digits in
@@ -51,7 +52,10 @@ What the vectors fix, beyond the spec's own examples:
   below `1e-6` and from `1e21`. A number of any length is the double nearest
   it, rounded once, half to even: 1 + 2^-53 is `1`, and the same followed 900
   digits later by a `1` is `1.0000000000000002`; `0.` + 99,999 zeros +
-  `1e100000` is `1`. A number written without a fraction or
+  `1e100000` is `1`; the 768-digit midpoint (2^54 - 1) x 2^-1075 rounds to
+  even, so no implementation may drop its last digit. Of two shortest forms
+  equally close to a double, the even one is written:
+  `1000000000000000.25` is `1000000000000000.2`. A number written without a fraction or
   exponent is an integer and must be exact (`9007199254740993` is refused);
   with either it is rounded to the nearest double, as in every language
   (`9007199254740993.0` is `9007199254740992`).
