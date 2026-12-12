@@ -15,13 +15,11 @@ use serde_json::{Map, Number, Value};
 /// The `qwed.proof_encoding` of a `proof_ref` in this encoding.
 pub const PROOF_ENCODING_CANONICAL_JSON: &str = "canonical-json-1";
 
-/// How many arrays and objects may enclose one another. Scalars do not
-/// count. The server's reader stops near 1,000 too.
-pub const MAX_CANONICAL_DEPTH: usize = 1000;
-
-/// 767 significant digits settle any halfway case for a double; past them a
-/// digit matters only as "something nonzero follows".
-const MAX_SIGNIFICANT_DIGITS: usize = 767;
+/// How many arrays and objects may enclose one another; scalars do not
+/// count. 128, `serde_json`'s own limit: the reader and the encoder recurse,
+/// and a caller's thread may have a small stack. The server reads deeper
+/// evidence; this SDK refuses it, never overflows.
+pub const MAX_CANONICAL_DEPTH: usize = 128;
 
 /// Why a value or a text was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -159,25 +157,24 @@ fn encode(out: &mut String, value: &Value, depth: usize) -> Result<(), Canonical
     Ok(())
 }
 
+/// A `Number` is read back from its own text, by the same exact reader as
+/// a JSON text: a `u64`, `i64` or `f64` writes itself exactly, and with
+/// `serde_json`'s `arbitrary_precision` feature (which another crate in the
+/// build may turn on) a `Number` keeps its literal, which `as_f64` would
+/// round. An integer no double holds exactly is refused either way.
 fn encode_number(out: &mut String, number: &Number) -> Result<(), CanonicalJsonError> {
-    if let Some(unsigned) = number.as_u64() {
-        let double = unsigned as f64;
-        // Through u128: 2^64 as u64 would saturate to u64::MAX.
-        if double as u128 != u128::from(unsigned) {
-            return Err(CanonicalJsonError::InexactInteger(unsigned.to_string()));
-        }
-        write_double(out, double);
-    } else if let Some(signed) = number.as_i64() {
-        let double = signed as f64;
-        if double as i128 != i128::from(signed) {
-            return Err(CanonicalJsonError::InexactInteger(signed.to_string()));
-        }
-        write_double(out, double);
-    } else {
-        match number.as_f64() {
-            Some(double) if double.is_finite() => write_double(out, double),
-            _ => return Err(CanonicalJsonError::NonFinite(number.to_string())),
-        }
+    let text = number.to_string();
+    let mut reader = Reader {
+        text: text.as_bytes(),
+        at: 0,
+    };
+    let value = reader.number()?;
+    if reader.at != text.len() {
+        return Err(CanonicalJsonError::NotJson(format!("a number {text:?}")));
+    }
+    match value {
+        Value::Number(number) => write_double(out, number.as_f64().unwrap_or(f64::NAN)),
+        _ => unreachable!("Reader::number returns a number"),
     }
     Ok(())
 }
@@ -193,13 +190,8 @@ fn write_double(out: &mut String, value: f64) {
     if value < 0.0 {
         out.push('-');
     }
-    // Rust writes the shortest round-trip digits: d.dddde±x.
-    let shortest = format!("{:e}", value.abs());
-    let (mantissa, exponent) = shortest.split_once('e').unwrap_or((&shortest, "0"));
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let power: i32 = exponent.parse().unwrap_or(0);
+    let (digits, n) = shortest_digits(value.abs());
     let k = digits.len() as i32;
-    let n = power + 1; // the value is 0.digits × 10^n
     if k <= n && n <= 21 {
         out.push_str(&digits);
         out.push_str(&"0".repeat((n - k) as usize));
@@ -223,6 +215,118 @@ fn write_double(out: &mut String, value: f64) {
         }
         out.push_str(&(n - 1).to_string());
     }
+}
+
+/// The shortest digits that read back as `value` (positive, finite), and n
+/// with `value` ≈ 0.digits × 10^n, as `Number::toString` picks them: of two
+/// candidates equally close to the value, the one with an even last digit.
+/// Rust's formatter can pick the other (1000000000000000.25 gives
+/// ...0.3, where RFC 8785 asks ...0.2).
+fn shortest_digits(value: f64) -> (String, i32) {
+    let formatted = format!("{value:e}"); // d.dddde±x
+    let (mantissa, exponent) = formatted.split_once('e').unwrap_or((&formatted, "0"));
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let n = exponent.parse::<i32>().unwrap_or(0) + 1;
+    // A tie needs the value's exact decimal to end in a 5 one place past the
+    // shortest digits (at most 18 digits). As m ? 2^e with m odd: for e ? 0 it
+    // is a whole number, ending in an even digit or (e = 0) its own shortest
+    // digits; for e < -60 its exact decimal has over 40 digits. Only between
+    // is it worked out, so the common case costs nothing.
+    let (_, power) = odd_mantissa(value);
+    if !(-60..0).contains(&power) {
+        return (digits, n);
+    }
+    let (exact, point) = exact_digits(value);
+    let k = digits.len();
+    if exact.len() != k + 1 || !exact.ends_with('5') {
+        return (digits, n);
+    }
+    let below = &exact[..k];
+    let (even, even_point) = if below.as_bytes()[k - 1] % 2 == 0 {
+        (below.to_string(), point)
+    } else {
+        increment(below, point)
+    };
+    // Keep it only if it reads back as the value.
+    let reads_back = format!("0.{even}e{even_point}").parse::<f64>().ok() == Some(value);
+    if reads_back {
+        (even, even_point)
+    } else {
+        (digits, n)
+    }
+}
+
+/// `digits` + 1 in its last place, and the point moved if it carries out
+/// (999 becomes 1, one place up).
+fn increment(digits: &str, point: i32) -> (String, i32) {
+    let mut bytes = digits.as_bytes().to_vec();
+    for i in (0..bytes.len()).rev() {
+        if bytes[i] == b'9' {
+            bytes[i] = b'0';
+        } else {
+            bytes[i] += 1;
+            let text = String::from_utf8(bytes).unwrap_or_default();
+            return (text.trim_end_matches('0').to_string(), point);
+        }
+    }
+    ("1".to_string(), point + 1)
+}
+
+/// A positive, finite double as m ? 2^e with m odd.
+fn odd_mantissa(value: f64) -> (u64, i32) {
+    let bits = value.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mut mantissa, mut power) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), biased - 1075)
+    };
+    while mantissa != 0 && mantissa & 1 == 0 {
+        mantissa >>= 1;
+        power += 1;
+    }
+    (mantissa, power)
+}
+
+/// The exact decimal of a positive, finite double: its significant digits
+/// and n with the value = 0.digits × 10^n. A double is m × 2^e; for e < 0
+/// that is m × 5^-e / 10^-e, at most 767 significant digits.
+fn exact_digits(value: f64) -> (String, i32) {
+    let (mantissa, power) = odd_mantissa(value);
+    // Little-endian decimal digits of mantissa × 2^power (power ≥ 0) or of
+    // mantissa × 5^-power (power < 0).
+    let mut digits: Vec<u8> = mantissa
+        .to_string()
+        .bytes()
+        .rev()
+        .map(|d| d - b'0')
+        .collect();
+    let (factor, times) = if power >= 0 {
+        (2u8, power)
+    } else {
+        (5u8, -power)
+    };
+    for _ in 0..times {
+        let mut carry = 0u8;
+        for digit in digits.iter_mut() {
+            let product = *digit * factor + carry;
+            *digit = product % 10;
+            carry = product / 10;
+        }
+        if carry > 0 {
+            digits.push(carry);
+        }
+    }
+    let text: String = digits.iter().rev().map(|d| (d + b'0') as char).collect();
+    // For power < 0 the decimal point sits `-power` places from the right.
+    let whole_places = text.len() as i32 - if power < 0 { -power } else { 0 };
+    let leading = text.len() - text.trim_start_matches('0').len();
+    let significant = text
+        .trim_start_matches('0')
+        .trim_end_matches('0')
+        .to_string();
+    (significant, whole_places - leading as i32)
 }
 
 fn encode_string(out: &mut String, text: &str) {
@@ -535,58 +639,26 @@ fn exact_integer(digits: &str) -> Option<f64> {
         return None;
     }
     let value: f64 = digits.parse().ok()?;
-    if !value.is_finite() || exact_decimal(value) != digits {
+    if !value.is_finite() {
         return None;
     }
-    Some(value)
-}
-
-/// The exact decimal digits of a finite, non-negative, whole double.
-fn exact_decimal(value: f64) -> String {
     if value == 0.0 {
-        return "0".to_string();
+        return (digits == "0").then_some(0.0);
     }
-    let bits = value.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = bits & ((1u64 << 52) - 1);
-    let (mut mantissa, mut shift) = if exponent == 0 {
-        (fraction, -1074)
-    } else {
-        (fraction | (1u64 << 52), exponent - 1075)
-    };
-    while shift < 0 && mantissa != 0 && mantissa & 1 == 0 {
-        mantissa >>= 1;
-        shift += 1;
-    }
-    if shift < 0 {
-        return String::new(); // not whole
-    }
-    // Little-endian decimal digits, doubled `shift` times.
-    let mut digits: Vec<u8> = mantissa
-        .to_string()
-        .bytes()
-        .rev()
-        .map(|d| d - b'0')
-        .collect();
-    for _ in 0..shift {
-        let mut carry = 0u8;
-        for digit in digits.iter_mut() {
-            let doubled = *digit * 2 + carry;
-            *digit = doubled % 10;
-            carry = doubled / 10;
-        }
-        if carry > 0 {
-            digits.push(carry);
-        }
-    }
-    digits.iter().rev().map(|d| (d + b'0') as char).collect()
+    // The literal names the double exactly when its digits are the double's
+    // exact decimal, with the point at its end.
+    let (exact, point) = exact_digits(value);
+    let literal = digits.trim_end_matches('0');
+    (exact == literal && point as usize == digits.len()).then_some(value)
 }
 
 /// The double nearest the decimal `int_digits.frac_digits × 10^exponent`,
 /// rounded once, half to even, as Python's float() and JavaScript's Number()
-/// give it for any length; None past every double. The literal itself is not
-/// given to `str::parse`: the digits are normalised to their significant
-/// part and the position of the point, both bounded first.
+/// give it for any length; None past every double. The digits are
+/// normalised to their significant part and the position of the point, so a
+/// value past every double, or below half the smallest, is decided before
+/// any parsing; the rest goes to `str::parse`, which rounds correctly at any
+/// length, in linear time, with every digit kept.
 fn nearest_double(int_digits: &str, frac_digits: &str, exponent: &str) -> Option<f64> {
     let all = format!("{int_digits}{frac_digits}");
     let trimmed_start = all.trim_start_matches('0');
@@ -594,36 +666,31 @@ fn nearest_double(int_digits: &str, frac_digits: &str, exponent: &str) -> Option
     if significant.is_empty() {
         return Some(0.0);
     }
-    let leading_zeros = (all.len() - trimmed_start.len()) as i64;
+    let leading_zeros = (all.len() - trimmed_start.len()) as i128;
     // The value is 0.significant × 10^point.
-    let point = int_digits.len() as i64 - leading_zeros + exponent_of(exponent);
+    let point = int_digits.len() as i128 - leading_zeros + exponent_of(exponent);
     if point >= 310 {
         return None; // at least 10^309, beyond the largest double
     }
     if point <= -324 {
         return Some(0.0); // below 10^-324, under half the smallest double
     }
-    // significant has no trailing zeros, so a dropped tail is nonzero: keep
-    // 767 digits and a sticky 1, within the 768 the parser reads exactly.
-    let kept = if significant.len() > MAX_SIGNIFICANT_DIGITS {
-        format!("{}1", &significant[..MAX_SIGNIFICANT_DIGITS])
-    } else {
-        significant.to_string()
-    };
-    let value: f64 = format!("0.{kept}e{point}").parse().ok()?;
+    let value: f64 = format!("0.{significant}e{point}").parse().ok()?;
     value.is_finite().then_some(value)
 }
 
-/// An exponent's value, saturating far beyond any double's range.
-fn exponent_of(exponent: &str) -> i64 {
+/// An exponent's value, saturating at 10^30: no text is long enough for the
+/// point's offset (at most its length) to bring such a value back into a
+/// double's range.
+fn exponent_of(exponent: &str) -> i128 {
     let (sign, digits) = match exponent.as_bytes().first() {
         Some(b'-') => (-1, &exponent[1..]),
         Some(b'+') => (1, &exponent[1..]),
         _ => (1, exponent),
     };
     let digits = digits.trim_start_matches('0');
-    if digits.len() > 9 {
-        return sign * 1_000_000_000;
+    if digits.len() > 30 {
+        return sign * 10i128.pow(30);
     }
-    sign * digits.parse::<i64>().unwrap_or(0)
+    sign * digits.parse::<i128>().unwrap_or(0)
 }

@@ -185,6 +185,31 @@ func TestCanonicalJSONRefusesGoValues(t *testing.T) {
 	}
 }
 
+func TestExponentSaturatesBeyondAnyOffset(t *testing.T) {
+	// A billion zeros after the point and an exponent of 1,000,000,001 is 1:
+	// the exponent must not be clipped before the offset is added (CodeRabbit,
+	// on the Rust SDK's same code). Only past 10^17 does it saturate.
+	for _, c := range []struct {
+		exponent string
+		want     int64
+	}{
+		{"1000000001", 1_000_000_001},
+		{"-1000000001", -1_000_000_001},
+		{"+99999999999999999", 99_999_999_999_999_999},
+		{"1" + strings.Repeat("0", 40), 100_000_000_000_000_000},
+		{"-" + strings.Repeat("9", 40), -100_000_000_000_000_000},
+		{"0000000000000000000000001", 1},
+	} {
+		if got := exponentOf(c.exponent); got != c.want {
+			t.Fatalf("exponentOf(%q) = %d; want %d", c.exponent, got, c.want)
+		}
+	}
+	value, err := nearestDouble("0", strings.Repeat("0", 999)+"1", "1000")
+	if err != nil || value != 1 {
+		t.Fatalf("0.(999 zeros)1e1000 = %v, %v; want 1", value, err)
+	}
+}
+
 func TestCanonicalJSONOfTextBounds(t *testing.T) {
 	cases := []struct {
 		name string
