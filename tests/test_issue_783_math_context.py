@@ -354,9 +354,16 @@ def test_a_batch_item_fails_for_a_context_it_would_not_apply(client, query, cont
     assert item["error"] == math_context_refusal(query, context)
 
 
-@pytest.mark.parametrize("params", [None, {}, {"context": None}, {"context": {}}])
+NO_PARAMS = object()
+
+
+@pytest.mark.parametrize("params", [NO_PARAMS, None, {}, {"context": None}, {"context": {}}, {"other": 1}],
+                         ids=["no params", "null params", "empty params", "null context", "empty context", "another key"])
 def test_a_batch_item_answers_as_before_without_a_context(client, params):
-    item = _batch(client, TRUE_IDENTITY, params)
+    body = {"query": TRUE_IDENTITY, "type": "math"}
+    if params is not NO_PARAMS:
+        body["params"] = params
+    item = client.post("/verify/batch", json={"items": [body]}).json()["items"][0]
     route = client.post("/verify/math", json={"expression": TRUE_IDENTITY}).json()
 
     assert item["status"] == "completed"
@@ -400,7 +407,7 @@ def test_running_again_refuses_a_context_the_engine_would_not_apply(context):
     assert (outcome.outcome, outcome.reproduced) == (INPUTS_INVALID, False)
 
 
-@pytest.mark.parametrize("inputs", [None, {}, {"context": {}}])
+@pytest.mark.parametrize("inputs", [None, {}, {"context": {}}, {"context": None}])
 def test_running_again_reproduces_without_a_context(inputs):
     attested = math_worker.verify_math_request(TRUE_IDENTITY, {}).proof_ref
     assert reverify("math", TRUE_IDENTITY, inputs, attested).outcome == REPRODUCED
@@ -421,6 +428,7 @@ def test_a_verdict_is_not_restated_under_an_assumption_it_was_not_reached_under(
 
     assert restated(None) == ("VERIFIED", "ADMIT")
     assert restated({"context": {}}) == ("VERIFIED", "ADMIT")
+    assert restated({"context": None}) == ("VERIFIED", "ADMIT")
     assert restated({"context": {"assume": "x > 0"}}) == ("BLOCKED", "DENY")
     assert restated({"context": {"domain": "real"}}) == ("BLOCKED", "DENY")
     assert restated({"context": {"tolerance": 0.5}}) == ("BLOCKED", "DENY")
@@ -433,3 +441,18 @@ def test_the_refusals_are_plain_text():
             assert message == json.loads(json.dumps(message))
             assert len(message) < 200
             assert "<" not in message
+
+
+@pytest.mark.parametrize("inputs", [
+    {"context": None, "variables": {"x": 2}}, {"context": None, "language": "python"}, {"Context": None},
+])
+def test_a_null_context_does_not_let_another_input_through(inputs):
+    attested = math_worker.verify_math_request(TRUE_IDENTITY, {}).proof_ref
+    assert reverify("math", TRUE_IDENTITY, inputs, attested).outcome == INPUTS_INVALID
+
+
+def test_only_maths_reads_a_null_input_as_absent():
+    from qwed_new.core.code_verifier import CodeVerifier
+
+    attested = CodeVerifier().verify_code("x = 1 + 1").proof_ref
+    assert reverify("code", "x = 1 + 1", {"language": None}, attested).outcome == INPUTS_INVALID

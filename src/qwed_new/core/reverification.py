@@ -284,6 +284,9 @@ def reverify(
     if entry is None:
         return Reverification(name, ENGINE_NOT_RERUNNABLE)
     inputs = {} if inputs is None else inputs
+    # A maths context of null is no context, as on /verify/math (#783).
+    if name == "math" and type(inputs) is dict and inputs.get("context", 0) is None:
+        inputs = {key: value for key, value in inputs.items() if key != "context"}
     if not _inputs_valid(query, inputs, entry.inputs):
         return Reverification(name, INPUTS_INVALID)
     # A dialect that is named must be a dialect's name (#556), as on
