@@ -1,7 +1,7 @@
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel
-from typing import Dict, Any
+from typing import Any, Dict, Optional
 
 from qwed_new.core.sql_verifier import (
     DANGEROUS_SQL_FUNCTIONS,
@@ -14,7 +14,7 @@ from qwed_new.core.sql_verifier import (
     sql_function_names,
     substituted_variables,
 )
-from qwed_new.core.sql_dialects import UNSUPPORTED_DIALECT_MESSAGE, dialect_or_none
+from qwed_new.core.sql_dialects import UNSUPPORTED_DIALECT_MESSAGE, dialect_or_none, resolve_dialect
 from qwed_new.core.sql_extension_operators import extension_operators
 from qwed_new.core.sql_work_bounds import MAX_QUERY_CHARS, query_too_long
 from qwed_new.core.sql_write_mode import statement_root, write_mode_refusal
@@ -55,11 +55,8 @@ class SQLGuard:
         # A longer query is refused unread (sql_work_bounds).
         self.max_query_chars = max_query_chars
 
-    def verify_query(self, sql_query: str, dialect: str = "postgres") -> Dict[str, Any]:
-        """
-        Validates SQL syntax and ensures it adheres to mutation policies.
-        Source: QWED-MCP Tools Reference
-        """
+    def _refused_unread(self, sql_query: str, dialect: Any) -> Optional[Dict[str, Any]]:
+        """The refusal of a query that is not read at all, or None."""
         if query_too_long(sql_query, self.max_query_chars):
             return {
                 "verified": False,
@@ -68,10 +65,19 @@ class SQLGuard:
             }
         # The dialect is part of what is checked (#556): one that is not a
         # known dialect's name is refused, never read as another.
-        resolved = dialect_or_none(dialect)
-        if resolved is None:
+        if dialect_or_none(dialect) is None:
             return {"verified": False, "risk": "UNSUPPORTED_DIALECT", "message": UNSUPPORTED_DIALECT_MESSAGE}
-        dialect = resolved
+        return None
+
+    def verify_query(self, sql_query: str, dialect: str = "postgres") -> Dict[str, Any]:
+        """
+        Validates SQL syntax and ensures it adheres to mutation policies.
+        Source: QWED-MCP Tools Reference
+        """
+        unread = self._refused_unread(sql_query, dialect)
+        if unread is not None:
+            return unread
+        dialect = resolve_dialect(dialect)
         try:
             # A query sqlglot and the database may split into tokens
             # differently is not read at all: MySQL reads "--1" as code, so

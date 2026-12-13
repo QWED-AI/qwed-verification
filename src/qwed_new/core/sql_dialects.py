@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import inspect
 import re
-from dataclasses import replace
 from functools import lru_cache, wraps
 from typing import Any, Callable
 
@@ -134,7 +133,8 @@ def _in_declared_dialect(
             return refused() if refused is not None else method(*args, **kwargs)
         bound.arguments["dialect"] = name
         result = method(*bound.args, **bound.kwargs)
-        return replace(result, developer_fields={**result.developer_fields, "dialect": name})
+        # The result as it is, verdict, proof and record, with the dialect named.
+        return result.with_audit_record(result.raw_llm_output, {**result.developer_fields, "dialect": name})
 
     return verified
 

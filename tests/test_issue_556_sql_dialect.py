@@ -186,7 +186,8 @@ def test_property_only_a_plain_ascii_spelling_of_a_known_name_is_accepted(value)
         return
     # What was accepted is the name itself, in some case, with only ASCII
     # whitespace around it, or the one alias.
-    assert isinstance(value, str) and value.isascii()
+    assert isinstance(value, str)
+    assert value.isascii()
     assert value.strip(" \t\r\n\f\v").lower() in {name, "postgresql" if name == "postgres" else name}
     assert resolve_dialect(name) == name
 
@@ -450,8 +451,10 @@ def test_the_route_without_a_dialect_verifies_as_sqlite_and_says_so(client):
     (None, (400, None)), ("", (400, None)), ("nosuch", (400, None)),
 ])
 def test_the_route_judges_pipes_as_the_declared_dialect_reads_them(client, dialect, expected):
+    status, admission = expected
     response = client.post("/verify/sql", json={"query": PIPES, "schema_ddl": DDL, "dialect": dialect})
-    assert (response.status_code, response.json().get("admission")) == expected
+    assert response.status_code == status
+    assert response.json().get("admission") == admission
 
 
 def _from_diagnostic(client, answer, engine_inputs):
