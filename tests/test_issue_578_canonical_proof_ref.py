@@ -261,12 +261,17 @@ def _schema_evidence(result):
         "issues": fields["issues"],
         "paths_checked": fields["summary"]["paths_checked"],
         "constraints_checked": fields["summary"]["constraints_checked"],
+        # The options the verdict was reached under (#785): the defaults.
+        "strict": True,
+        "currency": None,
+        "enable_math_delegation": True,
     }
 
 
 def test_schema_evidence_with_a_large_integer_keeps_its_earlier_ref():
     # An id no double holds: the canonical encoding refuses it, so the
-    # proof_ref is the one releases before #578 gave, and still VERIFIED.
+    # proof_ref is computed as releases before #578 computed it, and the
+    # verdict is still VERIFIED.
     data = {"id": 2**63 - 1}
     result = SchemaVerifier().verify(data, {"type": "object"})
 
