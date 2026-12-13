@@ -14,6 +14,7 @@ from qwed_new.core.sql_verifier import (
     sql_function_names,
     substituted_variables,
 )
+from qwed_new.core.sql_dialects import UNSUPPORTED_DIALECT_MESSAGE, dialect_or_none
 from qwed_new.core.sql_extension_operators import extension_operators
 from qwed_new.core.sql_work_bounds import MAX_QUERY_CHARS, query_too_long
 from qwed_new.core.sql_write_mode import statement_root, write_mode_refusal
@@ -65,6 +66,12 @@ class SQLGuard:
                 "risk": "QUERY_TOO_LARGE",
                 "message": f"The query has more than {self.max_query_chars:,} characters; it is not read.",
             }
+        # The dialect is part of what is checked (#556): one that is not a
+        # known dialect's name is refused, never read as another.
+        resolved = dialect_or_none(dialect)
+        if resolved is None:
+            return {"verified": False, "risk": "UNSUPPORTED_DIALECT", "message": UNSUPPORTED_DIALECT_MESSAGE}
+        dialect = resolved
         try:
             # A query sqlglot and the database may split into tokens
             # differently is not read at all: MySQL reads "--1" as code, so

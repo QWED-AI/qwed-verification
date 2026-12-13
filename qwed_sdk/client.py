@@ -577,6 +577,9 @@ class QWEDClient:
         local SQLGuard is a pre-filter, not a verification, so it is not used
         in the server's place (GHSA-45jv-2j44-4c2q); a server that cannot be
         reached is UNVERIFIABLE, never VERIFIED.
+
+        The verdict holds for ``dialect`` only (#556). The default is SQLite
+        semantics; pass the dialect your database speaks.
         """
         start = time.time()
         try:
