@@ -57,13 +57,13 @@ def engine_runs(monkeypatch):
     return runs
 
 
-def _python(monkeypatch, version=(3, 11, 4), implementation="cpython"):
+def _python(monkeypatch, version=(3, 11, 4), implementation="cpython", platform="linux"):
     """Run as another Python, as far as the cache can tell."""
     monkeypatch.setattr(
         qwed_local, "sys",
         SimpleNamespace(
             version_info=version + ("final", 0), implementation=SimpleNamespace(name=implementation),
-            modules=sys.modules,
+            modules=sys.modules, platform=platform,
         ),
     )
 
@@ -91,6 +91,7 @@ def test_the_environment_names_python_the_sdk_the_server_package_and_the_library
     assert json.loads(qwed_local._cache_environment("sympy")) == {
         "python": ".".join(str(part) for part in sys.version_info[:3]),
         "implementation": sys.implementation.name,
+        "platform": sys.platform,
         "qwed_sdk": qwed_sdk.__version__,
         "qwed_new": qwed_new.__version__,
         "sympy": sympy.__version__,
@@ -182,17 +183,22 @@ def test_an_upgrade_and_a_downgrade_each_read_only_their_own_answers(local, engi
     assert len(engine_runs) == 3
 
 
-@pytest.mark.parametrize("version, implementation", [
-    ((3, 12, 4), "cpython"), ((3, 11, 5), "cpython"), ((3, 10, 4), "cpython"), ((4, 11, 4), "cpython"),
-    ((3, 11, 4), "pypy"), ((3, 11, 4), "CPython"),
+@pytest.mark.parametrize("version, implementation, platform", [
+    ((3, 12, 4), "cpython", "linux"), ((3, 11, 5), "cpython", "linux"), ((3, 10, 4), "cpython", "linux"),
+    ((4, 11, 4), "cpython", "linux"), ((3, 11, 4), "pypy", "linux"), ((3, 11, 4), "CPython", "linux"),
+    # WindowsError is a builtin on Windows only, so code that reads it is
+    # admitted there and not elsewhere.
+    ((3, 11, 4), "cpython", "win32"), ((3, 11, 4), "cpython", "darwin"), ((3, 11, 4), "cpython", "Linux"),
 ])
-def test_an_answer_cached_by_one_python_is_a_miss_in_another(local, engine_runs, monkeypatch, version, implementation):
+def test_an_answer_cached_by_one_python_is_a_miss_in_another(
+    local, engine_runs, monkeypatch, version, implementation, platform,
+):
     _python(monkeypatch)
     local.verify_code(SAFE_CODE)
     local.verify_code(SAFE_CODE)
     assert len(engine_runs) == 1
 
-    _python(monkeypatch, version, implementation)
+    _python(monkeypatch, version, implementation, platform)
     local.verify_code(SAFE_CODE)
 
     assert len(engine_runs) == 2

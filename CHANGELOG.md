@@ -57,7 +57,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   hours, and 16.0.0 returned a `proof_ref` that 15.0.1 had cached, in the
   earlier encoding.
   - The cache key of `verify_code`, `verify_math` and `verify_logic` now
-    also holds the Python version and implementation, the installed
+    also holds the Python version, implementation and platform, the installed
     `qwed_sdk` and `qwed_new` versions, and the engine's library (SymPy for
     maths, Z3 for logic). A change of any is a miss: after an upgrade or a
     downgrade, nothing cached before is read.

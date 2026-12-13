@@ -558,7 +558,7 @@ def _version_of(module: Any) -> Any:
 
 def _cache_environment(*libraries: str) -> Optional[str]:
     """What an answer depends on besides the query and the policy constants
-    below (#782): the Python that ran the check, the installed ``qwed_sdk``
+    below (#782): the Python that ran the check and its platform, the installed ``qwed_sdk``
     and ``qwed_new``, and each of *libraries* (the engine's own). It goes
     into the cache key, so an answer cached under one of them is a miss
     under another: after an upgrade or a downgrade nothing cached is read,
@@ -575,6 +575,8 @@ def _cache_environment(*libraries: str) -> Optional[str]:
     environment: Dict[str, Any] = {
         "python": ".".join(str(part) for part in sys.version_info[:3]),
         "implementation": sys.implementation.name,
+        # The builtins differ by platform too: WindowsError is one on Windows only.
+        "platform": sys.platform,
     }
     for name in ("qwed_sdk", "qwed_new", *libraries):
         module = sys.modules.get(name)
