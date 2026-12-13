@@ -30,7 +30,6 @@ Example:
 """
 
 from typing import Optional, Dict, Any, List
-import importlib
 import json
 import os
 import sys
@@ -566,8 +565,11 @@ def _cache_environment(*libraries: str) -> Optional[str]:
     with no constant to bump by hand, and a cached ``proof_ref`` is always
     in the encoding the installed release computes.
 
-    A package that is not installed is part of the environment (``null``).
-    One that is installed with no version that can be read gives None: the
+    The packages are read from those already loaded, not imported here:
+    this module loads each one it can when it is imported, and verify_code
+    loads ``qwed_new`` before it asks. One that is not loaded is part of the
+    environment (``null``). One that is loaded with no version that can be
+    read gives None: the
     environment cannot be named, so the answer is not cached at all.
     """
     environment: Dict[str, Any] = {
@@ -575,9 +577,8 @@ def _cache_environment(*libraries: str) -> Optional[str]:
         "implementation": sys.implementation.name,
     }
     for name in ("qwed_sdk", "qwed_new", *libraries):
-        try:
-            module = importlib.import_module(name)
-        except ImportError:
+        module = sys.modules.get(name)
+        if module is None:
             environment[name] = None
             continue
         version = _version_of(module)

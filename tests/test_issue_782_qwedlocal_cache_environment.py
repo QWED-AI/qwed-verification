@@ -12,6 +12,7 @@ logic). An environment that cannot be named is not cached at all.
 """
 
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -19,11 +20,12 @@ from hypothesis import given, settings, strategies as st
 
 import qwed_new
 import qwed_sdk
+import qwed_sdk.cache as cache_module
+import qwed_sdk.qwed_local as qwed_local
 from qwed_new.core import code_verifier
 from qwed_new.core.diagnostics import PROOF_ENCODING
-from qwed_sdk import cache as cache_module
-from qwed_sdk import qwed_local
-from qwed_sdk.qwed_local import QWEDLocal
+
+QWEDLocal = qwed_local.QWEDLocal
 
 SAFE_CODE = "x = 1 + 1"
 UNSAFE_CODE = "import os\nos.system('id')"
@@ -59,7 +61,10 @@ def _python(monkeypatch, version=(3, 11, 4), implementation="cpython"):
     """Run as another Python, as far as the cache can tell."""
     monkeypatch.setattr(
         qwed_local, "sys",
-        SimpleNamespace(version_info=version + ("final", 0), implementation=SimpleNamespace(name=implementation)),
+        SimpleNamespace(
+            version_info=version + ("final", 0), implementation=SimpleNamespace(name=implementation),
+            modules=sys.modules,
+        ),
     )
 
 
@@ -82,7 +87,6 @@ def _scripted(client, replies):
 
 def test_the_environment_names_python_the_sdk_the_server_package_and_the_library():
     import sympy
-    import sys
 
     assert json.loads(qwed_local._cache_environment("sympy")) == {
         "python": ".".join(str(part) for part in sys.version_info[:3]),
@@ -99,7 +103,7 @@ def test_z3_is_named_by_the_version_it_reports():
     assert json.loads(qwed_local._cache_environment("z3"))["z3"] == z3.get_version_string()
 
 
-def test_a_package_that_is_not_installed_is_part_of_the_environment():
+def test_a_package_that_is_not_loaded_is_part_of_the_environment():
     environment = json.loads(qwed_local._cache_environment("no_such_package_782"))
     assert environment["no_such_package_782"] is None
     assert qwed_local._cache_environment("no_such_package_782") != qwed_local._cache_environment()
