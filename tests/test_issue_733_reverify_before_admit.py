@@ -767,7 +767,12 @@ def test_the_routes_body_is_capped_with_room_for_the_diagnostic_and_its_token(cl
 # ---------------------------------------------------------------------------
 
 _SCHEMAS = st.sampled_from([DDL, DDL.lower(), "CREATE TABLE users (id INT);", "CREATE TABLE t (id INT);", "", " "])
-_DIALECTS = st.sampled_from(["sqlite", "postgres", "mysql", "SQLITE", "sqlite ", "", "nosuch"])
+_DIALECTS = st.sampled_from([
+    "sqlite", "postgres", "mysql", "SQLITE", "sqlite ", "", "nosuch",
+    # #556: spellings of a name, and what only looks like one.
+    " SQLite\n", "postgresql", "PostgreSQL", "pg", "sqlite\u00a0", "\u0455qlite", "sql\u200bite", "duc\u212adb",
+    "sqlite, normalization_strategy=lowercase",
+])
 _INPUTS = st.dictionaries(
     st.sampled_from(["schema_ddl", "dialect", "language", "context", "Schema_ddl", "schema_ddl "]),
     st.one_of(_SCHEMAS, _DIALECTS, st.none(), st.integers(0, 1), st.just({})),

@@ -166,7 +166,7 @@ let result = client.verify_fact(
 let result = client.verify_sql(
     "SELECT * FROM users WHERE id = 1",
     "CREATE TABLE users (id INT PRIMARY KEY, name TEXT)",
-    "postgresql",
+    "postgres",
 ).await?;
 ```
 

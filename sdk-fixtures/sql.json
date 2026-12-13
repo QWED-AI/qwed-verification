@@ -25,6 +25,7 @@
     },
     "constraint_id": "sql_verifier.sql_valid",
     "critical_count": 0,
+    "dialect": "sqlite",
     "engine": "SQLGlot-AST-Scanner",
     "executable_comments_expanded": false,
     "is_valid": true,
@@ -32,6 +33,7 @@
     "malicious_classification": false,
     "warning_count": 0
   },
+  "dialect": "sqlite",
   "engine": "SQLGlot-AST-Scanner",
   "executable_comments_expanded": false,
   "is_authoritative": true,

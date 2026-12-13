@@ -174,7 +174,9 @@ class QWEDSQLTool(QWEDVerificationTool):
     ):
         super().__init__(api_key=api_key, base_url=base_url)
         self._schema_ddl = schema_ddl or ""
-        self._dialect = dialect or "sqlite"
+        # Only a dialect that is not given is SQLite (#556): an empty one is
+        # sent as it is, and the server refuses it.
+        self._dialect = "sqlite" if dialect is None else dialect
 
     def _run(self, query: str) -> str:
         if not self._schema_ddl.strip():

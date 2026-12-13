@@ -20,6 +20,7 @@ from datetime import datetime
 
 from qwed_new.core.diagnostics import admission_decision, merge_diagnostic_result
 from qwed_new.core.math_worker import _setting as _numeric_setting
+from qwed_new.core.sql_dialects import DEFAULT_ROUTE_DIALECT, OMITTED_DIALECT_WARNING, resolve_dialect
 from qwed_new.core.route_diagnostics import logic_diagnostic, natural_language_diagnostic
 from qwed_new.core.trust import attest_and_enforce
 
@@ -229,6 +230,10 @@ class BatchVerificationService:
                 # attempt's (#578).
                 item.raw_llm_output = None
                 item.proof_evidence = None
+                # Nor is its verdict or its error: an attempt that fails has
+                # no verdict, and one that completes has no error.
+                item.result = None
+                item.error = None
                 try:
                     # Bound each item so a stalled verification cannot keep the
                     # job active forever; the timeout is caught below and the
@@ -405,13 +410,18 @@ class BatchVerificationService:
             schema_ddl = item.params.get("schema_ddl")
             if not schema_ddl:
                 raise ValueError("Missing 'schema_ddl'")
+            # As /verify/sql (#556): a dialect that is named must be a
+            # dialect's name, or the item fails with no verdict; one that is
+            # not named is SQLite, and the item's answer says so.
+            dialect_omitted = "dialect" not in item.params
+            dialect = DEFAULT_ROUTE_DIALECT if dialect_omitted else resolve_dialect(item.params["dialect"])
 
             def _verify_sql() -> Dict[str, Any]:
                 verifier = SQLVerifier()
                 result = verifier.verify_sql(
                     item.query,
                     schema_ddl,
-                    dialect=item.params.get("dialect", "sqlite")
+                    dialect=dialect,
                 )
                 dr = attest_and_enforce(result, engine="sql", query=item.query, organization_id=organization_id, admission=admission_decision)
                 item.proof_evidence = dr.proof_evidence
@@ -419,6 +429,8 @@ class BatchVerificationService:
                 # As /verify/sql: a proven-malicious query is VERIFIED but
                 # must not be admitted (#307).
                 serialized["admission"] = admission_decision(dr).value
+                if dialect_omitted:
+                    serialized["warnings"] = [dict(OMITTED_DIALECT_WARNING)]
                 return serialized
 
             return await asyncio.to_thread(_verify_sql)

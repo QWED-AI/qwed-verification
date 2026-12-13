@@ -59,6 +59,50 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **A SQL dialect that is not a dialect's name is refused, not read as
+  another one (#556).** A SQL verdict holds for one dialect, and the dialect
+  is in the evidence, but a `dialect` of `null` or `""` was read as
+  sqlglot's generic dialect, which is no database's, and the verdict did not
+  say so. Hardening and correctness: no query was found admitted that every
+  one of SQLite, PostgreSQL and MySQL refuses.
+  - `/verify/sql` answers 400 for a `dialect` that is null, empty, not text
+    or not a name sqlglot knows; a `/verify/batch` SQL item fails with no
+    verdict; `/verification-context/from-diagnostic` does not run the engine
+    (`inputs_invalid`, `BLOCKED`). `SQLVerifier.verify_sql` returns `BLOCKED`
+    with the new `sql_verifier.unsupported_dialect`; `verify_batch` is
+    `BLOCKED` in its usual shape, each result with that constraint.
+    `SQLGuard.verify_query` refuses with `UNSUPPORTED_DIALECT`.
+  - A name is plain ASCII: a no-break or zero-width space beside it, a
+    letter from another script (`ѕqlite` with a Cyrillic `ѕ`) and settings
+    after it (`"mysql, normalization_strategy = lowercase"`) are refused.
+    Some of these were read as the dialect before.
+  - A known name is read in any ASCII case, with ASCII whitespace around it,
+    and `postgresql` is read as `postgres`. `SQLITE`, `MySQL` and
+    `postgresql` were refused before as unknown.
+  - Every SQL answer has the dialect used in `developer_fields.dialect`.
+  - Without `dialect`, `/verify/sql` and batch SQL items still verify as
+    SQLite, and the answer now has `warnings` with the code
+    `sql.dialect_omitted`: the verdict holds for SQLite only. A later major
+    release requires `dialect`. `QWEDClient.verify_sql` sends `"sqlite"`
+    unless told otherwise, so it gets no warning; pass your database's
+    dialect. `SQLVerifier` and `SQLGuard` still default to `postgres`.
+  - **TypeScript SDK:** `verifySQL` sent `'postgresql'` when no dialect was
+    given, a name the server refused, so every such call was `BLOCKED`. It
+    sends `'postgres'`, and an empty dialect is sent as it is and refused,
+    not replaced by the default. A released TypeScript SDK still sends
+    `'postgresql'` for a dialect that is missing or empty, and a server with
+    this change verifies it as PostgreSQL.
+  - **CrewAI and LangChain:** `QWEDSQLTool(dialect="")` and
+    `QWEDVerificationCallback(sql_dialect="")` replaced an empty dialect
+    with `"sqlite"`. It is sent as it is and refused; only `None` is
+    `"sqlite"`.
+  - **`proof_ref` (ADR-006):** the evidence holds the one name, so a query
+    verified with `" sqlite"`, `"sqlite "` or another spelling with
+    whitespace around it has a new `proof_ref`, the one `"sqlite"` gives; a
+    token issued for such a spelling is `not_reproduced` on
+    `from-diagnostic`. `SQLVerifier.verify_batch` is the same. A `proof_ref`
+    for a dialect given by its exact name, or not given, is unchanged.
+
 - **Badges escape every value they show (SnykCode `python/XSS`).**
   `qwed_new.api.badges` put the label, message, color, status and engine
   into its SVG as given, so `/badge/custom?message=<script>...` returned an

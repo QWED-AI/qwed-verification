@@ -30,6 +30,7 @@ from .sql_filter_check import (
     _unrestricted_or_operand,
     setting_dependent_tokens,
 )
+from .sql_dialects import each_in_declared_dialect, in_declared_dialect
 from .sql_executable_comments import expand_executable_comments, has_executable_comment
 from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
@@ -1223,6 +1224,7 @@ class SQLVerifier:
             return CONSTRAINT_UNRESTRICTED_OR
         return CONSTRAINT_SQL_VALID if is_valid else CONSTRAINT_COMPLEXITY_LIMIT_EXCEEDED
 
+    @in_declared_dialect
     def verify_sql(
         self, 
         query: str, 
@@ -2054,6 +2056,7 @@ class SQLVerifier:
     # Batch Verification
     # =========================================================================
     
+    @each_in_declared_dialect
     def verify_batch(
         self, 
         queries: List[str], 
