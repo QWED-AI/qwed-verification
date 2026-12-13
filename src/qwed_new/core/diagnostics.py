@@ -436,6 +436,10 @@ from qwed_new.core.attestation_formats import PROOF_ENCODING  # noqa: E402
 PROOF_ENCODING_KEY = "proof_encoding"
 # And the text its proof_ref hashes, for the audit row (#578).
 PROOF_EVIDENCE_KEY = "proof_evidence"
+# The key under which the control plane passes what its engine evaluated,
+# as the engine was given it and before the response is made safe to
+# display (#784). No route returns the dict that holds it.
+EVALUATED_KEY = "evaluated"
 
 
 def _sha256_ref(payload: str) -> str:
@@ -625,6 +629,12 @@ class DiagnosticResult:
     # stores it as proof_evidence, so a reader can rebuild the proof_ref
     # from the row. Internal: not in to_dict, which a response carries.
     proof_evidence: Optional[str] = field(default=None, repr=False, compare=False)
+    # The statement the engine evaluated, exactly as it was given to it
+    # (#784), for a verdict reached on a translation: the token's
+    # qwed.query_hash is its SHA-256. developer_fields.translated_expression
+    # is the same statement made safe to display, and what is displayed is
+    # not what is signed. Internal: not in to_dict.
+    evaluated_statement: Optional[str] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.agent_message or not self.agent_message.strip():
@@ -675,6 +685,7 @@ class DiagnosticResult:
             proof_encoding=self.proof_encoding,
             legacy_source=self.legacy_source,
             proof_evidence=self.proof_evidence,
+            evaluated_statement=self.evaluated_statement,
         )
 
     def with_audit_record(
@@ -695,6 +706,7 @@ class DiagnosticResult:
             proof_encoding=self.proof_encoding,
             legacy_source=self.legacy_source,
             proof_evidence=self.proof_evidence,
+            evaluated_statement=self.evaluated_statement,
         )
 
     def with_proof_origin(
@@ -714,7 +726,13 @@ class DiagnosticResult:
             proof_encoding=proof_encoding,
             legacy_source=legacy_source,
             proof_evidence=self.proof_evidence if proof_evidence is None else proof_evidence,
+            evaluated_statement=self.evaluated_statement,
         )
+
+    def with_evaluated_statement(self, statement: Optional[str]) -> "DiagnosticResult":
+        """This result, naming the statement its engine evaluated (#784).
+        For the route that rebuilds a control-plane diagnostic."""
+        return replace(self, evaluated_statement=statement)
 
     @property
     def legacy_proof_ref(self) -> Optional[str]:
@@ -1669,6 +1687,7 @@ __all__ = [
     "PROOF_ENCODING",
     "PROOF_ENCODING_KEY",
     "PROOF_EVIDENCE_KEY",
+    "EVALUATED_KEY",
     "proof_text_and_encoding",
     "enforce_trust_decision",
     "admission_decision",

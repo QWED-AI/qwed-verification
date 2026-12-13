@@ -54,11 +54,19 @@ def _attested_statement(dr: DiagnosticResult, query: str) -> str:
     and ``logic_diagnostic`` mark it with ``verification_scope``), so its
     attestation binds that translation, as the control plane's own attestation
     does. Any other verdict binds the query.
+
+    The translation is bound as the engine was given it (#784):
+    ``evaluated_statement`` where the result names one. Its
+    ``translated_expression`` field is what a response shows, which the
+    control plane makes safe to display, and is read only for a result that
+    names no evaluated statement (one built without the control plane).
     """
     fields = dr.developer_fields
-    expression = fields.get("translated_expression")
-    if fields.get("verification_scope") == "translated_expression_only" and isinstance(expression, str) and expression:
-        return expression
+    if fields.get("verification_scope") != "translated_expression_only":
+        return query
+    for statement in (dr.evaluated_statement, fields.get("translated_expression")):
+        if isinstance(statement, str) and statement:
+            return statement
     return query
 
 

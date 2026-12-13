@@ -78,6 +78,22 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **A token signs the statement its engine evaluated (#784).** A verdict
+  token's `query_hash` is the SHA-256 of what the verdict is about.
+  - **Batch maths:** a `/verify/batch` maths item was evaluated without the
+    whitespace around it and signed with it. It signs the text it
+    evaluates, as `/verify/math` does. **`query_hash` changes** for a batch
+    maths item written with whitespace around it; a token issued for one
+    before did not match the text evaluated. Its `proof_ref` is unchanged.
+  - **Natural-language maths and logic:** the signed statement, and the
+    logic evidence, were built from the response after it is made safe to
+    display (markup removed, `& < > " '` escaped). No signed token was found
+    with a changed statement, as the maths engine, the maths whitelist and
+    the logic DSL each refuse text the sanitiser would change, but nothing
+    else kept it so. Both now come from what the engine was given. What a
+    response shows is made safe as before. No `proof_ref` or `query_hash`
+    changes for a result these routes return today.
+
 - **A SQL dialect that is not a dialect's name is refused, not read as
   another one (#556).** A SQL verdict holds for one dialect, and the dialect
   is in the evidence, but a `dialect` of `null` or `""` was read as
