@@ -27,8 +27,9 @@ from typing import Any, Dict
 _APPLIED_WITHOUT_A_CLAIM = {"domain": ("real",)}
 
 # A key is named in the refusal only if it is a short plain name; anything
-# else a caller sends is not repeated back.
-_PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}", re.ASCII)
+# else a caller sends is not repeated back. re.ASCII keeps \w to ASCII
+# letters, digits and "_": a letter of another script is not a plain name.
+_PLAIN_KEY = re.compile(r"[A-Za-z_]\w{0,31}", re.ASCII)
 
 CONSTRAINT_UNSUPPORTED_CONTEXT = "math.unsupported_context"
 

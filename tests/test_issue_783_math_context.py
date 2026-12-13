@@ -130,6 +130,11 @@ def test_what_no_path_applies_is_refused_on_both(expression, context):
     ("", "a context key that is not a plain name"),
     ("d" + CYRILLIC_O + "main", "a context key that is not a plain name"),
     ("1x", "a context key that is not a plain name"),
+    # Letters and digits of other scripts are not plain (the pattern is ASCII).
+    ("k\u00e9y", "a context key that is not a plain name"),
+    ("key\u0661", "a context key that is not a plain name"),
+    ("\uff4b\uff45\uff59", "a context key that is not a plain name"),
+    ("key\n", "a context key that is not a plain name"),
 ])
 def test_the_refusal_names_a_plain_key_and_repeats_no_other(key, named):
     message = math_context_refusal(IDENTITY, {key: 1})
