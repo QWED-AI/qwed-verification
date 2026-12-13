@@ -26,9 +26,9 @@ from enum import Enum
 # The longest label or message a badge takes.
 MAX_BADGE_TEXT = 100
 _HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
-# C0 controls, DEL and C1 controls: XML 1.0 forbids most of them, and a
-# badge has no use for any.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# C0 controls, DEL and C1 controls, which XML 1.0 forbids (most of them) and
+# a badge has no use for; and U+FFFE and U+FFFF, which XML 1.0 forbids too.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]")
 # What a browser opening the SVG may load or run: nothing but its own inline
 # styles, so a value escaping were ever missed still could not run script.
 SVG_RESPONSE_HEADERS = {
@@ -101,7 +101,8 @@ X_ICON = '''<g transform="translate({x}, 4) scale(0.6)">
 
 def _badge_text(value: object, name: str) -> str:
     """``value`` if it is text a badge can show: a string of at most
-    MAX_BADGE_TEXT characters with no control character or lone surrogate."""
+    MAX_BADGE_TEXT characters with no control character, no U+FFFE or
+    U+FFFF, and no lone surrogate: nothing XML 1.0 cannot hold."""
     if not isinstance(value, str):
         raise BadgeError(f"{name} must be text")
     if len(value) > MAX_BADGE_TEXT:
@@ -264,7 +265,8 @@ def custom_badge(
     return generate_badge(
         label=label,
         message=message,
-        color=color or BadgeColor.INFO.value,
+        # The preset only when no color is given: an empty one is refused.
+        color=BadgeColor.INFO.value if color is None else color,
         include_icon=logo,
         icon_type="qwed",
     )

@@ -39,6 +39,7 @@ HOSTILE_TEXT = [
     "<foreignObject><iframe src=x></iframe></foreignObject>",
     "\uff1cscript\uff1e fullwidth look-alikes",
     "\u200b<script>alert(1)</script> after a zero-width space",
+    "\ufffd replacement character",
     "<SCRIPT>alert(1)</SCRIPT>",
     "",
     "x" * MAX_BADGE_TEXT,
@@ -75,8 +76,9 @@ def test_every_badge_function_escapes(text):
 
 @pytest.mark.parametrize("text", [
     "a\x00b", "a\x01b", "tab\there", "line\nbreak", "cr\rhere", "del\x7f", "c1\x85", "lone \ud800 surrogate",
-    "x" * (MAX_BADGE_TEXT + 1),
-], ids=["NUL", "SOH", "tab", "newline", "CR", "DEL", "C1 NEL", "lone surrogate", "one over the limit"])
+    "a\ufffeb", "a\uffffb", "x" * (MAX_BADGE_TEXT + 1),
+], ids=["NUL", "SOH", "tab", "newline", "CR", "DEL", "C1 NEL", "lone surrogate", "U+FFFE", "U+FFFF",
+        "one over the limit"])
 def test_text_a_badge_cannot_show_is_refused(text):
     with pytest.raises(BadgeError):
         generate_badge(label=text, message="m")
@@ -101,6 +103,11 @@ def test_other_colors_are_refused(color):
 
 def test_a_custom_badge_without_a_color_uses_the_preset():
     _assert_inert(custom_badge(label="l", message="m", color=None))
+
+
+def test_an_empty_color_is_refused_not_replaced_by_the_preset():
+    with pytest.raises(BadgeError):
+        custom_badge(label="l", message="m", color="")
 
 
 # ---------------------------------------------------------------- the router, mounted
@@ -138,8 +145,9 @@ def test_hostile_values_through_the_routes_are_shown_as_text(client, path, param
 
 
 @pytest.mark.parametrize("params", [
-    {"color": "red"}, {"color": '#fff" onload="alert(1)'}, {"message": "a\x00b"},
-], ids=["named color", "quote in color", "NUL"])
+    {"color": "red"}, {"color": '#fff" onload="alert(1)'}, {"color": ""}, {"message": "a\x00b"},
+    {"message": "a\ufffeb"},
+], ids=["named color", "quote in color", "empty color", "NUL", "U+FFFE"])
 def test_values_a_badge_cannot_show_get_400_with_a_fixed_message(client, params):
     response = client.get("/badge/custom", params=params)
 
