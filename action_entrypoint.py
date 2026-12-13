@@ -38,6 +38,16 @@ def get_env(name: str, default: str = "") -> str:
     return os.environ.get(f"INPUT_{name.upper()}", default)
 
 
+def fail_on_findings() -> bool:
+    """Whether a finding fails the step. Only an explicit opt-out turns it off.
+
+    GitHub inputs arrive as text, so `False`, `" false "` and `false` all mean
+    off. Every other value, including an empty one, keeps the gate on: the input
+    is documented as failing the step on a finding, and a typo must not open it.
+    """
+    return get_env("FAIL_ON_FINDINGS", "true").strip().lower() != "false"
+
+
 def _is_within(root: str, path: str) -> bool:
     try:
         return os.path.commonpath([root, path]) == root
@@ -175,7 +185,7 @@ def _finish_scan(scan_type: str, findings: list, files_scanned: int, errors: lis
     admission = "ADMIT" if verified else "DENY"
     _set_vc_outputs(verdict, admission, evidence, scan_type, reason=reason)
 
-    if not verified and get_env("FAIL_ON_FINDINGS", "true") == "true":
+    if not verified and fail_on_findings():
         sys.exit(1)
 
 
@@ -231,7 +241,7 @@ def action_verify():
         admission = "ADMIT" if admitted else "DENY"
         _set_vc_outputs(verdict, admission, {"explanation": explanation}, engine)
         
-        if not admitted and get_env("FAIL_ON_FINDINGS", "true") == "true":
+        if not admitted and fail_on_findings():
             sys.exit(1)
             
     except Exception as e:
@@ -660,7 +670,7 @@ def action_verify_process():
     _set_vc_outputs("UNVERIFIABLE", "DENY", evidence, "process", reason=PROCESS_NOT_VERIFIED)
 
     # The lint gate: a missing step or milestone fails the step, as before.
-    if findings and get_env("FAIL_ON_FINDINGS", "true") == "true":
+    if findings and fail_on_findings():
         sys.exit(1)
 
 
