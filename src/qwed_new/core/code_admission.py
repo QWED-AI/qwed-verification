@@ -488,6 +488,14 @@ _RECOMMENDATION = (
 _Finding = Tuple[str, str]
 
 
+def _name_text(name: Any) -> str:
+    """A configured name as the checks compare it. A member of a ``str``
+    enum compares and hashes as its value, so its value is the name: its
+    own ``str()`` may be the member's label (``Name.NP``), which the checks
+    never see. Anything that is not text is named by its ``str()``."""
+    return str.__str__(name) if isinstance(name, str) else str(name)
+
+
 def configuration_evidence(trusted_modules: Iterable[Any], bound_names: Iterable[Any]) -> Dict[str, Any]:
     """What a CodeVerifier's evidence says of its configuration (#785).
 
@@ -498,8 +506,8 @@ def configuration_evidence(trusted_modules: Iterable[Any], bound_names: Iterable
     ``proof_ref``, of every verdict the server's routes return is as it was.
     Otherwise both are named, each as a sorted list, under one key.
     """
-    trusted = sorted({str(name) for name in trusted_modules})
-    bound = sorted({str(name) for name in bound_names})
+    trusted = sorted({_name_text(name) for name in trusted_modules})
+    bound = sorted({_name_text(name) for name in bound_names})
     if not trusted and not bound:
         return {}
     return {"configuration": {"trusted_modules": trusted, "bound_names": bound}}

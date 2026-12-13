@@ -18,7 +18,9 @@ Example:
 """
 
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import math
 import re
@@ -27,6 +29,32 @@ import json
 from qwed_new.core.diagnostics import DiagnosticResult
 
 from .verification_context import VerificationContextDocument
+
+# enable_math_delegation as one verdict reads it (#785). It is an attribute
+# a caller may change, also from another thread while a verdict is being
+# reached; a verdict reads it once, here, so the checks and the evidence
+# cannot say different things. Held with the verifier it was read from, so
+# one verifier's reading is never another's. None outside a verdict.
+_MATH_DELEGATION: ContextVar[Optional[Tuple[Any, bool]]] = ContextVar("qwed_schema_math_delegation", default=None)
+
+
+def _reads_its_options_once(method):
+    """For SchemaVerifier.verify and verify_ucp_transaction: the verdict is
+    reached under one reading of ``enable_math_delegation``. A verdict
+    reached inside another (UCP's base check) keeps the outer reading."""
+
+    @wraps(method)
+    def verdict(self, *args, **kwargs):
+        reading = _MATH_DELEGATION.get()
+        if reading is not None and reading[0] is self:
+            return method(self, *args, **kwargs)
+        token = _MATH_DELEGATION.set((self, bool(self.enable_math_delegation)))
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            _MATH_DELEGATION.reset(token)
+
+    return verdict
 
 
 @dataclass
@@ -262,9 +290,18 @@ class SchemaVerifier:
         return {
             "strict": bool(strict),
             "currency": currency if isinstance(currency, str) else None,
-            "enable_math_delegation": bool(self.enable_math_delegation),
+            "enable_math_delegation": self._math_delegation(),
         }
 
+    def _math_delegation(self) -> bool:
+        """Whether totals are checked: this verdict's one reading of
+        ``enable_math_delegation``, or the attribute outside a verdict."""
+        reading = _MATH_DELEGATION.get()
+        if reading is not None and reading[0] is self:
+            return reading[1]
+        return bool(self.enable_math_delegation)
+
+    @_reads_its_options_once
     def verify(
         self, 
         data: Any, 
@@ -1227,7 +1264,7 @@ class SchemaVerifier:
                 self._validate_node(value, properties[key], prop_path, issues, stats, strict, currency)
                 
                 # Check for math delegation
-                if self.enable_math_delegation and key.lower() in self.MATH_FIELDS:
+                if self._math_delegation() and key.lower() in self.MATH_FIELDS:
                     self._check_math_field(key, value, data, prop_path, issues, stats, currency)
             
             elif strict and additional is False:
@@ -1451,6 +1488,7 @@ class SchemaVerifier:
                 )
             })
     
+    @_reads_its_options_once
     def verify_ucp_transaction(
         self,
         transaction: Dict[str, Any],

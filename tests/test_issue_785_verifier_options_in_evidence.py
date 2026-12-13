@@ -143,6 +143,37 @@ def test_the_order_and_the_container_of_the_names_do_not_matter(first, second):
     assert one.proof_ref == other.proof_ref
 
 
+def test_a_member_of_a_string_enum_is_named_by_its_value_as_the_checks_compare_it():
+    from enum import Enum
+
+    class Name(str, Enum):
+        NP = "np"
+        NUMPY = "numpy"
+
+    by_member = CodeVerifier(trusted_modules=[Name.NUMPY], bound_names=[Name.NP])
+    by_value = CodeVerifier(trusted_modules=["numpy"], bound_names=["np"])
+
+    for code in (PLAIN, USES_NUMPY, READS_NP):
+        member, value = by_member.verify_code(code), by_value.verify_code(code)
+        assert member.developer_fields["is_valid"] is value.developer_fields["is_valid"]
+        assert member.proof_ref == value.proof_ref
+    assert _evidence(by_member.verify_code(PLAIN))["configuration"] == {
+        "trusted_modules": ["numpy"], "bound_names": ["np"],
+    }
+    # The checks do read the member as its value: the code is admitted.
+    assert by_member.verify_code(READS_NP).developer_fields["is_valid"] is True
+
+
+def test_a_subclass_of_str_with_its_own_text_is_named_by_its_value():
+    class Loud(str):
+        def __str__(self):
+            return "SOMETHING ELSE"
+
+    assert code_admission.configuration_evidence([Loud("numpy")], [Loud("np")]) == {
+        "configuration": {"trusted_modules": ["numpy"], "bound_names": ["np"]},
+    }
+
+
 def test_names_given_as_one_string_are_named_as_the_verifier_reads_them():
     # A string is an iterable of its characters, and that is how the
     # verifier reads it: the evidence says so, not what the caller meant.
@@ -266,7 +297,8 @@ def test_the_schema_evidence_names_its_three_options():
 def test_strict_flipped_alone_gives_another_proof_ref(data, verdicts):
     strict, lenient = _schema(data, CLOSED, strict=True), _schema(data, CLOSED, strict=False)
 
-    assert (strict.developer_fields["is_valid"], lenient.developer_fields["is_valid"]) == verdicts
+    assert strict.developer_fields["is_valid"] is verdicts[0]
+    assert lenient.developer_fields["is_valid"] is verdicts[1]
     assert strict.proof_ref != lenient.proof_ref
 
 
@@ -279,7 +311,8 @@ def test_strict_flipped_alone_gives_another_proof_ref(data, verdicts):
 def test_the_currency_flipped_alone_gives_another_proof_ref(data, verdicts):
     exact, dollars = _schema(data, TOTALS), _schema(data, TOTALS, currency="USD")
 
-    assert (exact.developer_fields["is_valid"], dollars.developer_fields["is_valid"]) == verdicts
+    assert exact.developer_fields["is_valid"] is verdicts[0]
+    assert dollars.developer_fields["is_valid"] is verdicts[1]
     assert exact.proof_ref != dollars.proof_ref
 
 
@@ -291,7 +324,8 @@ def test_the_currency_flipped_alone_gives_another_proof_ref(data, verdicts):
 def test_math_delegation_flipped_alone_gives_another_proof_ref(data, verdicts):
     checked, unchecked = _schema(data, TOTALS, delegation=True), _schema(data, TOTALS, delegation=False)
 
-    assert (checked.developer_fields["is_valid"], unchecked.developer_fields["is_valid"]) == verdicts
+    assert checked.developer_fields["is_valid"] is verdicts[0]
+    assert unchecked.developer_fields["is_valid"] is verdicts[1]
     assert checked.proof_ref != unchecked.proof_ref
 
 
@@ -351,3 +385,76 @@ def test_a_changed_option_object_is_read_at_each_verdict():
     assert (before.developer_fields["is_valid"], after.developer_fields["is_valid"]) == (False, True)
     assert _evidence(after)["enable_math_delegation"] is False
     assert before.proof_ref != after.proof_ref
+
+
+@pytest.mark.parametrize("started_with", [True, False])
+def test_an_option_changed_while_a_verdict_is_reached_does_not_split_it(started_with):
+    # The attribute may be changed from another thread. The verdict and its
+    # evidence both follow the one reading taken when the verdict began.
+    verifier = SchemaVerifier(enable_math_delegation=started_with)
+    validate = verifier._validate_node
+
+    def flips_then_validates(*args, **kwargs):
+        verifier.enable_math_delegation = not started_with
+        return validate(*args, **kwargs)
+
+    verifier._validate_node = flips_then_validates
+    result = verifier.verify(DOES_NOT_ADD_UP, TOTALS)
+
+    assert verifier.enable_math_delegation is (not started_with), "the attribute did change"
+    assert _evidence(result)["enable_math_delegation"] is started_with
+    assert result.developer_fields["is_valid"] is (not started_with), "checked as the evidence says"
+    assert result.proof_ref == _schema(DOES_NOT_ADD_UP, TOTALS, delegation=started_with).proof_ref
+
+
+def test_the_ucp_check_and_its_base_check_share_one_reading():
+    transaction = {"currency": "USD", "subtotal": 10.0, "tax": 1.0, "total": 12.0, "items": []}
+    verifier = SchemaVerifier(enable_math_delegation=False)
+    validate = verifier._validate_node
+
+    def flips_then_validates(*args, **kwargs):
+        verifier.enable_math_delegation = True
+        return validate(*args, **kwargs)
+
+    verifier._validate_node = flips_then_validates
+    result = verifier.verify_ucp_transaction(transaction)
+
+    assert verifier.enable_math_delegation is True, "the attribute did change"
+    assert result.status.value == "VERIFIED"
+    assert _evidence(result)["enable_math_delegation"] is False
+    # The whole verdict is the one a verifier with delegation off gives.
+    assert result.proof_ref == SchemaVerifier(enable_math_delegation=False).verify_ucp_transaction(transaction).proof_ref
+
+
+def test_one_verifiers_reading_is_not_anothers():
+    outer, inner = SchemaVerifier(enable_math_delegation=True), SchemaVerifier(enable_math_delegation=False)
+    validate = outer._validate_node
+    seen = []
+
+    def verifies_with_another(*args, **kwargs):
+        if not seen:
+            seen.append(inner.verify(DOES_NOT_ADD_UP, TOTALS))
+        return validate(*args, **kwargs)
+
+    outer._validate_node = verifies_with_another
+    result = outer.verify(DOES_NOT_ADD_UP, TOTALS)
+
+    assert _evidence(seen[0])["enable_math_delegation"] is False
+    assert seen[0].developer_fields["is_valid"] is True
+    assert _evidence(result)["enable_math_delegation"] is True
+    assert result.developer_fields["is_valid"] is False
+
+
+def test_no_reading_is_left_behind_after_a_verdict_or_an_error():
+    from qwed_new.core import schema_verifier
+
+    verifier = SchemaVerifier()
+    verifier.verify({"a": 1}, CLOSED)
+    assert schema_verifier._MATH_DELEGATION.get() is None
+
+    def fails(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    verifier._validate_node = fails
+    assert verifier.verify({"a": 1}, CLOSED).status.value == "BLOCKED"
+    assert schema_verifier._MATH_DELEGATION.get() is None
