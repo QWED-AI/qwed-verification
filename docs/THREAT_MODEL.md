@@ -1,6 +1,6 @@
 # QWED Threat Model
 
-> **Draft, 13 December 2026. Not reviewed, not published.** Written from the
+> **Last reviewed 13 December 2026.** Written from the
 > source of each repository listed under *Scope*. Every statement names the file
 > it rests on. This repository was read at `main` 4183871a; the SQL dialect rules come from 4a016575 (#556). Section 6 comes from one reading of each repository;
 > statements marked *(to confirm)* are the least certain. Nothing here was
