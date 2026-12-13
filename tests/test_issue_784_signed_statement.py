@@ -372,13 +372,22 @@ def test_a_batch_maths_item_signs_the_text_it_evaluates(client, before, after):
     assert _query_hash(direct["attestation"]) == _sha256(IDENTITY)
 
 
-@pytest.mark.parametrize("inside", ["2 +  2 = 4", "2 +\t2 = 4", "2+2=4", "2 + 2 = 4\u200b"])
+@pytest.mark.parametrize("inside", ["2 +  2 = 4", "2 +\t2 = 4", "2+2=4"])
 def test_only_the_whitespace_around_a_batch_item_is_dropped(client, inside):
-    response = client.post("/verify/batch", json={"items": [{"query": f"  {inside}  ", "type": "math"}]})
-    (item,) = response.json()["items"]
-    if item["status"] == "completed" and "attestation" in item["result"]:
-        assert _query_hash(item["result"]["attestation"]) == _sha256(inside)
-        assert _query_hash(item["result"]["attestation"]) != _sha256(IDENTITY) or inside == IDENTITY
+    item = _batch_math(client, f"  {inside}  ")
+
+    assert item["status"] == "VERIFIED"
+    assert _query_hash(item["attestation"]) == _sha256(inside)
+    assert item["developer_fields"]["query"] == inside
+
+
+def test_a_zero_width_space_is_not_whitespace_around_a_batch_item(client):
+    # str.strip() leaves it, so the engine is given it, and refuses it.
+    item = _batch_math(client, f" {IDENTITY}\u200b ")
+
+    assert item["status"] == "BLOCKED"
+    assert item["developer_fields"]["query"] == f"{IDENTITY}\u200b"
+    assert "attestation" not in item
 
 
 def test_the_direct_route_signs_the_expression_as_it_was_given(client):
@@ -387,8 +396,8 @@ def test_the_direct_route_signs_the_expression_as_it_was_given(client):
     given = "  2 + 2 = 4 "
     direct = client.post("/verify/math", json={"expression": given}).json()
 
-    if "attestation" in direct:
-        assert _query_hash(direct["attestation"]) == _sha256(given)
+    assert direct["status"] == "VERIFIED"
+    assert _query_hash(direct["attestation"]) == _sha256(given)
 
 
 def test_a_false_batch_identity_is_signed_for_the_text_evaluated_too(client):
@@ -396,3 +405,25 @@ def test_a_false_batch_identity_is_signed_for_the_text_evaluated_too(client):
 
     assert (item["status"], item["admission"]) == ("VERIFIED", "BLOCKED")
     assert _query_hash(item["attestation"]) == _sha256("2 + 2 = 5")
+
+
+def _restated(client, query, answer):
+    response = client.post("/verification-context/from-diagnostic", json={
+        "query": query,
+        "verifier": "QWED",
+        "diagnostic": {"status": answer["status"], "agent_message": "m", "proof_ref": answer["proof_ref"]},
+        "attestation_token": answer["attestation"],
+    })
+    assert response.status_code == 200, response.text
+    document = response.json()
+    return document["verdict"], document["context"]["decision"]["admission"]
+
+
+def test_a_batch_maths_token_is_restated_for_the_text_it_signs(client):
+    written = "  2 + 2 = 4\n"
+    item = _batch_math(client, written)
+
+    # The statement is in the item's answer, for the caller to restate.
+    assert item["developer_fields"]["query"] == IDENTITY
+    assert _restated(client, IDENTITY, item) == ("VERIFIED", "ADMIT")
+    assert _restated(client, written, item) == ("BLOCKED", "DENY")

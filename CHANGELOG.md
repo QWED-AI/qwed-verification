@@ -85,6 +85,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     evaluates, as `/verify/math` does. **`query_hash` changes** for a batch
     maths item written with whitespace around it; a token issued for one
     before did not match the text evaluated. Its `proof_ref` is unchanged.
+    To restate such a token on `/verification-context/from-diagnostic`,
+    send the text evaluated, which the item's answer gives in
+    `developer_fields.query`; the item's text with its whitespace is
+    answered `BLOCKED`.
   - **Natural-language maths and logic:** the signed statement, and the
     logic evidence, were built from the response after it is made safe to
     display (markup removed, `& < > " '` escaped). No signed token was found
