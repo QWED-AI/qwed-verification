@@ -251,6 +251,20 @@ class SchemaVerifier:
         # current contents. Bounded: cleared when exceeding the budget.
         self._shape_cache: Dict[str, List[str]] = {}
     
+    def _options_evidence(self, strict: Any, currency: Any) -> Dict[str, Any]:
+        """The options a verdict was reached under, for its evidence (#785).
+        Each changes the verdict: ``strict`` whether a property the schema
+        does not name is refused, ``currency`` how a total is rounded, and
+        ``enable_math_delegation`` whether totals are checked at all. Each
+        is written as the checks read it: ``strict`` and
+        ``enable_math_delegation`` by their truth, and a ``currency`` that is
+        not text as none."""
+        return {
+            "strict": bool(strict),
+            "currency": currency if isinstance(currency, str) else None,
+            "enable_math_delegation": bool(self.enable_math_delegation),
+        }
+
     def verify(
         self, 
         data: Any, 
@@ -372,6 +386,7 @@ class SchemaVerifier:
             "issues": serialized_issues,
             "paths_checked": stats["paths_checked"],
             "constraints_checked": stats["constraints_checked"],
+            **self._options_evidence(strict, currency),
         }
         try:
             proof_data = _evidence_proof_data(schema_evidence)
@@ -1552,7 +1567,8 @@ class SchemaVerifier:
                 "instance": transaction,
                 "verdict": "VALID" if is_valid else "INVALID",
                 "issues": issues,
-                "currency": effective_currency,
+                # As the base check above was run: not strict, in this currency.
+                **self._options_evidence(False, effective_currency),
             }
             proof_data = _evidence_proof_data(ucp_evidence)
         except ValueError as exc:

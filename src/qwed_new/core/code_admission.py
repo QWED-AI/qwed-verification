@@ -488,6 +488,23 @@ _RECOMMENDATION = (
 _Finding = Tuple[str, str]
 
 
+def configuration_evidence(trusted_modules: Iterable[Any], bound_names: Iterable[Any]) -> Dict[str, Any]:
+    """What a CodeVerifier's evidence says of its configuration (#785).
+
+    ``trusted_modules`` and ``bound_names`` change which code is admitted,
+    so a verdict reached with either is for other rules than the default
+    ones, and its ``proof_ref`` must not be the default's. Nothing is added
+    for the default configuration (neither given), so the evidence, and the
+    ``proof_ref``, of every verdict the server's routes return is as it was.
+    Otherwise both are named, each as a sorted list, under one key.
+    """
+    trusted = sorted({str(name) for name in trusted_modules})
+    bound = sorted({str(name) for name in bound_names})
+    if not trusted and not bound:
+        return {}
+    return {"configuration": {"trusted_modules": trusted, "bound_names": bound}}
+
+
 def findings(nodes: Iterable[ast.AST], trusted: FrozenSet[str] = frozenset()) -> List[Dict[str, Any]]:
     """CodeVerifier findings for what in ``nodes`` (every node of the
     module's AST) the lists do not admit: imports, module names and values,

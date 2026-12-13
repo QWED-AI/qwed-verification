@@ -552,6 +552,8 @@ class CodeVerifier:
         self._taint_analyzer = None  # Lazy-loaded
         self._trusted_modules = frozenset(trusted_modules)
         self._bound_names = frozenset(bound_names)
+        # In every evidence this verifier builds: {} for the default (#785).
+        self._configured = code_admission.configuration_evidence(self._trusted_modules, self._bound_names)
     
     @property
     def taint_analyzer(self):
@@ -754,6 +756,7 @@ class CodeVerifier:
             "critical_count": sum(1 for i in issues if i.severity == "CRITICAL"),
             "warning_count": sum(1 for i in issues if i.severity == "WARNING"),
             "issue_types": sorted({i.issue_type for i in issues}),
+            **self._configured,
         }
     
     # =========================================================================
@@ -1724,6 +1727,7 @@ class CodeVerifier:
                 }
                 for v in taint_result["vulnerabilities"]
             ],
+            **self._configured,
         }
 
         if is_safe:
@@ -2111,6 +2115,7 @@ class CodeVerifier:
                 {"status": item["status"], "is_valid": item["developer_fields"].get("is_valid")}
                 for item in items
             ],
+            **self._configured,
         }
 
         if is_safe_all:
