@@ -154,7 +154,8 @@ def _sql(query=SQL, schema_ddl=DDL, dialect=None):
 
 VERDICTS = {
     "maths": _math,
-    "maths with a context": lambda: _math("2 + 2 = 4", {"domain": "real"}),
+    # No context and an empty one are the same: none (#783).
+    "maths with an empty context": lambda: ("math", "2 + 2 = 4", {"context": {}}, _math()[3]),
     "maths with symbols": lambda: _math("(x + 1)**2 = x**2 + 2*x + 1"),
     "code": _code,
     "code with its language": lambda: _code(language="python"),
@@ -353,9 +354,9 @@ def _wrong_inputs():
     code = _code()
     sql = _sql()
     postgres = _sql(dialect="postgres")
-    # The context plays no part in an identity's verdict (only in the value
-    # of an expression with no "=", which is never VERIFIED), so there is no
-    # wrong context to try: only one of the wrong form.
+    # No context is applied to an identity (only to an expression with no
+    # "=", which is never VERIFIED), so one that holds anything is refused
+    # (#783), as is one of the wrong form.
     math = _math()
     return {
         "SQL with no inputs": (sql, None, INPUTS_INVALID),
@@ -377,6 +378,8 @@ def _wrong_inputs():
         "code with SQL's input": (code, {"schema_ddl": DDL}, INPUTS_INVALID),
         "maths with a context that is not an object": (math, {"context": [["x", 2]]}, INPUTS_INVALID),
         "maths with an unknown input": (math, {"context": {}, "variables": {"x": 2}}, INPUTS_INVALID),
+        "maths with a context it does not apply": (math, {"context": {"domain": "real"}}, INPUTS_INVALID),
+        "maths with an assumption": (math, {"context": {"assume": "x > 0"}}, INPUTS_INVALID),
         "maths with code's input": (math, {"language": "python"}, INPUTS_INVALID),
     }
 
@@ -389,6 +392,7 @@ WRONG_INPUT_NAMES = [
     "code with a language that is not text", "code with an unknown input", "code with a key that differs in case",
     "code with a key with a trailing space", "code with SQL's input",
     "maths with a context that is not an object", "maths with an unknown input", "maths with code's input",
+    "maths with a context it does not apply", "maths with an assumption",
 ]
 
 

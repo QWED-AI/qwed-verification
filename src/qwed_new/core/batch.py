@@ -19,6 +19,7 @@ from enum import Enum
 from datetime import datetime
 
 from qwed_new.core.diagnostics import admission_decision, merge_diagnostic_result
+from qwed_new.core.math_context import math_context_refusal
 from qwed_new.core.math_worker import _setting as _numeric_setting
 from qwed_new.core.sql_dialects import DEFAULT_ROUTE_DIALECT, OMITTED_DIALECT_WARNING, resolve_dialect
 from qwed_new.core.route_diagnostics import logic_diagnostic, natural_language_diagnostic
@@ -449,6 +450,12 @@ class BatchVerificationService:
         # The text the engine is given, and so the statement the token
         # signs (#784): it signed item.query, with the whitespace around it.
         expression = item.query.strip()
+        # As /verify/math (#783): a context the engine would not apply fails
+        # the item with no verdict; one it applies goes to the engine.
+        context = item.params.get("context")
+        refusal = math_context_refusal(expression, context)
+        if refusal:
+            raise ValueError(refusal)
         deadline = _math_deadline.get()
         if deadline is not None and deadline <= time.monotonic():
             dr = math_worker.timeout_result(0.0)
@@ -456,7 +463,7 @@ class BatchVerificationService:
         else:
             # Waits for a free worker within the item's limit, so a batch
             # larger than the pool runs in turn rather than being refused.
-            dr = math_worker.run_math("batch", (expression,), deadline=deadline)
+            dr = math_worker.run_math("batch", (expression, context), deadline=deadline)
 
         # As /verify/math: a VERIFIED identity is signed and its attestation
         # enforced, and is BLOCKED if signing fails (#271, #320). Admission is

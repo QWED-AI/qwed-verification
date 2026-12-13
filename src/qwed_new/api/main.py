@@ -28,6 +28,7 @@ from qwed_new.core.diagnostics import (
     merge_diagnostic_result,
 )
 from qwed_new.core.math_identity import math_parse_error_result
+from qwed_new.core.math_context import math_context_refusal
 from qwed_new.core.math_worker import run_math_async
 from qwed_new.core.sql_dialects import (
     DEFAULT_ROUTE_DIALECT,
@@ -1064,7 +1065,7 @@ async def verify_code(
         return response
 
 
-@app.post("/verify/math")
+@app.post("/verify/math", responses={400: {"description": "Missing 'expression', or an unsupported 'context'"}})
 async def verify_math(
     request: dict,
     tenant: TenantContext = Depends(get_current_tenant),
@@ -1074,6 +1075,10 @@ async def verify_math(
     expression = request.get("expression")
     if not expression:
         raise HTTPException(status_code=400, detail="Missing 'expression'")
+    # A context is applied or refused, never ignored (#783).
+    refusal = math_context_refusal(expression, request.get("context"))
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
 
     try:
         # SymPy runs in a worker process with a wall-clock limit (GHSA-qgjc):

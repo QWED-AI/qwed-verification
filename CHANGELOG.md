@@ -78,6 +78,31 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **A maths `context` is applied or refused, never ignored (#783).**
+  `/verify/math` read one key of `context` on one path and dropped the rest
+  without a word. `sqrt(x**2) = x` with `{"assume": "x > 0"}` was answered
+  disproven, with the same `proof_ref` as without it: true for unrestricted
+  `x`, and not the problem asked. It failed closed: no claim was admitted
+  that should not be.
+  - No context is applied to an identity (an expression with `=`), which is
+    decided for unrestricted symbols, so any key there is refused,
+    `{"domain": "real"}` included. An expression without `=` applies
+    `{"domain": "real"}` and refuses every other key and value. No context,
+    `null` and `{}` are the same.
+  - **A caller who sends a context the engine does not apply now gets a
+    refusal.** `/verify/math` answers 400 and names the key; a
+    `/verify/batch` maths item fails with no verdict;
+    `/verification-context/from-diagnostic` answers `inputs_invalid`
+    (`BLOCKED`) and does not run the engine; the engine called directly is
+    `BLOCKED` with `math.unsupported_context`. No SDK sends a maths context.
+  - A batch maths item applies `{"domain": "real"}` in `params.context`, as
+    the route does; it was ignored there.
+  - An answer reached under a context names it in
+    `developer_fields.context_applied`.
+  - QWED does not apply assumptions: a claim that holds only under one
+    (`x > 0`) cannot be sent as an identity with the assumption beside it.
+  - No `proof_ref` changes.
+
 - **A token signs the statement its engine evaluated (#784).** A verdict
   token's `query_hash` is the SHA-256 of what the verdict is about.
   - **Batch maths:** a `/verify/batch` maths item was evaluated without the

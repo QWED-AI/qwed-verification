@@ -53,6 +53,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
+from qwed_new.core.math_context import (
+    CONSTRAINT_UNSUPPORTED_CONTEXT,
+    UnsupportedMathContext,
+    applied_math_context,
+    states_a_claim,
+)
 from qwed_new.core.diagnostics import DiagnosticResult
 
 # A job's result: a DiagnosticResult, or ENGINE_MATH's verify_math dict. A
@@ -148,17 +154,40 @@ def verify_math_request(expression: str, context: Dict[str, Any]) -> DiagnosticR
     from qwed_new.core.math_identity import math_identity_result, math_parse_error_result
     from qwed_new.core.safe_parser import SafeParserError
 
+    # A context is applied or refused, never ignored (#783). The route
+    # refuses one with a 400 before it gets here; this is for every other
+    # caller of the engine.
     try:
-        if "=" in expression:
+        context = applied_math_context(expression, context)
+    except UnsupportedMathContext:
+        return _unsupported_context_result()
+    try:
+        if states_a_claim(expression):
             # Shared with batch math items (#530): proven false is VERIFIED
             # with is_valid False (#437), an undecided difference UNVERIFIABLE.
             return math_identity_result(expression)
-        return _no_claim_result(expression, context or {})
+        return _context_named(_no_claim_result(expression, context), context)
     except SafeParserError as e:
         _raise_if_out_of_memory(e)
         # Input the parser refused is the caller's to fix, not an internal
         # error (#522); SQL and schema use the same shape.
         return math_parse_error_result(e)
+
+
+def _unsupported_context_result() -> DiagnosticResult:
+    return DiagnosticResult.blocked(
+        "The maths context is not supported, so the expression was not evaluated",
+        developer_fields={"constraint_id": CONSTRAINT_UNSUPPORTED_CONTEXT, "is_valid": False},
+    )
+
+
+def _context_named(result: DiagnosticResult, context: Dict[str, Any]) -> DiagnosticResult:
+    """``result``, saying which context it was reached under (#783). Only an
+    expression without "=" applies one, and it has no evidence to hold it:
+    its verdict is never VERIFIED."""
+    if context:
+        result.developer_fields["context_applied"] = dict(context)
+    return result
 
 
 def _raise_if_out_of_memory(error: Exception) -> None:
@@ -260,17 +289,24 @@ def _expression_result(sympy, parsed, simplified, is_ambiguous: bool, context: D
     )
 
 
-def verify_batch_math(expression: str) -> DiagnosticResult:
-    """The verdict for a /verify/batch math item, before attestation."""
+def verify_batch_math(expression: str, context: Any = None) -> DiagnosticResult:
+    """The verdict for a /verify/batch math item, before attestation.
+    ``context`` is the item's, read as /verify/math reads its own (#783)."""
     from qwed_new.core.math_identity import math_identity_result, math_parse_error_result
     from qwed_new.core.safe_parser import SafeParserError
 
     try:
-        if "=" not in expression:
+        context = applied_math_context(expression, context)
+    except UnsupportedMathContext:
+        dr = _unsupported_context_result()
+        dr.developer_fields.update({"query": expression, "type": "math"})
+        return dr
+    try:
+        if not states_a_claim(expression):
             # The verdict /verify/math gives (#576): division by zero,
             # undefined and ambiguous input is BLOCKED, as there, not
             # math.no_claim.
-            dr = _no_claim_result(expression, {})
+            dr = _context_named(_no_claim_result(expression, context), context)
             dr.developer_fields.update({"query": expression, "type": "math"})
             return dr
         # The verdict /verify/math gives (#530): a claim proven false is

@@ -14,8 +14,10 @@ The inputs are those of the engine's ``/verify`` route besides the
 statement, with the same defaults. They are not signed, and need not be:
 what counts is whether the engine, given them, reproduces the verdict and
 its ``proof_ref``. Inputs that lead it to another result do not; inputs it
-reads the same way ("py" for "python", or any maths context for a statement
-with "=", whose verdict does not depend on it) reproduce the same result.
+reads the same way ("py" for "python", "SQLITE" for "sqlite") reproduce the
+same result. Inputs the engine would not apply are refused, as on its route:
+a SQL dialect that is not a dialect's name (#556), a maths context with a
+key or a value the engine does not apply (#783).
 
 Which ``proof_ref`` of the fresh result is compared follows the token
 (#578): one that names ``qwed.proof_encoding`` is compared with the
@@ -38,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from qwed_new.core.attestation_formats import PROOF_ENCODING
+from qwed_new.core.math_context import math_context_refusal
 from qwed_new.core.sql_dialects import DEFAULT_ROUTE_DIALECT, dialect_or_none
 from qwed_new.core.diagnostics import (
     AdmissionDecision,
@@ -286,6 +289,10 @@ def reverify(
     # A dialect that is named must be a dialect's name (#556), as on
     # /verify/sql: it is refused here, not run as some other dialect.
     if name == "sql" and "dialect" in inputs and dialect_or_none(inputs["dialect"]) is None:
+        return Reverification(name, INPUTS_INVALID)
+    # A maths context the engine would not apply (#783), as on /verify/math:
+    # it is refused here, not run as if it had not been sent.
+    if name == "math" and math_context_refusal(query, inputs.get("context")) is not None:
         return Reverification(name, INPUTS_INVALID)
     try:
         result = _run(entry, query, inputs)
