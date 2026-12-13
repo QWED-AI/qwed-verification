@@ -112,7 +112,7 @@ def test_an_empty_color_is_refused_not_replaced_by_the_preset():
 
 # ---------------------------------------------------------------- the router, mounted
 
-@pytest.fixture()
+@pytest.fixture
 def client():
     app = FastAPI()
     app.include_router(create_badge_router())

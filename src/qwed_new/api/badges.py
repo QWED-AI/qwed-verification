@@ -297,7 +297,7 @@ def create_badge_router():
             ) from None
         return Response(content=svg, media_type="image/svg+xml", headers=SVG_RESPONSE_HEADERS)
     
-    @router.get("/verified")
+    @router.get("/verified", responses=invalid)
     async def get_verified_badge(verified: bool = True):
         """Get a verified/failed badge."""
         return svg_response(lambda: verified_badge(verified))
@@ -307,7 +307,7 @@ def create_badge_router():
         """Get a badge for a specific status."""
         return svg_response(lambda: status_badge(status))
     
-    @router.get("/attestation/{attestation_id}")
+    @router.get("/attestation/{attestation_id}", responses=invalid)
     async def get_attestation_badge(attestation_id: str):
         """Get a badge for a specific attestation."""
         # In production, look up the attestation
