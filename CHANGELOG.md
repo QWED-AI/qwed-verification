@@ -68,8 +68,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - `/verify/sql` answers 400 for a `dialect` that is null, empty, not text
     or not a name sqlglot knows; a `/verify/batch` SQL item fails with no
     verdict; `/verification-context/from-diagnostic` does not run the engine
-    (`inputs_invalid`, `BLOCKED`). `SQLVerifier.verify_sql` and `verify_batch` return `BLOCKED`
-    with the new `sql_verifier.unsupported_dialect`, and
+    (`inputs_invalid`, `BLOCKED`). `SQLVerifier.verify_sql` returns `BLOCKED`
+    with the new `sql_verifier.unsupported_dialect`; `verify_batch` is
+    `BLOCKED` in its usual shape, each result with that constraint.
     `SQLGuard.verify_query` refuses with `UNSUPPORTED_DIALECT`.
   - A name is plain ASCII: a no-break or zero-width space beside it, a
     letter from another script (`ѕqlite` with a Cyrillic `ѕ`) and settings

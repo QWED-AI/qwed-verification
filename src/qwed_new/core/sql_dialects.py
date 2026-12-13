@@ -118,13 +118,9 @@ def unsupported_dialect_result() -> DiagnosticResult:
     )
 
 
-def in_declared_dialect(method: Callable[..., DiagnosticResult]) -> Callable[..., DiagnosticResult]:
-    """For SQLVerifier.verify_sql and verify_batch, which take a ``dialect``
-    parameter. The method runs with the dialect's one name, so that name
-    is what it analyses in and what enters its evidence; its answer names
-    the dialect in ``developer_fields.dialect``. A dialect that is not a
-    dialect's name is BLOCKED and the method does not run."""
-
+def _in_declared_dialect(
+    method: Callable[..., DiagnosticResult], refused: Callable[[], DiagnosticResult] | None,
+) -> Callable[..., DiagnosticResult]:
     signature = inspect.signature(method)
 
     @wraps(method)
@@ -135,9 +131,25 @@ def in_declared_dialect(method: Callable[..., DiagnosticResult]) -> Callable[...
         bound.apply_defaults()
         name = dialect_or_none(bound.arguments["dialect"])
         if name is None:
-            return unsupported_dialect_result()
+            return refused() if refused is not None else method(*args, **kwargs)
         bound.arguments["dialect"] = name
         result = method(*bound.args, **bound.kwargs)
         return replace(result, developer_fields={**result.developer_fields, "dialect": name})
 
     return verified
+
+
+def in_declared_dialect(method: Callable[..., DiagnosticResult]) -> Callable[..., DiagnosticResult]:
+    """For SQLVerifier.verify_sql. The method runs with the dialect's one
+    name, so that name is what it analyses in and what enters its evidence;
+    its answer names the dialect in ``developer_fields.dialect``. A dialect
+    that is not a dialect's name is BLOCKED and the method does not run."""
+    return _in_declared_dialect(method, unsupported_dialect_result)
+
+
+def each_in_declared_dialect(method: Callable[..., DiagnosticResult]) -> Callable[..., DiagnosticResult]:
+    """For SQLVerifier.verify_batch, the same way. A dialect that is not a
+    dialect's name goes to the method as it is: each query is then BLOCKED
+    by verify_sql, and the batch's answer keeps its shape (``results``,
+    ``summary``) and is BLOCKED with them."""
+    return _in_declared_dialect(method, None)

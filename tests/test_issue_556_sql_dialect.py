@@ -27,6 +27,7 @@ from qwed_new.core.reverification import (
     reverify,
 )
 from qwed_new.core.sql_dialects import (
+    CONSTRAINT_UNSUPPORTED_DIALECT,
     DEFAULT_ROUTE_DIALECT,
     OMITTED_DIALECT_WARNING,
     UNSUPPORTED_DIALECT_MESSAGE,
@@ -34,7 +35,7 @@ from qwed_new.core.sql_dialects import (
     dialect_or_none,
     resolve_dialect,
 )
-from qwed_new.core.sql_verifier import CONSTRAINT_UNSUPPORTED_DIALECT, SQLVerifier
+from qwed_new.core.sql_verifier import SQLVerifier
 from qwed_new.guards.sql_guard import SQLGuard
 
 DDL = "CREATE TABLE orders (id INT, total INT, user_id INT)"
@@ -205,8 +206,23 @@ def test_the_engine_blocks_it_without_a_schema_too(value):
 
 
 @pytest.mark.parametrize("value", REFUSED)
-def test_a_batch_of_the_engine_is_blocked(value):
-    assert _blocked_for_the_dialect(SQLVerifier().verify_batch([SQL], DDL, dialect=value))
+def test_a_batch_of_the_engine_is_blocked_in_the_shape_of_a_batch(value):
+    batch = SQLVerifier().verify_batch([SQL, PIPES], DDL, dialect=value)
+    fields = batch.developer_fields
+    assert (batch.status.value, batch.proof_ref, admission_decision(batch).value) == ("BLOCKED", None, "BLOCKED")
+    assert (fields["constraint_id"], fields["is_valid"]) == ("sql_verifier.batch_blocked", False)
+    assert [item["developer_fields"]["constraint_id"] for item in fields["results"]] == [CONSTRAINT_UNSUPPORTED_DIALECT] * 2
+    assert [item["proof_ref"] for item in fields["results"]] == [None, None]
+    summary = fields["summary"]
+    assert (summary["total"], summary["safe"], summary["unsafe"], summary["blocked"]) == (2, 0, 0, 2)
+    assert "dialect" not in fields
+
+
+def test_an_empty_batch_of_the_engine_is_still_an_empty_batch():
+    for value in (None, "nosuch", "sqlite"):
+        assert SQLVerifier().verify_batch([], DDL, dialect=value).developer_fields["constraint_id"] == (
+            "sql_verifier.empty_batch"
+        )
 
 
 @pytest.mark.parametrize("written, name", SPELLINGS)
@@ -224,9 +240,10 @@ def test_the_dialect_is_read_however_it_is_passed():
     by_name = SQLVerifier().verify_sql(query=SQL, schema_ddl=DDL, dialect="MySQL", check_complexity=False)
     by_position = SQLVerifier().verify_sql(SQL, DDL, "MySQL", False)
     assert by_name.developer_fields["dialect"] == by_position.developer_fields["dialect"] == "mysql"
-    assert by_name.proof_ref == by_position.proof_ref is not None
+    assert by_name.proof_ref is not None
+    assert by_name.proof_ref == by_position.proof_ref
     assert _blocked_for_the_dialect(SQLVerifier().verify_sql(SQL, DDL, ""))
-    assert _blocked_for_the_dialect(SQLVerifier().verify_batch(queries=[SQL], schema_ddl=DDL, dialect=None))
+    assert SQLVerifier().verify_batch(queries=[SQL], schema_ddl=DDL, dialect=None).status.value == "BLOCKED"
 
 
 def test_the_library_default_is_still_postgres():
@@ -494,3 +511,25 @@ def test_a_batch_item_without_a_dialect_verifies_as_sqlite_and_says_so(client):
     assert item["status"] == "completed"
     assert item["result"]["developer_fields"]["dialect"] == "sqlite"
     assert item["result"]["warnings"] == [OMITTED_DIALECT_WARNING]
+
+
+def test_a_job_run_again_with_a_refused_dialect_does_not_keep_its_earlier_verdict(isolated_audit_chain):
+    import asyncio
+
+    from qwed_new.core.batch import (
+        BatchItem,
+        BatchJob,
+        BatchVerificationService,
+        VerificationType,
+    )
+
+    item = BatchItem(id="j-0", query=SQL, verification_type=VerificationType.SQL, params={"schema_ddl": DDL})
+    job = BatchJob(job_id="j", organization_id=1, items=[item])
+    service = BatchVerificationService()
+
+    asyncio.run(service.process_job(job))
+    assert (item.status, item.result["admission"]) == ("completed", "ADMIT")
+
+    item.params["dialect"] = "nosuch"
+    asyncio.run(service.process_job(job))
+    assert (item.status, item.result, item.error) == ("failed", None, UNSUPPORTED_DIALECT_MESSAGE)
