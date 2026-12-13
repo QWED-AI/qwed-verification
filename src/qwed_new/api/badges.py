@@ -26,17 +26,19 @@ import re
 from typing import Optional
 from enum import Enum
 
-# The longest label or message a badge takes.
+# The longest label, message, status or engine a caller may give; the limit
+# is on the caller's value, before a badge lowercases it or adds a prefix.
 MAX_BADGE_TEXT = 100
 _HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
 # C0 controls, DEL and C1 controls, which XML 1.0 forbids (most of them) and
 # a badge has no use for; and U+FFFE and U+FFFF, which XML 1.0 forbids too.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]")
-# What a browser opening the SVG may load or run: nothing but its own inline
-# styles, so a value whose escaping were ever missed still could not run
-# script.
+# What a browser opening the SVG may load or run: nothing, so a value whose
+# escaping were ever missed still could not run script or CSS. The badge needs
+# none: its colors and fonts are SVG presentation attributes, which CSP does
+# not govern.
 SVG_RESPONSE_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "Content-Security-Policy": "default-src 'none'",
     "X-Content-Type-Options": "nosniff",
 }
 

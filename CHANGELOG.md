@@ -70,12 +70,14 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - Text is XML-escaped, quotes too. A label, message, status or engine that
     is not a string, holds a character XML 1.0 cannot (a control character,
     U+FFFE, U+FFFF or a lone surrogate), or is longer than 100 characters
-    (`MAX_BADGE_TEXT`) is refused (`BadgeError`). The routes answer 400 with
-    a fixed message, or 422 for `/badge/custom` text over the limit.
+    (`MAX_BADGE_TEXT`) is refused (`BadgeError`). The limit is on the
+    caller's value, before a badge lowercases a status or puts `QWED ` before
+    an engine. The routes answer 400 with a fixed message, or 422 for
+    `/badge/custom` text over the limit.
   - A color must be `#rgb` or `#rrggbb`; an empty one is refused, and only
     an omitted one gets the preset.
   - Every badge response carries `Content-Security-Policy: default-src
-    'none'; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`.
+    'none'` and `X-Content-Type-Options: nosniff`.
   - Tests: `tests/test_badges_svg_escaping.py` (markup, quotes, comments,
     CDATA, entities, look-alikes, zero-width and control characters, the
     length limit, colors, and each route mounted in an application).
