@@ -49,6 +49,28 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Changed
 
+- **An option that changes a library verifier's verdict is in its evidence
+  (#785).** Hardening, for callers of the library; the server's routes use
+  the default configuration and their answers are unchanged.
+  - `CodeVerifier(trusted_modules=..., bound_names=...)` changes which code
+    is admitted, and neither was in the evidence, so two configurations
+    gave one `proof_ref` for verdicts reached under different rules. A
+    configuration that is not the default is now named in the evidence of
+    `verify_code`, `verify_python_deep` and `verify_batch`, under
+    `configuration`, as sorted lists.
+    A name that is not text is now a `TypeError` when the verifier is built:
+    it named no module and no variable, and its text need not be the same
+    twice. The code sandbox answers UNVERIFIABLE for a context whose key is
+    not text.
+  - `SchemaVerifier`'s evidence, and `verify_ucp_transaction`'s, name
+    `strict`, `currency` and `enable_math_delegation`.
+  - **`proof_ref` (ADR-006):** every `SchemaVerifier` `proof_ref` changes,
+    and so does a `CodeVerifier` one reached with `trusted_modules` or
+    `bound_names`. No route returns either: `SchemaVerifier` has no route,
+    and the routes build `CodeVerifier` with neither option. A
+    `CodeVerifier` `proof_ref` under the default configuration, and so
+    every `proof_ref` of `/verify/code`, is unchanged.
+
 - **What `QWEDLocal` caches is bound to the environment that computed it
   (#782).** Hardening; no supported release served a stale verdict. A cached
   answer was found by the exact query, the provider, the model and a policy
