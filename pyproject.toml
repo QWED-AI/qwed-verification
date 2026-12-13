@@ -107,6 +107,8 @@ dev = [
     "matplotlib>=3.7.0",
     "docker>=7.0.0",
     "jsonschema>=4.20.0",
+    # tests/test_badges_svg_escaping.py parses badges with the hardened parser.
+    "defusedxml>=0.7.1",
 ]
 
 
