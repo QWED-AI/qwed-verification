@@ -541,3 +541,67 @@ def test_a_job_run_again_with_a_refused_dialect_does_not_keep_its_earlier_verdic
     item.params["dialect"] = "SQLite"
     asyncio.run(service.process_job(job))
     assert (item.status, item.result["admission"], item.error) == ("completed", "ADMIT", None)
+
+
+# ---------------------------------------------------------------------------
+# The || cases of the issue, on its own schema
+# ---------------------------------------------------------------------------
+
+USERS_DDL = (
+    "CREATE TABLE users (id INT, name TEXT, tenant INT, password TEXT); "
+    "CREATE TABLE orders (id INT, user_id INT, total INT)"
+)
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT id, total FROM orders WHERE user_id = 5 || 1 = 1",
+    "SELECT id FROM users WHERE tenant = 2 || tenant = tenant",
+])
+@pytest.mark.parametrize("dialect, admission", [
+    ("sqlite", "ADMIT"), ("postgres", "ADMIT"), ("postgresql", "ADMIT"), ("mysql", "BLOCKED"),
+    (None, "BLOCKED"), ("", "BLOCKED"), ("nosuch", "BLOCKED"),
+])
+def test_the_pipes_of_the_issue_under_each_dialect(query, dialect, admission):
+    assert admission_decision(SQLVerifier().verify_sql(query, USERS_DDL, dialect=dialect)).value == admission
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT id, total FROM orders WHERE user_id = 5 OR 1 = 1",
+    "SELECT id FROM users WHERE tenant = 2 OR tenant = tenant",
+])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres", "postgresql", "mysql", "MySQL", None, "", "nosuch"])
+def test_the_same_written_with_or_is_blocked_under_each(query, dialect):
+    assert admission_decision(SQLVerifier().verify_sql(query, USERS_DDL, dialect=dialect)).value == "BLOCKED"
+
+
+# ---------------------------------------------------------------------------
+# The CrewAI tool and the LangChain callback
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("given, sent_as", [
+    ({}, "sqlite"), ({"dialect": None}, "sqlite"), ({"dialect": "postgres"}, "postgres"),
+    # Sent as it is, for the server to refuse: once replaced by "sqlite".
+    ({"dialect": ""}, ""), ({"dialect": " "}, " "),
+])
+def test_the_crewai_tool_sends_the_dialect_it_was_given(client, monkeypatch, given, sent_as):
+    from tests.test_issue_608_sql_schema import _sql_tool
+
+    tool, sent = _sql_tool(client, monkeypatch, schema_ddl=DDL, **given)
+    answer = tool._run(SQL)
+
+    assert [body["dialect"] for body in sent] == [sent_as]
+    assert answer.startswith("✅ SAFE") is (sent_as.strip() != "")
+
+
+@pytest.mark.parametrize("given, sent_as", [
+    ({}, "sqlite"), ({"sql_dialect": None}, "sqlite"), ({"sql_dialect": "postgres"}, "postgres"),
+    ({"sql_dialect": ""}, ""), ({"sql_dialect": " "}, " "),
+])
+def test_the_langchain_callback_sends_the_dialect_it_was_given(client, monkeypatch, given, sent_as):
+    from tests.test_issue_608_sql_schema import _callback
+
+    callback, sent = _callback(client, monkeypatch, sql_schema_ddl=DDL, **given)
+    record = callback._verify_output("```sql\n" + SQL + "\n```")
+
+    assert [body["dialect"] for body in sent] == [sent_as]
+    assert [check["verified"] for check in record["verifications"]] == [sent_as.strip() != ""]

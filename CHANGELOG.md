@@ -92,6 +92,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     not replaced by the default. A released TypeScript SDK still sends
     `'postgresql'` for a dialect that is missing or empty, and a server with
     this change verifies it as PostgreSQL.
+  - **CrewAI and LangChain:** `QWEDSQLTool(dialect="")` and
+    `QWEDVerificationCallback(sql_dialect="")` replaced an empty dialect
+    with `"sqlite"`. It is sent as it is and refused; only `None` is
+    `"sqlite"`.
   - **`proof_ref` (ADR-006):** the evidence holds the one name, so a query
     verified with `" sqlite"`, `"sqlite "` or another spelling with
     whitespace around it has a new `proof_ref`, the one `"sqlite"` gives; a
