@@ -569,7 +569,9 @@ class QWEDVerificationCallback(BaseCallbackHandler if LANGCHAIN_AVAILABLE else o
         self.block_on_failure = block_on_failure
         self.log_results = log_results
         self.sql_schema_ddl = sql_schema_ddl or ""
-        self.sql_dialect = sql_dialect or "sqlite"
+        # Only a dialect that is not given is SQLite (#556): an empty one is
+        # sent as it is, and the server refuses it.
+        self.sql_dialect = "sqlite" if sql_dialect is None else sql_dialect
         
         # Track verifications
         self.verification_results: List[Dict[str, Any]] = []

@@ -412,6 +412,23 @@ describe('client', () => {
         expect(r.verified).toBe(false);
     });
 
+    // #556: the dialect a query is verified in is the one the caller gave.
+    it.each([
+        ['not given', undefined, 'postgres'],
+        ['no options', null, 'postgres'],
+        ['given', { dialect: 'mysql' }, 'mysql'],
+        ['given in another case', { dialect: 'SQLite' }, 'SQLite'],
+        // Sent as it is, for the server to refuse: once replaced by the default.
+        ['empty', { dialect: '' }, ''],
+        ['one space', { dialect: ' ' }, ' '],
+    ])('verifySQL sends the dialect %s as it is', async (_name, options, sent) => {
+        const fetchMock = serve('sql');
+        await client.verifySQL('SELECT id FROM users', 'CREATE TABLE users (id INT)', options ?? undefined);
+        const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }];
+        expect(url).toBe('https://qwed.test/verify/sql');
+        expect(JSON.parse(init.body).dialect).toBe(sent);
+    });
+
     it('verifyCode does not admit unsafe code', async () => {
         serve('code_unsafe');
         // fetch is stubbed, so the code sent does not matter.

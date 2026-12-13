@@ -434,7 +434,10 @@ export class QWEDClient {
         return parseVerificationResponse(await this.request<unknown>('POST', '/verify/sql', {
             query,
             schema_ddl: schema,
-            dialect: options?.dialect || 'postgresql',
+            // The verdict holds for this dialect only (#556). Only a dialect
+            // that is not given is PostgreSQL: an empty one is sent as it
+            // is, and the server refuses it.
+            dialect: options?.dialect ?? 'postgres',
         }));
     }
 

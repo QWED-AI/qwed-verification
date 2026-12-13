@@ -29,6 +29,12 @@ from qwed_new.core.diagnostics import (
 )
 from qwed_new.core.math_identity import math_parse_error_result
 from qwed_new.core.math_worker import run_math_async
+from qwed_new.core.sql_dialects import (
+    DEFAULT_ROUTE_DIALECT,
+    OMITTED_DIALECT_WARNING,
+    UNSUPPORTED_DIALECT_MESSAGE,
+    dialect_or_none,
+)
 from qwed_new.core.safe_parser import SafeParserError
 from qwed_new.api.verification_context_routes import router as verification_context_router
 from qwed_new.core.reverification import CODE_VERIFY_TIMEOUT_SECONDS
@@ -1135,7 +1141,18 @@ async def verify_math(
 
 @app.post(
     "/verify/sql",
-    responses={400: {"description": "Missing required field: 'query' or 'schema_ddl'"}},
+    description=(
+        "Verify a SQL query against `schema_ddl`, read in `dialect`: sqlglot's name for the dialect "
+        "(`sqlite`, `postgres`, `mysql`, ...), in any case; `postgresql` is read as `postgres`. "
+        "The verdict holds for that dialect and that schema only: the same text can mean something "
+        "else in another dialect (`||` joins text in SQLite and PostgreSQL, and is OR in MySQL), and "
+        "QWED does not check which dialect your database speaks. A `dialect` that is null, empty or "
+        "not a known dialect's name is answered with 400. Without `dialect` the query is verified "
+        "with SQLite semantics only, and the response has a `warnings` entry with the code "
+        "`sql.dialect_omitted`; a later major release requires `dialect`. The dialect used is "
+        "returned in `developer_fields.dialect`."
+    ),
+    responses={400: {"description": "Missing 'query' or 'schema_ddl', or a 'dialect' that is not a known dialect's name"}},
 )
 async def verify_sql(
     request: dict,
@@ -1149,12 +1166,18 @@ async def verify_sql(
     schema_ddl = request.get("schema_ddl")
     if not schema_ddl:
         raise HTTPException(status_code=400, detail="Missing 'schema_ddl'")
+    # The dialect is part of what is verified (#556). Named, it must be a
+    # dialect's name: null, "" and unknown names are refused, never read as
+    # another dialect. Not named, the query is verified as SQLite, and the
+    # answer says so.
+    dialect_omitted = "dialect" not in request
+    dialect = DEFAULT_ROUTE_DIALECT if dialect_omitted else dialect_or_none(request["dialect"])
+    if dialect is None:
+        raise HTTPException(status_code=400, detail=UNSUPPORTED_DIALECT_MESSAGE)
 
     try:
         from qwed_new.core.sql_verifier import SQLVerifier
         verifier = SQLVerifier()
-
-        dialect = request.get("dialect", "sqlite")
 
         result = verifier.verify_sql(query, schema_ddl, dialect=dialect)
 
@@ -1180,6 +1203,8 @@ async def verify_sql(
 
         response = _merge_response(dr)
         response["admission"] = admission.value
+        if dialect_omitted:
+            response["warnings"] = [dict(OMITTED_DIALECT_WARNING)]
         return response
 
     except HTTPException:

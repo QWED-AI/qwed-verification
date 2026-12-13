@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from qwed_new.core.attestation_formats import PROOF_ENCODING
+from qwed_new.core.sql_dialects import DEFAULT_ROUTE_DIALECT, dialect_or_none
 from qwed_new.core.diagnostics import (
     AdmissionDecision,
     DiagnosticResult,
@@ -150,7 +151,9 @@ def _run_math(query: str, inputs: Mapping[str, Any]) -> Any:
 def _run_sql(query: str, inputs: Mapping[str, Any]) -> Any:
     from qwed_new.core.sql_verifier import SQLVerifier
 
-    return SQLVerifier().verify_sql(query, inputs["schema_ddl"], dialect=inputs.get("dialect", "sqlite"))
+    return SQLVerifier().verify_sql(
+        query, inputs["schema_ddl"], dialect=inputs.get("dialect", DEFAULT_ROUTE_DIALECT),
+    )
 
 
 def _verify_code(query: str, language: str) -> Any:
@@ -279,6 +282,10 @@ def reverify(
         return Reverification(name, ENGINE_NOT_RERUNNABLE)
     inputs = {} if inputs is None else inputs
     if not _inputs_valid(query, inputs, entry.inputs):
+        return Reverification(name, INPUTS_INVALID)
+    # A dialect that is named must be a dialect's name (#556), as on
+    # /verify/sql: it is refused here, not run as some other dialect.
+    if name == "sql" and "dialect" in inputs and dialect_or_none(inputs["dialect"]) is None:
         return Reverification(name, INPUTS_INVALID)
     try:
         result = _run(entry, query, inputs)

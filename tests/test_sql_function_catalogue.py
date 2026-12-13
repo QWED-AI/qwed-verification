@@ -178,9 +178,9 @@ def test_the_sorted_calls_are_admitted(dialect, query):
     "SELECT ST_GEOGPOINT(id, 2.5) FROM users",
     "SELECT ST_X(ST_GEOGPOINT(id, 2.5)), ST_Y(ST_GEOGPOINT(1, id)) FROM users",
 ])
-@pytest.mark.parametrize("dialect", DIALECTS + ["bigquery, normalization_strategy=lowercase"])
+@pytest.mark.parametrize("dialect", DIALECTS)
 def test_st_geogpoint_is_admitted_only_in_bigquery(dialect, query):
-    expected = ("ADMIT", "ADMIT", True) if dialect.startswith("bigquery") else ("BLOCKED", "BLOCKED", False)
+    expected = ("ADMIT", "ADMIT", True) if dialect == "bigquery" else ("BLOCKED", "BLOCKED", False)
     assert _verdicts(query, dialect) == expected
 
 
@@ -202,9 +202,9 @@ def test_st_geogpoint_read_by_name_gets_the_same_verdict(dialect):
     "SELECT ST_GEOGFROMGEOJSON(name, make_valid => TRUE) FROM users",
     "SELECT ST_X(ST_GEOGFROMGEOJSON(name)), ST_Y(ST_GEOGFROMGEOJSON(name)) FROM users",
 ])
-@pytest.mark.parametrize("dialect", DIALECTS + ["bigquery, normalization_strategy=lowercase"])
+@pytest.mark.parametrize("dialect", DIALECTS)
 def test_st_geogfromgeojson_is_admitted_only_in_bigquery(dialect, query):
-    expected = ("ADMIT", "ADMIT", True) if dialect.startswith("bigquery") else ("BLOCKED", "BLOCKED", False)
+    expected = ("ADMIT", "ADMIT", True) if dialect == "bigquery" else ("BLOCKED", "BLOCKED", False)
     assert _verdicts(query, dialect) == expected
 
 
@@ -222,9 +222,9 @@ def test_st_geogfromgeojson_read_by_name_gets_the_same_verdict(dialect):
     "SELECT id FROM users WHERE IEEE_DIVIDE(id, 2) > 1 ORDER BY IEEE_DIVIDE(2, id)",
     "SELECT SAFE_DIVIDE(IEEE_DIVIDE(id, 3), 2) FROM users",
 ])
-@pytest.mark.parametrize("dialect", DIALECTS + ["bigquery, normalization_strategy=lowercase"])
+@pytest.mark.parametrize("dialect", DIALECTS)
 def test_ieee_divide_is_admitted_only_in_bigquery(dialect, query):
-    expected = ("ADMIT", "ADMIT", True) if dialect.startswith("bigquery") else ("BLOCKED", "BLOCKED", False)
+    expected = ("ADMIT", "ADMIT", True) if dialect == "bigquery" else ("BLOCKED", "BLOCKED", False)
     assert _verdicts(query, dialect) == expected
 
 
@@ -563,3 +563,14 @@ def test_a_name_one_change_from_an_admitted_one_is_refused(name, dialect):
     query = "SELECT " + name + "(geom) FROM users"
     _, without, guard = _verdicts(query, dialect)
     assert (without, guard) == ("BLOCKED", False)
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT ST_GEOGPOINT(1, 2)",
+    "SELECT ST_GEOGFROMGEOJSON(name) FROM users",
+    "SELECT IEEE_DIVIDE(id, 2) FROM users",
+])
+def test_a_dialect_given_with_settings_is_refused(query):
+    # sqlglot reads settings after a dialect's name; a caller's dialect is a
+    # name only (#556), so the BigQuery functions are not admitted through it.
+    assert _verdicts(query, "bigquery, normalization_strategy=lowercase") == ("BLOCKED", "BLOCKED", False)

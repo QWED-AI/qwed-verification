@@ -127,7 +127,7 @@ print(result.result["verdict"])  # "SUPPORTED"
 
 ### `verify_sql(query, schema_ddl, dialect="sqlite")`
 
-Validate SQL query against a schema.
+Validate SQL query against a schema, read in one dialect.
 
 ```python
 result = client.verify_sql(
@@ -137,6 +137,15 @@ result = client.verify_sql(
 )
 print(result.is_verified)  # True
 ```
+
+The verdict holds for the dialect you pass, and no other: the same text can
+mean something else in another database (`||` joins text in SQLite and
+PostgreSQL, and is OR in MySQL). **Pass the dialect your database speaks**
+(`"postgres"`, `"mysql"`, ...; sqlglot's names, in any case, and
+`"postgresql"` is read as `"postgres"`). The default, `"sqlite"`, means
+SQLite semantics only. A dialect the server does not know is refused with
+HTTP 400, not read as another one. QWED does not check which dialect your
+database speaks.
 
 ### `verify_batch(items)`
 

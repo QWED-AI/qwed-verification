@@ -210,7 +210,6 @@ ENUM_DDL = "CREATE TABLE users (id INT, name TEXT, password TEXT, status ENUM('a
     ("SELECT name FROM users WHERE (@x := name) IS NOT NULL AND (id = 5 OR name = @x)", "mysql", DDL),
     # MySQL compares 'abc' = 0 as numbers, whatever the dialect string says.
     ("SELECT name FROM users WHERE name = 0 OR name = 1", "mysql", DDL),
-    ("SELECT name FROM users WHERE name = 0 OR name = 1", "mysql, normalization_strategy = lowercase", DDL),
     ("SELECT name FROM users WHERE name IN (0, 1)", "mysql", DDL),
     # Every value of a boolean or an ENUM.
     ("SELECT name FROM users WHERE active = 't' OR active = 'f'", "postgres", DDL),
@@ -602,3 +601,10 @@ def test_sql_guard_still_verifies_an_ordinary_query():
     from qwed_new.guards.sql_guard import SQLGuard
 
     assert SQLGuard().verify_query("SELECT id FROM users WHERE id = 1 -- note", dialect="mysql")["verified"] is True
+
+
+def test_a_dialect_given_with_settings_is_refused():
+    # Once read as MySQL with a setting; a caller's dialect is a name only (#556).
+    verdict = _verdict("SELECT name FROM users WHERE name = 0 OR name = 1", "mysql, normalization_strategy = lowercase", DDL)
+    assert verdict[0] == "BLOCKED"
+    assert verdict[-1] == "sql_verifier.unsupported_dialect"
