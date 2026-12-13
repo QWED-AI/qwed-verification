@@ -67,18 +67,18 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   router and never has, so no QWED deployment served it; an application that
   mounted `create_badge_router()`, or called the badge functions with
   untrusted values, did.
-  - Text is XML-escaped, quotes too. Text with a control character, U+FFFE,
-    U+FFFF or a lone surrogate (nothing XML 1.0 cannot hold), or longer than
-    100 characters (`MAX_BADGE_TEXT`), is refused
-    (`BadgeError`), and the routes answer 400 with a fixed message, or 422
-    for `/badge/custom` text over the limit.
+  - Text is XML-escaped, quotes too. A label, message, status or engine that
+    is not a string, holds a character XML 1.0 cannot (a control character,
+    U+FFFE, U+FFFF or a lone surrogate), or is longer than 100 characters
+    (`MAX_BADGE_TEXT`) is refused (`BadgeError`). The routes answer 400 with
+    a fixed message, or 422 for `/badge/custom` text over the limit.
   - A color must be `#rgb` or `#rrggbb`; an empty one is refused, and only
     an omitted one gets the preset.
   - Every badge response carries `Content-Security-Policy: default-src
     'none'; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`.
   - Tests: `tests/test_badges_svg_escaping.py` (markup, quotes, comments,
     CDATA, entities, look-alikes, zero-width and control characters, the
-    length limit, colours, and each route mounted in an application).
+    length limit, colors, and each route mounted in an application).
 
 ## [16.0.0] - 2026-12-11
 
