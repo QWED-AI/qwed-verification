@@ -533,3 +533,8 @@ def test_a_job_run_again_with_a_refused_dialect_does_not_keep_its_earlier_verdic
     item.params["dialect"] = "nosuch"
     asyncio.run(service.process_job(job))
     assert (item.status, item.result, item.error) == ("failed", None, UNSUPPORTED_DIALECT_MESSAGE)
+
+    # And the other way: an attempt that completes does not keep the error.
+    item.params["dialect"] = "SQLite"
+    asyncio.run(service.process_job(job))
+    assert (item.status, item.result["admission"], item.error) == ("completed", "ADMIT", None)

@@ -230,8 +230,10 @@ class BatchVerificationService:
                 # attempt's (#578).
                 item.raw_llm_output = None
                 item.proof_evidence = None
-                # Nor is its verdict: an attempt that fails has none.
+                # Nor is its verdict or its error: an attempt that fails has
+                # no verdict, and one that completes has no error.
                 item.result = None
+                item.error = None
                 try:
                     # Bound each item so a stalled verification cannot keep the
                     # job active forever; the timeout is caught below and the
