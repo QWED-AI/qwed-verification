@@ -181,8 +181,8 @@ The core's own countermeasures are listed in the
 | Threat | Control | Status |
 |---|---|---|
 | A client reports "verified" the server did not admit | TS, Go and Rust require `admission == ADMIT`, `VERIFIED` and a non-empty `proof_ref` (`sdk-ts/src/client.ts:598`, `sdk-go/qwed.go:278`, `sdk-rust/src/lib.rs:193`). | Held |
-| Forged attestation accepted | SDKs verify against JWKS or pinned keys; JWKS only over https or loopback | Held, but opt-in in Python (`verify_attestation`) |
-| GitHub Action passes a refused result | Fails the step on a non-admitted result unless `fail_on_findings: false` | Held by default |
+| Forged attestation accepted | SDKs verify against JWKS or pinned keys; JWKS only over https or loopback. No SDK checks the attestation in its default verify call. | Held, but opt-in in every SDK: the caller must call the check (`verifyAttestation` in TypeScript, `VerifyAttestation` in Go, `verify_attestation` in Rust and Python) |
+| GitHub Action passes a refused result | Fails the step on a non-admitted result unless `fail_on_findings: false`. Exception: `verify-process` is a keyword lint, not an admission gate. It always reports `UNVERIFIABLE` and `DENY`, and fails the step only when an IRAC step or milestone is missing, so a passing step there does not mean an admitted result (`action_entrypoint.py`, `action.yml`). | Held by default, except `verify-process`, which never admits |
 | QWEDLocal | Maths and logic never return `verified`; code goes through `CodeVerifier` and `admission_decision`; cache answers only the exact stored text | Held |
 
 ### 6.3 qwed-mcp
@@ -250,8 +250,12 @@ The core's own countermeasures are listed in the
    on `ADMIT` (core) or `admissible` (a2a). A status alone is not an admission.
 2. Configure `QWED_SIGNING_KEY` in production; check attestations against
    pinned keys where results cross a trust boundary.
-3. With more than one worker, use shared stores for rate limits, replay
-   registries and batch jobs, or accept per-worker limits.
+3. With more than one worker, use shared stores for rate limits and replay
+   registries, or accept per-worker limits. Batch jobs are held in each
+   worker's memory (`core/batch.py`) with no shared store: a job's status is
+   readable only on the worker that created it, and a poll that reaches
+   another worker gets 404. Run batch verification on a single worker, or
+   route a job's polls to the worker that created it.
 4. Leave every fail-open option off (`block_on_failure=False`,
    `acknowledge_fail_open`, `QWED_MCP_TRUSTED_CODE_EXECUTION`,
    `fail_on_findings: false`).
