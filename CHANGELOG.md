@@ -57,6 +57,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   for any text the encoding cannot hold. Every other `proof_ref` is
   unchanged.
 
+### Fixed
+
+- **Badges escape every value they show (SnykCode `python/XSS`).**
+  `qwed_new.api.badges` put the label, message, color, status and engine
+  into its SVG as given, so `/badge/custom?message=<script>...` returned an
+  SVG that runs script when a browser opens it, and a quote in the label or
+  color added an `onload` attribute. The QWED server does not mount this
+  router and never has, so no QWED deployment served it; an application that
+  mounted `create_badge_router()`, or called the badge functions with
+  untrusted values, did.
+  - Text is XML-escaped, quotes too. Text with a control character or a lone
+    surrogate, or longer than 100 characters (`MAX_BADGE_TEXT`), is refused
+    (`BadgeError`), and the routes answer 400 with a fixed message, or 422
+    for `/badge/custom` text over the limit.
+  - A color must be `#rgb` or `#rrggbb`.
+  - Every badge response carries `Content-Security-Policy: default-src
+    'none'; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`.
+  - Tests: `tests/test_badges_svg_escaping.py` (markup, quotes, comments,
+    CDATA, entities, look-alikes, zero-width and control characters, the
+    length limit, colours, and each route mounted in an application).
+
 ## [16.0.0] - 2026-12-11
 
 A major release. It finishes #578: an audit record can be re-checked from the
