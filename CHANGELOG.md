@@ -58,6 +58,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     configuration that is not the default is now named in the evidence of
     `verify_code`, `verify_python_deep` and `verify_batch`, under
     `configuration`, as sorted lists.
+    A name that is not text is now a `TypeError` when the verifier is built:
+    it named no module and no variable, and its text need not be the same
+    twice. The code sandbox answers UNVERIFIABLE for a context whose key is
+    not text.
   - `SchemaVerifier`'s evidence, and `verify_ucp_transaction`'s, name
     `strict`, `currency` and `enable_math_delegation`.
   - **`proof_ref` (ADR-006):** every `SchemaVerifier` `proof_ref` changes,

@@ -553,6 +553,7 @@ class CodeVerifier:
         self._trusted_modules = frozenset(trusted_modules)
         self._bound_names = frozenset(bound_names)
         # In every evidence this verifier builds: {} for the default (#785).
+        # A name that is not text is a TypeError here.
         self._configured = code_admission.configuration_evidence(self._trusted_modules, self._bound_names)
     
     @property

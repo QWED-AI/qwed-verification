@@ -180,12 +180,34 @@ def test_names_given_as_one_string_are_named_as_the_verifier_reads_them():
     assert _evidence(CodeVerifier(bound_names="np").verify_code(PLAIN))["configuration"]["bound_names"] == ["n", "p"]
 
 
-@pytest.mark.parametrize("names", [[1, 2], [None], [("a", "b")], [b"numpy"], [1, "a"]])
-def test_names_that_are_not_text_do_not_break_the_evidence(names):
-    result = CodeVerifier(trusted_modules=names).verify_code(PLAIN)
+class _Unstable:
+    """An object whose text is its address: never the same twice."""
 
-    assert result.status.value == "VERIFIED"
-    assert _evidence(result)["configuration"]["trusted_modules"] == sorted(str(name) for name in names)
+
+NOT_TEXT = [
+    [1, 2], [None], [("a", "b")], [b"numpy"], [1, "a"], ["numpy", 1], [True], [1.5],
+    # Text of these is not the same in every process: a set's order, an address.
+    [frozenset({"numpy", "scipy", "pandas", "sympy"})], [_Unstable()],
+]
+
+
+@pytest.mark.parametrize("names", NOT_TEXT)
+@pytest.mark.parametrize("option", ["trusted_modules", "bound_names"])
+def test_a_name_that_is_not_text_is_refused_when_the_verifier_is_built(option, names):
+    with pytest.raises(TypeError) as refused:
+        CodeVerifier(**{option: names})
+
+    assert str(refused.value) == "CodeVerifier's trusted_modules and bound_names must be text."
+
+
+def test_the_sandbox_fails_closed_for_a_context_key_that_is_not_text():
+    from qwed_new.core.secure_code_executor import SecureCodeExecutor
+
+    executor = SecureCodeExecutor.__new__(SecureCodeExecutor)
+    checked = executor._is_safe_code(PLAIN, {7: "x"})
+
+    assert checked.status.value == "UNVERIFIABLE"
+    assert checked.proof_ref is None
 
 
 def test_the_deep_scan_and_the_batch_name_the_configuration_too():
