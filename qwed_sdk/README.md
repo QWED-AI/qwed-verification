@@ -341,7 +341,8 @@ document is `VERIFIED`, and `ADMIT` if the token also signs `ADMIT` and the
 fresh result is admitted. If it does not, or cannot be run again, the
 document is `BLOCKED`. Maths, code and SQL answers can be run again
 (`engine_inputs`: `schema_ddl` and `dialect` for SQL, `language` for code,
-`context` for maths); any other answer cannot.
+`context` for maths); any other answer cannot. An identity is decided with
+no context, so its `engine_inputs` name none, or an empty one.
 
 The server's routes and the CLI check it too, by default:
 
