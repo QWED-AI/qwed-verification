@@ -31,6 +31,7 @@ from qwed_new.core.security import EnhancedSecurityGateway, redact_pii
 from qwed_new.core.output_sanitizer import OutputSanitizer
 from qwed_new.core.diagnostics import (
     PROOF_ENCODING_KEY,
+    EVALUATED_KEY,
     PROOF_EVIDENCE_KEY,
     AdmissionDecision,
     DiagnosticResult,
@@ -468,6 +469,10 @@ class ControlPlane:
             # names it in the token (#578).
             response[PROOF_ENCODING_KEY] = enforced.proof_encoding
             response[PROOF_EVIDENCE_KEY] = enforced.proof_evidence
+            # The expression the engine was given, set after sanitising,
+            # which changes text: the route signs this, not the copy made
+            # safe to display (#784).
+            response[EVALUATED_KEY] = task.expression
             
             # 7. Track Metrics
             if organization_id:
@@ -645,6 +650,12 @@ class ControlPlane:
             # What the model returned, unsanitised, for the audit row only
             # (#578): logic_diagnostic keeps it out of the result.
             response[RAW_LLM_OUTPUT_KEY] = audit_record([translation])
+            # What Z3 decided and what it answered, as the verifier gave
+            # them, set after sanitising: the evidence and the signed
+            # statement are built from these (#784).
+            response[EVALUATED_KEY] = {
+                "dsl_code": result.dsl_code, "model": result.model, "declarations": declarations,
+            }
             
             if organization_id:
                 metrics_collector.track_request(

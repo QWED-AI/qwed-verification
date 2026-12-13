@@ -17,6 +17,7 @@ from typing import Any
 
 from qwed_new.core.attestation_formats import PROOF_ENCODING
 from qwed_new.core.diagnostics import (
+    EVALUATED_KEY,
     PROOF_ENCODING_KEY,
     PROOF_EVIDENCE_KEY,
     AdvisoryCheck,
@@ -109,6 +110,25 @@ def _logic_evidence(result: dict) -> dict:
     return evidence
 
 
+def _logic_evaluated(result: dict) -> dict:
+    """What the verifier decided and answered (#784): the control plane's
+    own record of it where the result carries one, else the result's fields
+    (a result that did not come through the sanitiser).
+
+    The evidence and the signed statement are built from this, so neither
+    depends on what making the response safe to display did to its text."""
+    evaluated = result.get(EVALUATED_KEY)
+    return evaluated if isinstance(evaluated, dict) else result
+
+
+def _logic_statement(evaluated: dict) -> Any:
+    """The statement Z3 decided, or None when no DSL is known."""
+    dsl_code = evaluated.get("dsl_code")
+    if not (isinstance(dsl_code, str) and dsl_code):
+        return None
+    return _typed_statement(dsl_code, evaluated.get("declarations"))
+
+
 def logic_diagnostic(result: dict) -> DiagnosticResult:
     """``/verify/logic``'s mapping (#631). A claim is decided for every value
     of the variables:
@@ -128,12 +148,18 @@ def logic_diagnostic(result: dict) -> DiagnosticResult:
     The model's translation goes on the result for the audit row only, never
     into its fields (#578).
     """
-    fields = {key: value for key, value in result.items() if key != RAW_LLM_OUTPUT_KEY}
-    return _logic_verdict(fields).with_audit_record(raw_llm_output_of(result))
+    fields = {key: value for key, value in result.items() if key not in (RAW_LLM_OUTPUT_KEY, EVALUATED_KEY)}
+    evaluated = _logic_evaluated(result)
+    return (
+        _logic_verdict(fields, evaluated)
+        .with_audit_record(raw_llm_output_of(result))
+        .with_evaluated_statement(_logic_statement(evaluated))
+    )
 
 
-def _logic_verdict(result: dict) -> DiagnosticResult:
-    """``logic_diagnostic``'s verdict, for a result without the audit record."""
+def _logic_verdict(result: dict, evaluated: dict) -> DiagnosticResult:
+    """``logic_diagnostic``'s verdict, for a result without the audit record.
+    ``result`` is what the response shows; the evidence is ``evaluated``'s."""
     fields = {**result, **_logic_scope(result)}
     status = result.get("status", "ERROR")
     cause = result.get("constraint_id")
@@ -146,13 +172,13 @@ def _logic_verdict(result: dict) -> DiagnosticResult:
         return DiagnosticResult.verified(
             "The claim follows from the logic constraints",
             developer_fields=fields,
-            evidence=_logic_evidence(result),
+            evidence=_logic_evidence(evaluated),
         )
     if status == "INVALID":
         return DiagnosticResult.disproven(
             "The claim does not follow from the logic constraints: the model is a counterexample",
             developer_fields=fields,
-            evidence=_logic_evidence(result),
+            evidence=_logic_evidence(evaluated),
         )
     if status == "VACUOUS":
         return DiagnosticResult.unverifiable(
@@ -191,7 +217,12 @@ def natural_language_diagnostic(result: Any) -> DiagnosticResult:
     fields = dr.developer_fields
     if isinstance(result, dict) and "diagnostic" not in result:
         fields = {**fields, **{key: result[key] for key in _PROVENANCE_KEYS if key in result}}
-    return dr.with_audit_record(raw_llm_output_of(result), developer_fields=fields)
+    # The expression the engine was given (#784); the diagnostic's own copy
+    # went through the sanitiser.
+    evaluated = result.get(EVALUATED_KEY) if isinstance(result, dict) else None
+    return dr.with_audit_record(raw_llm_output_of(result), developer_fields=fields).with_evaluated_statement(
+        evaluated if isinstance(evaluated, str) and evaluated else None
+    )
 
 
 def _with_proof_encoding(dr: DiagnosticResult, result: dict) -> DiagnosticResult:

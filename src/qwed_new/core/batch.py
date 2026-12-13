@@ -446,19 +446,22 @@ class BatchVerificationService:
         left of its job's math budget. An item with no budget left is not run."""
         from qwed_new.core import math_worker
 
+        # The text the engine is given, and so the statement the token
+        # signs (#784): it signed item.query, with the whitespace around it.
+        expression = item.query.strip()
         deadline = _math_deadline.get()
         if deadline is not None and deadline <= time.monotonic():
             dr = math_worker.timeout_result(0.0)
-            dr.developer_fields.update({"query": item.query.strip(), "type": "math", "constraint_id": BATCH_MATH_BUDGET})
+            dr.developer_fields.update({"query": expression, "type": "math", "constraint_id": BATCH_MATH_BUDGET})
         else:
             # Waits for a free worker within the item's limit, so a batch
             # larger than the pool runs in turn rather than being refused.
-            dr = math_worker.run_math("batch", (item.query.strip(),), deadline=deadline)
+            dr = math_worker.run_math("batch", (expression,), deadline=deadline)
 
         # As /verify/math: a VERIFIED identity is signed and its attestation
         # enforced, and is BLOCKED if signing fails (#271, #320). Admission is
         # decided apart from the verdict, as there (#307).
-        dr = attest_and_enforce(dr, engine="math", query=item.query, organization_id=organization_id, admission=admission_decision)
+        dr = attest_and_enforce(dr, engine="math", query=expression, organization_id=organization_id, admission=admission_decision)
         item.proof_evidence = dr.proof_evidence
         return merge_diagnostic_result(dr) | {"admission": admission_decision(dr).value}
 
