@@ -37,7 +37,7 @@ QWED does **not** promise:
 | Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | 16.0.0 | Operator's server; integrator's process |
 | MCP server | `qwed-mcp` | 0.2.3 | User's machine, beside an MCP client |
 | Agent-to-agent gateway | `qwed-a2a` | 0.3.0 | Operator's server or in-process |
-| Commerce checkout guards | `qwed-ucp` | 0.4.0 (PyPI, npm) | Merchant's web server |
+| Commerce checkout guards | `qwed-ucp` | 0.4.0 (PyPI); Express middleware 0.4.0 from source (npm has only 0.1.0) | Merchant's web server |
 | OpenAI Responses guards | `qwed-open-responses` | 0.6.2 (PyPI, npm) | Integrator's process |
 | Finance checks | `qwed-finance` | 3.0.1 | Integrator's process |
 | Legal checks | `qwed-legal` | 0.5.1 | Integrator's process |
