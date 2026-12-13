@@ -2,7 +2,7 @@
 
 > **Draft, 13 December 2026. Not reviewed, not published.** Written from the
 > source of each repository listed under *Scope*. Every statement names the file
-> it rests on. This repository was read at `main` 4183871a. Section 6 comes from one reading of each repository;
+> it rests on. This repository was read at `main` 4183871a; the SQL dialect rules come from 4a016575 (#556). Section 6 comes from one reading of each repository;
 > statements marked *(to confirm)* are the least certain. Nothing here was
 > checked by running code.
 
@@ -153,7 +153,7 @@ the package itself (section 6).
 
 ## 6. Threats by component
 
-Status: **Held** (control in place, tested) · **Partial** (in place with a
+Status: **Held** (control in place) · **Partial** (in place with a
 known limit). Findings from this review that are not yet fixed are reported
 privately to each repository and are not listed here; they are added once fixed.
 
@@ -167,6 +167,7 @@ The core's own countermeasures are listed in the
 | Server starts without its secrets and runs insecurely | Missing `QWED_JWT_SECRET_KEY`, `QWED_API_KEY_LOOKUP_SECRET` (or equal to the JWT secret), `QWED_AUDIT_SECRET_KEY` or `QWED_CORS_ORIGINS` stops start-up (`auth/security.py`, `api/main.py`) | Held |
 | No signing key configured | Server logs a warning and generates an **ephemeral** key; attestations then fail after a restart and on other replicas (`core/attestation.py:605-633`). A configured but unusable key stops start-up. | Partial: fail-closed for the verifier of an old token, but a production deployment can run unnoticed on an ephemeral key |
 | Engine error read as success | An engine exception on a verify route returns `BLOCKED` and writes an audit row; an audit write failure returns 500 with no result. A code or fact timeout, and a malformed request, return an HTTP error (503, 4xx) instead: no result and no audit row (`api/main.py`, `/verify/code`, `/verify/fact`). No server path returns `VERIFIED` or `ADMIT` on error was found. | Held: nothing is admitted on error, though a timeout leaves no audit row |
+| SQL verdict for the wrong dialect | A `dialect` must be a known dialect's name, or the request gets 400 (a batch item fails with no verdict). Without one, the query is read as SQLite and the response carries a `sql.dialect_omitted` warning (`core/sql_dialects.py`, `api/main.py`, `core/batch.py`). | Partial: QWED does not check which dialect the database speaks; the verdict holds only for the dialect named |
 | Timeouts | Math worker → `UNVERIFIABLE`; code and fact → 503; batch items marked failed | Held |
 | Sandbox unavailable | Docker missing → `BLOCKED` for stats and consensus | Held |
 | Cross-org access | Org comes from the key, never the request (`core/tenant_context.py`); admin and compliance routes are scoped to the caller's org | Held |
@@ -180,7 +181,7 @@ The core's own countermeasures are listed in the
 
 | Threat | Control | Status |
 |---|---|---|
-| A client reports "verified" the server did not admit | TS, Go and Rust require `admission == ADMIT`, `VERIFIED` and a non-empty `proof_ref` (`sdk-ts/src/client.ts:598`, `sdk-go/qwed.go:278`, `sdk-rust/src/lib.rs:193`). | Held |
+| A client reports "verified" the server did not admit | TS, Go and Rust require `admission == ADMIT`, `VERIFIED` and a non-empty `proof_ref` (`sdk-ts/src/client.ts:601`, `sdk-go/qwed.go:278`, `sdk-rust/src/lib.rs:193`). | Held |
 | Forged attestation accepted | SDKs verify against JWKS or pinned keys; JWKS only over https or loopback. No SDK checks the attestation in its default verify call. | Held, but opt-in in every SDK: the caller must call the check (`verifyAttestation` in TypeScript, `VerifyAttestation` in Go, `verify_attestation` in Rust and Python) |
 | GitHub Action passes a refused result | Fails the step on a non-admitted result unless `fail_on_findings: false`. Exception: `verify-process` is a keyword lint, not an admission gate. It always reports `UNVERIFIABLE` and `DENY`, and fails the step only when an IRAC step or milestone is missing, so a passing step there does not mean an admitted result (`action_entrypoint.py`, `action.yml`). | Held by default, except `verify-process`, which never admits |
 | QWEDLocal | Maths and logic never return `verified`; code goes through `CodeVerifier` and `admission_decision`; cache answers only the exact stored text | Held |
@@ -208,7 +209,7 @@ The core's own countermeasures are listed in the
 |---|---|---|
 | Malformed checkout passes | Python middleware blocks empty, non-JSON and non-object bodies and guard exceptions with 422 (`middleware/fastapi.py:169-212`) | Held (Python) |
 | Fail-open by configuration | `block_on_failure=False` needs `acknowledge_fail_open=True` | Held |
-| Path-gate bypass | Matching ignores case; prefix-mount fixes are unreleased (#40, #43, #45) | Partial |
+| Path-gate bypass | Matching ignores case; prefix-mount fixes are unreleased (QWED-AI/qwed-ucp#40, QWED-AI/qwed-ucp#43, QWED-AI/qwed-ucp#45) | Partial |
 | Attestation replay | Consume-once tokens, but the registry is per process | Partial, documented |
 | Insecure secret | No `QWED_ATTESTATION_SECRET` → random secret only with `allow_insecure` or `QWED_DEV_MODE=1` | Held |
 
@@ -225,7 +226,7 @@ The core's own countermeasures are listed in the
 | Threat | Package | Status |
 |---|---|---|
 | Caller-supplied facts trusted | `qwed-finance`: `verify_sanctions_check` trusts the caller's `is_on_sanctions_list` flag (`compliance_guard.py:538-570`) | Documented here |
-| Forged `VERIFIED` | `qwed-tax`: `proof_ref` is an unkeyed hash (`diagnostics.py:43-61`, tracked in #104). `qwed-finance`: receipts are HMAC-signed only when `QWED_RECEIPT_SIGNING_KEY` is set. | Partial, documented |
+| Forged `VERIFIED` | `qwed-tax`: `proof_ref` is an unkeyed hash (`diagnostics.py:43-61`, tracked in QWED-AI/qwed-tax#104). `qwed-finance`: receipts are HMAC-signed only when `QWED_RECEIPT_SIGNING_KEY` is set. | Partial, documented |
 | Heuristic read as proof | `qwed-legal` marks citation, jurisdiction and IRAC heuristic and never `VERIFIED`; `qwed-tax` advisory checks are excluded from the verdict | Held |
 
 ### 6.8 qwed-infra
@@ -262,6 +263,9 @@ The core's own countermeasures are listed in the
 5. Pin package versions and container digests; the supported core line is
    16.0.x only ([SECURITY.md](../SECURITY.md)).
 6. Decide retention for the verification log: it holds query text.
+7. Name the `dialect` your database speaks on every `/verify/sql` request and
+   batch SQL item: the same query text can mean something else in another
+   dialect.
 
 ## 8. Sources
 
