@@ -105,9 +105,17 @@ console.log(result.deterministic_verdict); // 'SUPPORTED'
 const result = await client.verifySQL(
   'SELECT * FROM users WHERE id = 1',
   'CREATE TABLE users (id INT PRIMARY KEY, name TEXT)',
-  { dialect: 'postgresql' }
+  { dialect: 'postgres' }
 );
 ```
+
+The verdict holds for the dialect you pass, and no other: the same text can
+mean something else in another database (`||` joins text in SQLite and
+PostgreSQL, and is OR in MySQL). **Pass the dialect your database speaks**
+(`'postgres'`, `'mysql'`, `'sqlite'`, ...; sqlglot's names). Without one,
+`verifySQL` sends `'postgres'`, so the verdict is for PostgreSQL only. A
+dialect the server does not know, an empty one included, is refused with
+HTTP 400. QWED does not check which dialect your database speaks.
 
 ## Batch Verification
 

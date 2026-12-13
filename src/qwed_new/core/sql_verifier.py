@@ -19,7 +19,7 @@ import sqlglot
 from sqlglot import exp, parse_one
 from sqlglot.tokens import TokenType
 from typing import List, Dict, Any, Optional, Set, Tuple
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from .diagnostics import DiagnosticResult
 from .sql_filter_check import (
@@ -30,7 +30,7 @@ from .sql_filter_check import (
     _unrestricted_or_operand,
     setting_dependent_tokens,
 )
-from .sql_dialects import UnsupportedDialect, resolve_dialect
+from .sql_dialects import CONSTRAINT_UNSUPPORTED_DIALECT, in_declared_dialect  # noqa: F401
 from .sql_executable_comments import expand_executable_comments, has_executable_comment
 from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
@@ -48,7 +48,6 @@ from .sql_write_mode import statement_root, write_mode_refusal
 from .verification_context import VerificationContextDocument
 
 
-CONSTRAINT_UNSUPPORTED_DIALECT = "sql_verifier.unsupported_dialect"
 CONSTRAINT_PARSE_ERROR = "sql_verifier.parse_error"
 CONSTRAINT_EXECUTION_ERROR = "sql_verifier.execution_error"
 CONSTRAINT_CONNECTION_FAILURE = "sql_verifier.connection_failure"
@@ -1225,6 +1224,7 @@ class SQLVerifier:
             return CONSTRAINT_UNRESTRICTED_OR
         return CONSTRAINT_SQL_VALID if is_valid else CONSTRAINT_COMPLEXITY_LIMIT_EXCEEDED
 
+    @in_declared_dialect
     def verify_sql(
         self, 
         query: str, 
@@ -1259,12 +1259,7 @@ class SQLVerifier:
         Args:
             query: The SQL query to verify.
             schema_ddl: Optional DDL for schema validation.
-            dialect: The SQL dialect the query is written in, by sqlglot's
-                name for it (postgres, mysql, sqlite, ...), in any case;
-                ``postgresql`` is read as ``postgres``. The verdict holds
-                for that dialect only. One that is not a known dialect's
-                name is BLOCKED (``sql_verifier.unsupported_dialect``).
-                The dialect used is returned in ``developer_fields.dialect``.
+            dialect: SQL dialect (postgres, mysql, sqlite, etc.).
             check_complexity: Whether to check complexity limits.
 
         Example:
@@ -1272,33 +1267,6 @@ class SQLVerifier:
             >>> print(result.developer_fields.get("is_valid"))
             True
         """
-        # The dialect is part of what is verified (#556). One that is not a
-        # known dialect's name is refused, never read as another; a known one
-        # is used, and enters the evidence, under its one name.
-        try:
-            dialect = resolve_dialect(dialect)
-        except UnsupportedDialect:
-            return DiagnosticResult.blocked(
-                agent_message="SQL verification could not be completed because the SQL dialect is not supported.",
-                developer_fields={
-                    "constraint_id": CONSTRAINT_UNSUPPORTED_DIALECT,
-                    "is_valid": False,
-                    "issues": [{"severity": "CRITICAL", "description": "Unsupported SQL dialect"}],
-                    "engine": "SQLGlot-AST-Scanner",
-                },
-            )
-        result = self._verify_sql_in(query, schema_ddl, dialect, check_complexity)
-        # Every answer says which dialect it is for.
-        return replace(result, developer_fields={**result.developer_fields, "dialect": dialect})
-
-    def _verify_sql_in(
-        self,
-        query: str,
-        schema_ddl: Optional[str],
-        dialect: str,
-        check_complexity: bool,
-    ) -> DiagnosticResult:
-        """``verify_sql`` for a dialect already resolved to its one name."""
         if query_too_long(query, self.max_query_chars):
             return too_large("characters", self.max_query_chars)
         # 1. Parse Query, with MySQL/MariaDB executable comments expanded.
@@ -2088,6 +2056,7 @@ class SQLVerifier:
     # Batch Verification
     # =========================================================================
     
+    @in_declared_dialect
     def verify_batch(
         self, 
         queries: List[str], 

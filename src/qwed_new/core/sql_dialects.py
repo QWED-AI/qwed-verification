@@ -20,11 +20,15 @@ anywhere: a verdict is relative to the dialect declared (ADR-001).
 
 from __future__ import annotations
 
+import inspect
 import re
-from functools import lru_cache
-from typing import Any
+from dataclasses import replace
+from functools import lru_cache, wraps
+from typing import Any, Callable
 
 from sqlglot.dialects.dialect import Dialect
+
+from .diagnostics import DiagnosticResult
 
 # The dialect a server route assumes when the caller names none. It is
 # SQLite's semantics, not a guess at the caller's database; the routes say so
@@ -39,6 +43,7 @@ _ALIASES = {"postgresql": "postgres"}
 # zero-width character beside a name is not a way to write it.
 _SURROUNDING = " \t\r\n\f\v"
 
+CONSTRAINT_UNSUPPORTED_DIALECT = "sql_verifier.unsupported_dialect"
 UNSUPPORTED_DIALECT_MESSAGE = (
     "Unsupported SQL dialect. Give the name of the dialect your database speaks, "
     "such as 'sqlite', 'postgres' or 'mysql'."
@@ -98,3 +103,41 @@ def dialect_or_none(value: Any) -> str | None:
         return resolve_dialect(value)
     except UnsupportedDialect:
         return None
+
+
+def unsupported_dialect_result() -> DiagnosticResult:
+    """The engine's answer for a dialect that is not a dialect's name."""
+    return DiagnosticResult.blocked(
+        agent_message="SQL verification could not be completed because the SQL dialect is not supported.",
+        developer_fields={
+            "constraint_id": CONSTRAINT_UNSUPPORTED_DIALECT,
+            "is_valid": False,
+            "issues": [{"severity": "CRITICAL", "description": "Unsupported SQL dialect"}],
+            "engine": "SQLGlot-AST-Scanner",
+        },
+    )
+
+
+def in_declared_dialect(method: Callable[..., DiagnosticResult]) -> Callable[..., DiagnosticResult]:
+    """For SQLVerifier.verify_sql and verify_batch, which take a ``dialect``
+    parameter. The method runs with the dialect's one name, so that name
+    is what it analyses in and what enters its evidence; its answer names
+    the dialect in ``developer_fields.dialect``. A dialect that is not a
+    dialect's name is BLOCKED and the method does not run."""
+
+    signature = inspect.signature(method)
+
+    @wraps(method)
+    def verified(*args: Any, **kwargs: Any) -> DiagnosticResult:
+        # Bound as the method itself would bind them, so a dialect given by
+        # position, by name or left to the method's default is the one read.
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        name = dialect_or_none(bound.arguments["dialect"])
+        if name is None:
+            return unsupported_dialect_result()
+        bound.arguments["dialect"] = name
+        result = method(*bound.args, **bound.kwargs)
+        return replace(result, developer_fields={**result.developer_fields, "dialect": name})
+
+    return verified

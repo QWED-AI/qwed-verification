@@ -204,10 +204,34 @@ def test_the_engine_blocks_it_without_a_schema_too(value):
     assert _blocked_for_the_dialect(SQLVerifier().verify_sql(SQL, None, dialect=value))
 
 
-@pytest.mark.parametrize("value", [None, "", "nosuch"])
+@pytest.mark.parametrize("value", REFUSED)
 def test_a_batch_of_the_engine_is_blocked(value):
-    result = SQLVerifier().verify_batch([SQL], DDL, dialect=value)
-    assert (result.status.value, result.proof_ref) == ("BLOCKED", None)
+    assert _blocked_for_the_dialect(SQLVerifier().verify_batch([SQL], DDL, dialect=value))
+
+
+@pytest.mark.parametrize("written, name", SPELLINGS)
+def test_a_batch_of_the_engine_commits_to_the_one_name(written, name):
+    # Its evidence held the spelling as written, so one batch had as many
+    # proof_refs as its dialect has spellings.
+    batch = SQLVerifier().verify_batch([SQL, SQL + " AND id = 1"], DDL, dialect=written)
+    assert batch.status.value == "VERIFIED"
+    assert batch.developer_fields["dialect"] == name
+    assert json.loads(batch.proof_evidence)["dialect"] == name
+    assert batch.proof_ref == SQLVerifier().verify_batch([SQL, SQL + " AND id = 1"], DDL, dialect=name).proof_ref
+
+
+def test_the_dialect_is_read_however_it_is_passed():
+    by_name = SQLVerifier().verify_sql(query=SQL, schema_ddl=DDL, dialect="MySQL", check_complexity=False)
+    by_position = SQLVerifier().verify_sql(SQL, DDL, "MySQL", False)
+    assert by_name.developer_fields["dialect"] == by_position.developer_fields["dialect"] == "mysql"
+    assert by_name.proof_ref == by_position.proof_ref is not None
+    assert _blocked_for_the_dialect(SQLVerifier().verify_sql(SQL, DDL, ""))
+    assert _blocked_for_the_dialect(SQLVerifier().verify_batch(queries=[SQL], schema_ddl=DDL, dialect=None))
+
+
+def test_the_library_default_is_still_postgres():
+    assert SQLVerifier().verify_sql(SQL, DDL).developer_fields["dialect"] == "postgres"
+    assert SQLVerifier().verify_batch([SQL], DDL).developer_fields["dialect"] == "postgres"
 
 
 @pytest.mark.parametrize("written, name", SPELLINGS)

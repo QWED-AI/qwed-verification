@@ -68,7 +68,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - `/verify/sql` answers 400 for a `dialect` that is null, empty, not text
     or not a name sqlglot knows; a `/verify/batch` SQL item fails with no
     verdict; `/verification-context/from-diagnostic` does not run the engine
-    (`inputs_invalid`, `BLOCKED`). `SQLVerifier.verify_sql` returns `BLOCKED`
+    (`inputs_invalid`, `BLOCKED`). `SQLVerifier.verify_sql` and `verify_batch` return `BLOCKED`
     with the new `sql_verifier.unsupported_dialect`, and
     `SQLGuard.verify_query` refuses with `UNSUPPORTED_DIALECT`.
   - A name is plain ASCII: a no-break or zero-width space beside it, a
@@ -85,12 +85,18 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     release requires `dialect`. `QWEDClient.verify_sql` sends `"sqlite"`
     unless told otherwise, so it gets no warning; pass your database's
     dialect. `SQLVerifier` and `SQLGuard` still default to `postgres`.
+  - **TypeScript SDK:** `verifySQL` sent `'postgresql'` when no dialect was
+    given, a name the server refused, so every such call was `BLOCKED`. It
+    sends `'postgres'`, and an empty dialect is sent as it is and refused,
+    not replaced by the default. A released TypeScript SDK still sends
+    `'postgresql'` for a dialect that is missing or empty, and a server with
+    this change verifies it as PostgreSQL.
   - **`proof_ref` (ADR-006):** the evidence holds the one name, so a query
     verified with `" sqlite"`, `"sqlite "` or another spelling with
     whitespace around it has a new `proof_ref`, the one `"sqlite"` gives; a
     token issued for such a spelling is `not_reproduced` on
-    `from-diagnostic`. A `proof_ref` for a dialect given by its exact name,
-    or not given, is unchanged.
+    `from-diagnostic`. `SQLVerifier.verify_batch` is the same. A `proof_ref`
+    for a dialect given by its exact name, or not given, is unchanged.
 
 - **Badges escape every value they show (SnykCode `python/XSS`).**
   `qwed_new.api.badges` put the label, message, color, status and engine
