@@ -86,6 +86,14 @@ def test_text_a_badge_cannot_show_is_refused(text):
         generate_badge(label="l", message=text)
 
 
+@pytest.mark.parametrize("value", [None, 123, b"bytes", ["list"]], ids=["None", "a number", "bytes", "a list"])
+def test_text_that_is_not_a_string_is_refused(value):
+    with pytest.raises(BadgeError):
+        generate_badge(label=value, message="m")
+    with pytest.raises(BadgeError):
+        generate_badge(label="l", message=value)
+
+
 @pytest.mark.parametrize("color", ["#fff", "#FFF", "#00C853", "#4c1", "#abcdef"])
 def test_hex_colors_are_taken(color):
     _assert_inert(generate_badge(label="l", message="m", color=color))
