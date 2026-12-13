@@ -94,6 +94,23 @@ def test_text_that_is_not_a_string_is_refused(value):
         generate_badge(label="l", message=value)
 
 
+@pytest.mark.parametrize("value", [None, 123, b"bytes"], ids=["None", "a number", "bytes"])
+def test_a_status_that_is_not_a_string_is_refused(value):
+    with pytest.raises(BadgeError):
+        status_badge(value)
+
+
+@pytest.mark.parametrize("value", [123, b"bytes", ["list"]], ids=["a number", "bytes", "a list"])
+def test_an_engine_that_is_not_a_string_is_refused(value):
+    with pytest.raises(BadgeError):
+        attestation_badge(engine=value)
+
+
+def test_no_engine_gives_the_plain_label():
+    _assert_inert(attestation_badge(engine=None))
+    _assert_inert(attestation_badge(engine=""))
+
+
 @pytest.mark.parametrize("color", ["#fff", "#FFF", "#00C853", "#4c1", "#abcdef"])
 def test_hex_colors_are_taken(color):
     _assert_inert(generate_badge(label="l", message="m", color=color))

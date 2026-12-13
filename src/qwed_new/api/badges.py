@@ -5,17 +5,20 @@ Generates SVG badges for verification status, similar to GitHub CI badges.
 Can be embedded in READMEs, documentation, and applications.
 
 Endpoints:
-    GET /badge/verified/{attestation_id}
+    GET /badge/verified?verified=...
     GET /badge/status/{status}
-    GET /badge/custom?label=...&message=...&color=...
+    GET /badge/attestation/{attestation_id}
+    GET /badge/custom?label=...&message=...&color=...&logo=...
+    GET /badge/engine/{engine}?verified=...
 
 The router is not mounted by the QWED server; an application may mount it
 (``create_badge_router``). Every caller-supplied value is checked and
 escaped before it enters the SVG, which a browser opening the badge would
 otherwise run as a document: text is XML-escaped (quotes too, as it also
-fills attributes), a color must be ``#rgb`` or ``#rrggbb``, and text with a
-control character or longer than ``MAX_BADGE_TEXT`` is refused
-(``BadgeError``).
+fills attributes), a color must be ``#rgb`` or ``#rrggbb``, and text that
+XML 1.0 cannot hold (a control character, U+FFFE, U+FFFF, a lone surrogate)
+or longer than ``MAX_BADGE_TEXT`` is refused (``BadgeError``). An application
+serving a badge itself should send ``SVG_RESPONSE_HEADERS`` with it.
 """
 
 import html
@@ -30,7 +33,8 @@ _HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
 # a badge has no use for; and U+FFFE and U+FFFF, which XML 1.0 forbids too.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]")
 # What a browser opening the SVG may load or run: nothing but its own inline
-# styles, so a value escaping were ever missed still could not run script.
+# styles, so a value whose escaping were ever missed still could not run
+# script.
 SVG_RESPONSE_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
     "X-Content-Type-Options": "nosniff",
@@ -211,6 +215,7 @@ def verified_badge(verified: bool = True) -> str:
 
 def status_badge(status: str) -> str:
     """Generate a badge for any verification status."""
+    status = _badge_text(status, "status")
     status_upper = status.upper()
     
     status_config = {
@@ -238,6 +243,8 @@ def attestation_badge(
     engine: Optional[str] = None,
 ) -> str:
     """Generate a badge for an attestation."""
+    if engine is not None:
+        engine = _badge_text(engine, "engine")
     if engine:
         label = f"QWED {engine}"
     else:
