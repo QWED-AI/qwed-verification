@@ -85,8 +85,9 @@ def test_redis_holds_no_verification_key_or_result_lifetime():
 def test_what_the_rate_limiter_uses_of_redis_is_still_there():
     from qwed_new.core import policy, redis_config
 
-    for name in ("get_redis_client", "is_redis_available", "reset_redis_state"):
-        assert callable(getattr(redis_config, name))
+    assert callable(redis_config.get_redis_client)
+    assert callable(redis_config.is_redis_available)
+    assert callable(redis_config.reset_redis_state)
     assert redis_config.CacheKeys.rate_limit_key(7, "w") == "qwed:ratelimit:7:w"
     assert hasattr(policy, "RateLimiter")
 
