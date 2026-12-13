@@ -452,8 +452,11 @@ class BatchVerificationService:
         expression = item.query.strip()
         # As /verify/math (#783): a context the engine would not apply fails
         # the item with no verdict; one it applies goes to the engine.
-        # An item with no params, or params of null, has no context.
-        context = item.params.get("context") if isinstance(item.params, dict) else None
+        # An item with no params, or params of null, has no context. Params
+        # of any other form are not read as none: the item fails.
+        if item.params is not None and type(item.params) is not dict:
+            raise ValueError("Unsupported 'params': it must be an object.")
+        context = (item.params or {}).get("context")
         refusal = math_context_refusal(expression, context)
         if refusal:
             raise ValueError(refusal)

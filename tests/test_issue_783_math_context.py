@@ -456,3 +456,14 @@ def test_only_maths_reads_a_null_input_as_absent():
 
     attested = CodeVerifier().verify_code("x = 1 + 1").proof_ref
     assert reverify("code", "x = 1 + 1", {"language": None}, attested).outcome == INPUTS_INVALID
+
+
+@pytest.mark.parametrize("params", [
+    [], [{"context": {"domain": "real"}}], "context", "", 0, 7, True, False,
+], ids=["an empty list", "a list holding a context", "text", "empty text", "zero", "a number", "true", "false"])
+@pytest.mark.parametrize("query", [NOT_REAL, TRUE_IDENTITY])
+def test_a_batch_maths_item_whose_params_are_not_an_object_fails(client, query, params):
+    item = _batch(client, query, params)
+
+    assert (item["status"], item["result"]) == ("failed", None)
+    assert item["error"] == "Unsupported 'params': it must be an object."
