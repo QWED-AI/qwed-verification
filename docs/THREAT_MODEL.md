@@ -166,7 +166,7 @@ The core's own countermeasures are listed in the
 |---|---|---|
 | Server starts without its secrets and runs insecurely | Missing `QWED_JWT_SECRET_KEY`, `QWED_API_KEY_LOOKUP_SECRET` (or equal to the JWT secret), `QWED_AUDIT_SECRET_KEY` or `QWED_CORS_ORIGINS` stops start-up (`auth/security.py`, `api/main.py`) | Held |
 | No signing key configured | Server logs a warning and generates an **ephemeral** key; attestations then fail after a restart and on other replicas (`core/attestation.py:605-633`). A configured but unusable key stops start-up. | Partial: fail-closed for the verifier of an old token, but a production deployment can run unnoticed on an ephemeral key |
-| Engine error read as success | Every verify route returns `BLOCKED` on an exception and writes an audit row; an audit write failure returns 500 with no result. No server path returns `VERIFIED` or `ADMIT` on error was found. | Held |
+| Engine error read as success | An engine exception on a verify route returns `BLOCKED` and writes an audit row; an audit write failure returns 500 with no result. A code or fact timeout, and a malformed request, return an HTTP error (503, 4xx) instead: no result and no audit row (`api/main.py`, `/verify/code`, `/verify/fact`). No server path returns `VERIFIED` or `ADMIT` on error was found. | Held: nothing is admitted on error, though a timeout leaves no audit row |
 | Timeouts | Math worker → `UNVERIFIABLE`; code and fact → 503; batch items marked failed | Held |
 | Sandbox unavailable | Docker missing → `BLOCKED` for stats and consensus | Held |
 | Cross-org access | Org comes from the key, never the request (`core/tenant_context.py`); admin and compliance routes are scoped to the caller's org | Held |

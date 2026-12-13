@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document explains why we believe QWED meets its security requirements, and where it does not yet. It covers the threat model, trust boundaries, design principles and countermeasures. Each control states its current status; known gaps link to the issue or advisory that tracks them. Last reviewed: December 2026 (v16.0.0). The [threat model](THREAT_MODEL.md) widens this to the whole ecosystem: the integration and domain packages, the reference flows, and the gaps found in review.
+This document explains why we believe QWED meets its security requirements, and where it does not yet. It covers the threat model, trust boundaries, design principles and countermeasures. Each control states its current status; known gaps link to the issue or advisory that tracks them. Last reviewed: December 2026 (v16.0.0). The [threat model](THREAT_MODEL.md) widens this to the whole ecosystem: the integration and domain packages, the reference flows, and the threats and controls of each component.
 
 ## 1. Threat Model
 
