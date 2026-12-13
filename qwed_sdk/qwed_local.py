@@ -30,7 +30,9 @@ Example:
 """
 
 from typing import Optional, Dict, Any, List
+import json
 import os
+import sys
 from dataclasses import dataclass
 import operator
 
@@ -545,10 +547,56 @@ def _safe_eval_z3_expr(expr_str: str, z3_namespace: dict):
     return _evaluate_validated_ast(tree, restricted_ns)
 
 
+def _version_of(module: Any) -> Any:
+    """A module's version: its ``__version__``, or what its
+    ``get_version_string()`` returns (z3 has only that)."""
+    version = getattr(module, "__version__", None)
+    if version is None and callable(getattr(module, "get_version_string", None)):
+        version = module.get_version_string()
+    return version
+
+
+def _cache_environment(*libraries: str) -> Optional[str]:
+    """What an answer depends on besides the query and the policy constants
+    below (#782): the Python that ran the check and its platform, the installed ``qwed_sdk``
+    and ``qwed_new``, and each of *libraries* (the engine's own). It goes
+    into the cache key, so an answer cached under one of them is a miss
+    under another: after an upgrade or a downgrade nothing cached is read,
+    with no constant to bump by hand, and a cached ``proof_ref`` is always
+    in the encoding the installed release computes.
+
+    The packages are read from those already loaded, not imported here:
+    this module loads each one it can when it is imported, and verify_code
+    loads ``qwed_new`` before it asks. One that is not loaded is part of the
+    environment (``null``). One that is loaded with no version that can be
+    read gives None: the
+    environment cannot be named, so the answer is not cached at all.
+    """
+    environment: Dict[str, Any] = {
+        "python": ".".join(str(part) for part in sys.version_info[:3]),
+        "implementation": sys.implementation.name,
+        # The builtins differ by platform too: WindowsError is one on Windows only.
+        "platform": sys.platform,
+    }
+    for name in ("qwed_sdk", "qwed_new", *libraries):
+        module = sys.modules.get(name)
+        if module is None:
+            environment[name] = None
+            continue
+        version = _version_of(module)
+        if not isinstance(version, str) or not version.strip():
+            return None
+        environment[name] = version
+    # JSON, so no version string can run into the next one.
+    return json.dumps(environment, sort_keys=True, ensure_ascii=True)
+
+
 # The code-cache policy: results cached under another version are never
 # served: the old AST check's "v1" (GHSA-v8qq-v427-qrqc), and "v2", before
 # CodeVerifier admitted only listed modules, builtins and attributes
-# (GHSA-9r7q-mx75-hcj7). Bump it whenever CodeVerifier admits less.
+# (GHSA-9r7q-mx75-hcj7). Bump it whenever CodeVerifier admits less. The
+# installed qwed version is in the key too (_cache_environment), so a
+# release that forgets the bump still reads nothing an earlier one cached.
 CODE_CACHE_POLICY_VERSION = "code_verifier-v4"
 # verify_logic no longer reports verified (GHSA-8fwp); results cached under
 # the old policy said it did, so they are not read again.
@@ -761,6 +809,21 @@ class QWEDLocal:
         if not self.has_z3:
             print("⚠️  Z3 not found. Logic verification disabled. Install: pip install z3-solver")
     
+    def _cache_context(self, model: str, policy_version: str, *libraries: str):
+        """The context an answer is cached under, or None when it is not
+        cached: the cache is off, or the environment cannot be named."""
+        if not self._cache:
+            return None
+        environment = _cache_environment(*libraries)
+        if environment is None:
+            return None
+        return self._cache_context_class(
+            provider=self.provider or "local",
+            model=model,
+            policy_version=policy_version,
+            env_fingerprint=environment,
+        )
+
     @property
     def cache_stats(self):
         """Get cache statistics."""
@@ -861,12 +924,8 @@ class QWEDLocal:
             )
         
         # Check cache first (save $$!)
-        if self._cache:
-            _math_ctx = self._cache_context_class(
-                provider=self.provider or "local",
-                model=self.model,
-                policy_version=MATH_CACHE_POLICY_VERSION,
-            )
+        _math_ctx = self._cache_context(self.model, MATH_CACHE_POLICY_VERSION, "sympy")
+        if _math_ctx is not None:
             cached_result = self._cache.get(query, _math_ctx)
             if cached_result:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
@@ -941,7 +1000,7 @@ SymPy code:"""
                 )
                 
                 # Save to cache for future use
-                if self._cache and is_correct:
+                if _math_ctx is not None and is_correct:
                     cache_data = {
                         "verified": result.verified,
                         "value": result.value,
@@ -1008,12 +1067,8 @@ SymPy code:"""
             )
         
         # Check cache first
-        if self._cache:
-            _logic_ctx = self._cache_context_class(
-                provider=self.provider or "local",
-                model=self.model,
-                policy_version=LOGIC_CACHE_POLICY_VERSION,
-            )
+        _logic_ctx = self._cache_context(self.model, LOGIC_CACHE_POLICY_VERSION, "z3")
+        if _logic_ctx is not None:
             cached_result = self._cache.get(query, _logic_ctx)
             if cached_result:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
@@ -1109,7 +1164,7 @@ Z3 code:"""
                 )
                 
                 # Save to cache
-                if self._cache and is_correct:
+                if _logic_ctx is not None and is_correct:
                     cache_data = {
                         "verified": verification_result.verified,
                         "value": verification_result.value,
@@ -1191,13 +1246,8 @@ Z3 code:"""
         # Check cache first. The policy version names the verifier, so a
         # result cached by the old AST check is never served (GHSA-v8qq).
         cache_key = f"code:{code}"
-        _code_ctx = None
-        if self._cache:
-            _code_ctx = self._cache_context_class(
-                provider=self.provider or "local",
-                model="code_verifier",
-                policy_version=CODE_CACHE_POLICY_VERSION,
-            )
+        _code_ctx = self._cache_context("code_verifier", CODE_CACHE_POLICY_VERSION)
+        if _code_ctx is not None:
             cached_result = self._cache.get(cache_key, _code_ctx)
             if cached_result:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
@@ -1209,6 +1259,9 @@ Z3 code:"""
             print(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Code Security Engine{QWED.RESET}")
 
         try:
+            # CodeVerifier as it is built by default. If this ever takes a
+            # configuration (bound_names, trusted_modules), the configuration
+            # must go into the cache key with the environment (#782).
             diagnostic = CodeVerifier().verify_code(code, language=language)
             admission = admission_decision(diagnostic).value
         except Exception as e:
@@ -1233,13 +1286,15 @@ Z3 code:"""
                 "critical_count": fields.get("critical_count"),
                 "issues": fields.get("issues", []),
                 "proof_ref": diagnostic.proof_ref,
+                # How proof_ref was computed, as the token's qwed.proof_encoding says it.
+                "proof_encoding": diagnostic.proof_encoding,
                 "method": "code_verifier",
                 "language": language,
             }
         )
 
         # Save to cache
-        if self._cache:
+        if _code_ctx is not None:
             cache_data = {
                 "verified": result.verified,
                 "value": result.value,
