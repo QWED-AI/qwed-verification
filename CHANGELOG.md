@@ -49,6 +49,25 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Changed
 
+- **What `QWEDLocal` caches is bound to the environment that computed it
+  (#782).** Hardening; no supported release served a stale verdict. A cached
+  answer was found by the exact query, the provider, the model and a policy
+  constant bumped by hand, so a release that tightened `CodeVerifier`
+  without the bump would have answered `SAFE` from the cache for up to 24
+  hours, and 16.0.0 returned a `proof_ref` that 15.0.1 had cached, in the
+  earlier encoding.
+  - The cache key of `verify_code`, `verify_math` and `verify_logic` now
+    also holds the Python version and implementation, the installed
+    `qwed_sdk` and `qwed_new` versions, and the engine's library (SymPy for
+    maths, Z3 for logic). A change of any is a miss: after an upgrade or a
+    downgrade, nothing cached before is read.
+  - When one of those versions cannot be read, the answer is computed and
+    not cached.
+  - `verify_code`'s evidence has `proof_encoding`, which says how its
+    `proof_ref` was computed.
+  - Everything cached before this release is a miss once. No API change;
+    the exact-query binding of 13.0.2 (GHSA-44m4-j26j-rg3w) is as it was.
+
 - **A key named twice in one object is refused by the canonical encoding
   (#773).** `canonical_json_of_json_text` kept the last value, as
   `json.loads` does, so the hash was of text that says something else. RFC
