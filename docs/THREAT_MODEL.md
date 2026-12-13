@@ -1,0 +1,269 @@
+# QWED Threat Model
+
+> **Draft, 13 December 2026. Not reviewed, not published.** Written from the
+> source of each repository listed under *Scope*. Every statement names the file
+> it rests on. This repository was read at `main` 4183871a. Section 6 comes from one reading of each repository;
+> statements marked *(to confirm)* are the least certain. Nothing here was
+> checked by running code.
+
+## 1. What QWED promises, and what it does not
+
+QWED sits between AI output and the action that output would start. It makes one
+promise: **a result is admitted only when a deterministic check proved the
+claim; anything it cannot prove is refused.** This is the fail-closed rule.
+
+In the core server that rule is `admission_decision`: `ADMIT` only for a
+`VERIFIED` result whose claim holds and that was not reached on a model's
+translation of the question (`src/qwed_new/core/diagnostics.py`,
+`control_plane.py`). Every other outcome (`UNVERIFIABLE`, `BLOCKED`, a proven
+false claim, an engine error) is not admitted.
+
+QWED does **not** promise:
+
+- that an answer is useful, complete or what the user meant: only that a stated
+  claim holds;
+- that the integrator routes output through QWED at all (*complete mediation* is
+  the integrator's duty, [Assurance case](ASSURANCE_CASE.md) §2);
+- that a result decided from a model's own translation of a question is right:
+  the natural-language and logic routes are never admitted;
+- that the checks themselves are free of bugs. The project's advisories list
+  each case so far where a check returned `VERIFIED` or admitted when it should
+  not have ([Assurance case](ASSURANCE_CASE.md) §2).
+
+## 2. Scope
+
+| Component | Repository | Version read | Runs where |
+|---|---|---|---|
+| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | 16.0.0 | Operator's server; integrator's process |
+| MCP server | `qwed-mcp` | 0.2.3 | User's machine, beside an MCP client |
+| Agent-to-agent gateway | `qwed-a2a` | 0.3.0 | Operator's server or in-process |
+| Commerce checkout guards | `qwed-ucp` | 0.4.0 (PyPI, npm) | Merchant's web server |
+| OpenAI Responses guards | `qwed-open-responses` | 0.6.2 (PyPI, npm) | Integrator's process |
+| Finance checks | `qwed-finance` | 3.0.1 | Integrator's process |
+| Legal checks | `qwed-legal` | 0.5.1 | Integrator's process |
+| Tax checks | `qwed-tax` | 0.3.0 | Integrator's process |
+| IaC checks | `qwed-infra` | 0.3.0 | Integrator's process or CI |
+| Dashboard | `qwed-dashboard` | 0.1.0 (early work in progress) | Static site in the user's browser |
+
+Out of scope here: QWED Security (the GitHub app), the website, the hosting of
+any deployment. No repository above provisions the core server's database,
+Redis, TLS or container runtime; `qwed-infra` checks infrastructure code written
+by AI and does not deploy QWED (`qwed-infra/README.md`).
+
+**One structural fact shapes the rest:** none of the integration or domain
+packages imports `qwed` or calls a QWED server. Each decides locally with its own
+engines. A fix in the core does not reach them, and their verdicts are not the
+core's verdicts.
+
+## 3. Reference flows
+
+### Flow A: application → QWED API
+
+```
+model output ─▶ application ─▶ POST /verify/{math,code,sql,logic,...}  (x-api-key)
+                                   │
+                                   ├─ engine decides: VERIFIED / UNVERIFIABLE / BLOCKED
+                                   ├─ VERIFIED is signed (ES256 attestation); if signing fails → BLOCKED
+                                   ├─ admission: ADMIT or not
+                                   └─ audit row (HMAC hash chain); if the write fails → HTTP 500, no result
+application ◀──────────────────────┘
+   acts only on ADMIT (and, to be sure, checks the attestation against /.well-known/jwks.json)
+```
+
+Sources: `src/qwed_new/api/main.py`, `src/qwed_new/core/trust.py`,
+`src/qwed_new/core/attestation.py`, `src/qwed_new/core/audit_logger.py`.
+
+Which routes carry an admission (`src/qwed_new/api/main.py`):
+
+| Admission in the response | Routes |
+|---|---|
+| Yes | `/verify/code`, `/verify/math`, `/verify/sql`; `/verify/natural_language` and `/verify/logic` (never `ADMIT`) |
+| No | `/verify/stats`, `/verify/fact`, `/verify/image`; `/verify/rag`, `/verify/process` (advisory); `/verify/consensus` (advisory, never `VERIFIED`) |
+
+### Flow B: agent tool call
+
+```
+model response ─▶ qwed-open-responses guards ─▶ tool runs only if every guard passes
+                      (in-process; strict_mode on by default)
+
+MCP client ─▶ qwed-mcp ─▶ risk gateway ─▶ execute_python_code
+                            (off unless QWED_MCP_TRUSTED_CODE_EXECUTION=true)
+```
+
+Hosted tools (web search, code interpreter) have already run when a Responses
+output arrives; no guard can stop them (`qwed-open-responses/README.md`).
+
+### Flow C: agent → agent
+
+```
+agent A ─▶ POST /a2a/intercept (API key bound to agent identity) ─▶ verdict + ES256 JWT
+agent B ◀─ message delivered by the caller, who must check `admissible`
+```
+
+`qwed-a2a` returns a verdict; it does not forward the message
+(`qwed-a2a/README.md`). Only `VERIFIED` is admissible, and only the finance
+engine produces it (`protocol/schema.py`).
+
+### Flow D: AI checkout
+
+```
+agent ─▶ merchant server ─▶ qwed-ucp middleware (POST/PUT/PATCH on /checkout, /cart, /payment)
+                               └─ 422 on failure ─▶ payment provider only on pass
+```
+
+Paths that do not match are not checked (`qwed-ucp/README.md`).
+
+### Flow E: domain checks in-process
+
+```
+application ─▶ qwed-finance / qwed-legal / qwed-tax / qwed-infra ─▶ result object
+```
+
+No server, no attestation from the core. Some results are signed or hashed by
+the package itself (section 6).
+
+## 4. Assets
+
+| Asset | Where | Why it matters |
+|---|---|---|
+| **The admission decision** | Every component | The whole product. A wrong `ADMIT` lets an unproven action run. |
+| Attestation signing key | `QWED_SIGNING_KEY` / `QWED_SIGNING_KEY_FILE` (core); `QWED_A2A_SIGNING_KEY_PEM`; `QWED_ATTESTATION_SECRET` (ucp, HS256) | Whoever holds it can mint "verified" results. |
+| Audit chain key | `QWED_AUDIT_SECRET_KEY` | With database write access, the chain can be rewritten ([Assurance case](ASSURANCE_CASE.md) §3). |
+| JWT and API-key lookup secrets | `QWED_JWT_SECRET_KEY`, `QWED_API_KEY_LOOKUP_SECRET` | Sessions and key lookup. |
+| Tenant API keys, agent tokens | Database, stored as keyed hashes (`core/models.py`, `api/main.py`) | Access to verify routes and an org's data. |
+| Verification log | `VerificationLog` table (`core/models.py`) | Holds full query text: code, SQL, claims, model output. **Can contain personal data.** |
+| Agent activity | `AgentActivity` table | Inputs and outputs; not chained or signed. |
+| LLM provider keys | Environment (`config.py`) | Spend and data sent to providers. |
+| Reference tables | Domain packages | A stale rate, limit or statute turns a right check into a wrong `VERIFIED`. |
+
+## 5. Actors
+
+1. **The model.** Its output is untrusted: possibly wrong, possibly steered by a
+   prompt injection to look right.
+2. **An outside user of the integrator's product**, who shapes the model's input.
+3. **A tenant** with a valid API key or session: may probe other orgs, burn
+   resources or try to make a result look admitted.
+4. **An unauthenticated client** of a public deployment: sign-up, health,
+   JWKS, webhooks.
+5. **An integrator who misconfigures QWED**: turns a fail-open flag on, gates on
+   the wrong field, runs several workers with per-process state.
+6. **An operator or insider** with database or key access.
+7. **A compromised dependency or build** (PyPI, npm, container image, GitHub
+   Action).
+
+## 6. Threats by component
+
+Status: **Held** (control in place, tested) · **Partial** (in place with a
+known limit). Findings from this review that are not yet fixed are reported
+privately to each repository and are not listed here; they are added once fixed.
+
+### 6.1 Core server (this repository)
+
+The core's own countermeasures are listed in the
+[Assurance case](ASSURANCE_CASE.md) §2–3 and are not repeated here. This table adds what that file does not cover. Paths in it are under `src/qwed_new/`.
+
+| Threat | Control | Status |
+|---|---|---|
+| Server starts without its secrets and runs insecurely | Missing `QWED_JWT_SECRET_KEY`, `QWED_API_KEY_LOOKUP_SECRET` (or equal to the JWT secret), `QWED_AUDIT_SECRET_KEY` or `QWED_CORS_ORIGINS` stops start-up (`auth/security.py`, `api/main.py`) | Held |
+| No signing key configured | Server logs a warning and generates an **ephemeral** key; attestations then fail after a restart and on other replicas (`core/attestation.py:605-633`). A configured but unusable key stops start-up. | Partial: fail-closed for the verifier of an old token, but a production deployment can run unnoticed on an ephemeral key |
+| Engine error read as success | Every verify route returns `BLOCKED` on an exception and writes an audit row; an audit write failure returns 500 with no result. No server path returns `VERIFIED` or `ADMIT` on error was found. | Held |
+| Timeouts | Math worker → `UNVERIFIABLE`; code and fact → 503; batch items marked failed | Held |
+| Sandbox unavailable | Docker missing → `BLOCKED` for stats and consensus | Held |
+| Cross-org access | Org comes from the key, never the request (`core/tenant_context.py`); admin and compliance routes are scoped to the caller's org | Held |
+| Rate-limit bypass | Limits are per worker process (`core/rate_limiter.py:136-150`): N workers allow N times the limit. Redis is used only by the control-plane policy engine, with an in-memory fallback. | Partial |
+| Open sign-up | Anyone can create an org and become its owner (`auth/routes.py:70-150`); per-IP limit only | By design for self-service; operators of a closed deployment need a way to turn it off *(to confirm whether one exists)* |
+| Data sent to an LLM provider | natural_language, logic, consensus, agent verify, stats (code generation) and fact (when a provider is named) send query text to the configured provider (`core/router.py`, `core/stats_verifier.py`, `core/fact_verifier.py`) | Integrator's choice; documented here |
+| Personal data at rest | Verification log keeps full query text and model output | Partial: retention and deletion are the operator's duty |
+| Weakening switches | `QWED_SKIP_ENV_INTEGRITY_CHECK`, `QWED_CORS_ORIGINS=*`, `QWED_ENABLE_AUDIT_SEED=1`, `QWED_LEAK_FEEDBACK_SEND_RAW=true`, `require_attestation: false` on verification-context routes | Documented here; each is off by default |
+
+### 6.2 Clients: SDKs, integrations, GitHub Action
+
+| Threat | Control | Status |
+|---|---|---|
+| A client reports "verified" the server did not admit | TS, Go and Rust require `admission == ADMIT`, `VERIFIED` and a non-empty `proof_ref` (`sdk-ts/src/client.ts:598`, `sdk-go/qwed.go:278`, `sdk-rust/src/lib.rs:193`). | Held |
+| Forged attestation accepted | SDKs verify against JWKS or pinned keys; JWKS only over https or loopback | Held, but opt-in in Python (`verify_attestation`) |
+| GitHub Action passes a refused result | Fails the step on a non-admitted result unless `fail_on_findings: false` | Held by default |
+| QWEDLocal | Maths and logic never return `verified`; code goes through `CodeVerifier` and `admission_decision`; cache answers only the exact stored text | Held |
+
+### 6.3 qwed-mcp
+
+| Threat | Control | Status |
+|---|---|---|
+| Model runs arbitrary code on the user's machine | `execute_python_code` is off unless `QWED_MCP_TRUSTED_CODE_EXECUTION=true` (`security/risk_gateway.py`) | Held by default |
+
+### 6.4 qwed-a2a
+
+| Threat | Control | Status |
+|---|---|---|
+| Spoofed sender | Over HTTP the sender is taken from the API key, not the body (`protocol/endpoints.py:311-317`) | Held over HTTP; library callers must bind identity themselves |
+| Untrusted agent | `QWED_A2A_TRUSTED_AGENTS` unset → every request denied; trust boundary `default_allow=False` | Held |
+| Error or timeout read as pass | Timeout, saturated pool and engine exceptions return `ERROR`, not admissible; `block_on_error=False` is ignored | Held |
+| Unsigned verdict | Signing failure → 503 | Held |
+| Token replay across workers | The jti registry is per process by default (`crypto.py:537-541`) | Partial: multi-worker deployments need a shared registry |
+| Code and logic checks | Known gaps documented (`README.md:185, 215`): string-matching logic, code guard misses some routes | Partial, documented; these payloads never reach `VERIFIED` |
+
+### 6.5 qwed-ucp
+
+| Threat | Control | Status |
+|---|---|---|
+| Malformed checkout passes | Python middleware blocks empty, non-JSON and non-object bodies and guard exceptions with 422 (`middleware/fastapi.py:169-212`) | Held (Python) |
+| Fail-open by configuration | `block_on_failure=False` needs `acknowledge_fail_open=True` | Held |
+| Path-gate bypass | Matching ignores case; prefix-mount fixes are unreleased (#40, #43, #45) | Partial |
+| Attestation replay | Consume-once tokens, but the registry is per process | Partial, documented |
+| Insecure secret | No `QWED_ATTESTATION_SECRET` → random secret only with `allow_insecure` or `QWED_DEV_MODE=1` | Held |
+
+### 6.6 qwed-open-responses
+
+| Threat | Control | Status |
+|---|---|---|
+| Guard error lets a tool call through | Exceptions fail under `strict_mode` (default on); zero guards and unknown `*_call` items fail closed (`core.py`) | Held |
+| Fail-open by configuration | `block_on_failure=False`; in streaming it turns the trust boundary off (`README.md:432-434`) | Documented; off by default |
+| Forged result | `VerificationResult` has no signature; its binding hash only detects a mismatch (`README.md:420-427`, core #319) | Partial, documented |
+
+### 6.7 Domain packages
+
+| Threat | Package | Status |
+|---|---|---|
+| Caller-supplied facts trusted | `qwed-finance`: `verify_sanctions_check` trusts the caller's `is_on_sanctions_list` flag (`compliance_guard.py:538-570`) | Documented here |
+| Forged `VERIFIED` | `qwed-tax`: `proof_ref` is an unkeyed hash (`diagnostics.py:43-61`, tracked in #104). `qwed-finance`: receipts are HMAC-signed only when `QWED_RECEIPT_SIGNING_KEY` is set. | Partial, documented |
+| Heuristic read as proof | `qwed-legal` marks citation, jurisdiction and IRAC heuristic and never `VERIFIED`; `qwed-tax` advisory checks are excluded from the verdict | Held |
+
+### 6.8 qwed-infra
+
+| Threat | Control | Status |
+|---|---|---|
+| Unprovable network path admitted | NetworkGuard returns `UNVERIFIABLE` with NAT, NACL, peering or Transit Gateway present | Held |
+| Forged attestation | 0.3.0: placeholder attestation strings no longer admit; callers must use `enforce_trust_decision()` | Held |
+| Attestations after restart | Ephemeral in-memory key only; registry in memory (`attestation.py:53-155, 241`) | Partial, by design for now |
+
+### 6.9 qwed-dashboard
+
+| Threat | Control | Status |
+|---|---|---|
+| Session theft by script injection | Bearer token in `sessionStorage`; no `innerHTML` in `src`; **no CSP in the repo**, headers depend on the host | Partial |
+| Role escalation in the UI | The UI does not gate by role; the server's 401/403 does | Held (server-side) |
+| Key exposure | New key shown once, never stored; an admin key asked for on older servers stays in memory only | Held |
+
+## 7. What an integrator must do
+
+1. Route every model output that can start an action through QWED, and act only
+   on `ADMIT` (core) or `admissible` (a2a). A status alone is not an admission.
+2. Configure `QWED_SIGNING_KEY` in production; check attestations against
+   pinned keys where results cross a trust boundary.
+3. With more than one worker, use shared stores for rate limits, replay
+   registries and batch jobs, or accept per-worker limits.
+4. Leave every fail-open option off (`block_on_failure=False`,
+   `acknowledge_fail_open`, `QWED_MCP_TRUSTED_CODE_EXECUTION`,
+   `fail_on_findings: false`).
+5. Pin package versions and container digests; the supported core line is
+   16.0.x only ([SECURITY.md](../SECURITY.md)).
+6. Decide retention for the verification log: it holds query text.
+
+## 8. Sources
+
+- This repository: [Assurance case](ASSURANCE_CASE.md), [SECURITY.md](../SECURITY.md), `src/qwed_new/api/main.py`,
+  `src/qwed_new/core/{diagnostics,control_plane,trust,attestation,audit_logger,rate_limiter,tenant_context,models}.py`,
+  `src/qwed_new/auth/`, `qwed_sdk/{models,langchain,crewai,qwed_local,attestation}.py`,
+  `sdk-ts/`, `sdk-go/`, `sdk-rust/`, `action_entrypoint.py`.
+- Each other repository: its `README.md`, `CHANGELOG.md`, `SECURITY.md` where
+  present, and the files named in section 6.
