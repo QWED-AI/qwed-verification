@@ -159,9 +159,20 @@ def generate_badge(
         BadgeError: a label or message that is not short, printable text, or
         a color that is not ``#rgb`` or ``#rrggbb``.
     """
-    label = _badge_text(label, "label")
-    message = _badge_text(message, "message")
-    color = _badge_color(color)
+    return _render_badge(
+        label=_badge_text(label, "label"),
+        message=_badge_text(message, "message"),
+        color=_badge_color(color),
+        include_icon=include_icon,
+        icon_type=icon_type,
+    )
+
+
+def _render_badge(label: str, message: str, color: str, include_icon: bool, icon_type: str) -> str:
+    """The SVG for text and a color already checked: the caller's own text by
+    ``_badge_text``, which ``status_badge`` and ``attestation_badge`` then
+    format (lowercase, ``QWED `` prefix), so the limit applies to what the
+    caller gave, not to the formatted text. Text is escaped here, always."""
     # Calculate dimensions
     icon_width = 14 if include_icon else 0
     label_width = _calculate_text_width(label) + icon_width + 6
@@ -229,10 +240,13 @@ def status_badge(status: str) -> str:
     
     color, icon = status_config.get(status_upper, (BadgeColor.INFO.value, "qwed"))
     
-    return generate_badge(
+    # status.lower() can be longer than status (U+0130 lowercases to two
+    # characters), so the checked status is rendered without a second limit.
+    return _render_badge(
         label="QWED",
         message=status.lower(),
         color=color,
+        include_icon=True,
         icon_type=icon,
     )
 
@@ -254,10 +268,12 @@ def attestation_badge(
     color = BadgeColor.VERIFIED.value if verified else BadgeColor.FAILED.value
     icon = "checkmark" if verified else "x"
     
-    return generate_badge(
+    # The checked engine plus the "QWED " prefix may pass MAX_BADGE_TEXT.
+    return _render_badge(
         label=label,
         message=message,
         color=color,
+        include_icon=True,
         icon_type=icon,
     )
 

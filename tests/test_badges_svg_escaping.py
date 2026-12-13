@@ -106,6 +106,31 @@ def test_an_engine_that_is_not_a_string_is_refused(value):
         attestation_badge(engine=value)
 
 
+def test_an_engine_at_the_limit_is_shown_with_its_prefix():
+    engine = "e" * MAX_BADGE_TEXT
+    svg = attestation_badge(engine=engine)
+
+    _assert_inert(svg)
+    assert _parse(svg).find(f"{SVG}title").text == f"QWED {engine}: verified"
+
+
+def test_a_status_that_grows_when_lowercased_is_shown():
+    status = "A" * (MAX_BADGE_TEXT - 1) + "\u0130"
+    svg = status_badge(status)
+
+    _assert_inert(svg)
+    assert _parse(svg).find(f"{SVG}title").text == f"QWED: {status.lower()}"
+
+
+@pytest.mark.parametrize("make", [
+    lambda: status_badge("x" * (MAX_BADGE_TEXT + 1)),
+    lambda: attestation_badge(engine="x" * (MAX_BADGE_TEXT + 1)),
+], ids=["status", "engine"])
+def test_a_status_or_engine_over_the_limit_is_refused(make):
+    with pytest.raises(BadgeError):
+        make()
+
+
 def test_no_engine_gives_the_plain_label():
     _assert_inert(attestation_badge(engine=None))
     _assert_inert(attestation_badge(engine=""))
@@ -178,6 +203,17 @@ def test_values_a_badge_cannot_show_get_400_with_a_fixed_message(client, params)
 
     assert response.status_code == 400
     assert response.json()["detail"] == "badge values must be short printable text, and a color #rgb or #rrggbb"
+
+
+@pytest.mark.parametrize("path", [
+    "/badge/engine/" + "e" * MAX_BADGE_TEXT,
+    "/badge/status/" + "A" * (MAX_BADGE_TEXT - 1) + "%C4%B0",
+], ids=["engine at the limit", "status that grows when lowercased"])
+def test_routes_show_text_at_the_limit(client, path):
+    response = client.get(path)
+
+    assert response.status_code == 200
+    _assert_inert(response.text)
 
 
 def test_text_over_the_limit_is_refused_before_the_badge_is_built(client):
