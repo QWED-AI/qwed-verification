@@ -250,9 +250,16 @@ The core's own countermeasures are listed in the
 1. Route every model output that can start an action through QWED, and act only
    on `ADMIT` (core) or `admissible` (a2a). A status alone is not an admission.
 2. Configure `QWED_SIGNING_KEY` in production; check attestations against
-   pinned keys where results cross a trust boundary.
-3. With more than one worker, use shared stores for rate limits and replay
-   registries, or accept per-worker limits. Batch jobs are held in each
+   pinned keys where results cross a trust boundary. Pass the original query
+   and the expected audience to the check: every SDK compares the query hash
+   and the audience only when the caller gives them, and without them a
+   validly signed answer to another query, or one issued for another
+   audience, passes.
+3. API rate limits apply per worker process (`core/rate_limiter.py`) and have
+   no shared store: N workers allow N times the limit. For a global limit,
+   run one worker or put a shared limiter in front of the API. With more than
+   one worker, use a shared replay registry where the component offers one
+   (section 6). Batch jobs are held in each
    worker's memory (`core/batch.py`) with no shared store: a job's status is
    readable only on the worker that created it, and a poll that reaches
    another worker gets 404. Run batch verification on a single worker, or
