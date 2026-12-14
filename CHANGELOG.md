@@ -48,7 +48,8 @@ known-answer claims, 0 accepted wrongly.
   this changes nothing against a genuine server.
 - **`qwed_new.core.cache` is removed (#788).** Nothing in QWED used it. If
   you imported it, call the engine, or cache its answer yourself under a
-  key that names the engine, its inputs and the `qwed` version.
+  key that names the engine, its inputs, the `qwed` version and the Python
+  version (a code verdict depends on the Python that read the code; #782).
   `qwed_sdk.cache`, which `QWEDLocal` uses, is unchanged.
 - **Library callers of `CodeVerifier` and `SchemaVerifier` (#785).** Every
   `SchemaVerifier` `proof_ref` changes, and so does a `CodeVerifier` one
@@ -244,8 +245,8 @@ recommended.
   from before an upgrade.
   - **Breaking for a library caller who imports it:** the import now
     fails. Nothing replaces it; call the engine, or cache its answer
-    yourself under a key that names the engine, its inputs and the `qwed`
-    version.
+    yourself under a key that names the engine, its inputs, the `qwed`
+    version and the Python version.
   - Also removed from `qwed_new.core.redis_config`, which only that module
     used: `invalidate_redis_client`, `CacheKeys.verification_key` and
     `CacheKeys.VERIFICATION`, and the result lifetimes of `CacheTTL`. Rate
