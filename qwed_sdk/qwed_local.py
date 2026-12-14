@@ -30,11 +30,51 @@ Example:
 """
 
 from typing import Optional, Dict, Any, List
+import builtins
 import json
+import logging
+import contextlib
 import os
 import sys
 from dataclasses import dataclass
 import operator
+
+logger = logging.getLogger(__name__)
+
+def _log_dropped(message: str, exc: object) -> None:
+    """Note a dropped status line; a handler that cannot write loses the note.
+
+    A log handler whose stream is gone raises when it writes, and that must not
+    turn a console problem into a failed verify_* call (#651).
+    """
+    with contextlib.suppress(Exception):
+        logger.debug(message, exc)
+
+def _status(*args: object) -> None:
+    """Write a status line; a console that cannot show it loses the line, not the call.
+
+    A Windows console, or a redirected stream under cp1252, cannot write the
+    status emoji. A closed pipe cannot be written to at all, and an unknown
+    encoding name cannot encode. The line is written again with the characters
+    the stream cannot take replaced, and dropped when even that fails, so
+    console output never raises out of a verify_* call (#651). Nothing here
+    takes the name of the builtin.
+    """
+    try:
+        builtins.print(*args)
+        return
+    except UnicodeEncodeError as exc:
+        _log_dropped("status line has characters the console cannot show: %s", exc)
+    except (OSError, ValueError, LookupError) as exc:
+        _log_dropped("status line dropped, the console took nothing: %s", exc)
+        return
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    text = " ".join(str(arg) for arg in args)
+    try:
+        builtins.print(text.encode(encoding, "replace").decode(encoding, "replace"))
+    except (OSError, ValueError, LookupError) as exc:
+        _log_dropped("status line dropped after replacement: %s", exc)
+
 
 # QWED Branding Colors
 try:
@@ -636,18 +676,18 @@ def _show_github_nudge():
     )
     
     if should_show and HAS_COLOR:
-        print(f"\n{QWED.BRAND}{'─' * 60}{QWED.RESET}")
-        print(f"{QWED.BRAND}✨ Verified by QWED{QWED.RESET} {QWED.INFO}| Model Agnostic AI Verification{QWED.RESET}")
-        print(f"{QWED.SUCCESS}💚 If QWED saved you time, give us a ⭐ on GitHub!{QWED.RESET}")
-        print(f"{QWED.INFO}👉 https://github.com/QWED-AI/qwed-verification{QWED.RESET}")
-        print(f"{QWED.BRAND}{'─' * 60}{QWED.RESET}\n")
+        _status(f"\n{QWED.BRAND}{'─' * 60}{QWED.RESET}")
+        _status(f"{QWED.BRAND}✨ Verified by QWED{QWED.RESET} {QWED.INFO}| Model Agnostic AI Verification{QWED.RESET}")
+        _status(f"{QWED.SUCCESS}💚 If QWED saved you time, give us a ⭐ on GitHub!{QWED.RESET}")
+        _status(f"{QWED.INFO}👉 https://github.com/QWED-AI/qwed-verification{QWED.RESET}")
+        _status(f"{QWED.BRAND}{'─' * 60}{QWED.RESET}\n")
     elif should_show:
         # Non-colored fallback
-        print("\n" + "─" * 60)
-        print("✨ Verified by QWED | Model Agnostic AI Verification")
-        print("💚 If QWED saved you time, give us a ⭐ on GitHub!")
-        print("👉 https://github.com/QWED-AI/qwed-verification")
-        print("─" * 60 + "\n")
+        _status("\n" + "─" * 60)
+        _status("✨ Verified by QWED | Model Agnostic AI Verification")
+        _status("💚 If QWED saved you time, give us a ⭐ on GitHub!")
+        _status("👉 https://github.com/QWED-AI/qwed-verification")
+        _status("─" * 60 + "\n")
 
 
 class QWEDLocal:
@@ -805,9 +845,9 @@ class QWEDLocal:
         self.has_z3 = Solver is not None
         
         if not self.has_sympy:
-            print("⚠️  SymPy not found. Math verification disabled. Install: pip install sympy")
+            _status("⚠️  SymPy not found. Math verification disabled. Install: pip install sympy")
         if not self.has_z3:
-            print("⚠️  Z3 not found. Logic verification disabled. Install: pip install z3-solver")
+            _status("⚠️  Z3 not found. Logic verification disabled. Install: pip install z3-solver")
     
     def _cache_context(self, model: str, policy_version: str, *libraries: str):
         """The context an answer is cached under, or None when it is not
@@ -836,7 +876,7 @@ class QWEDLocal:
         if self._cache:
             self._cache.print_stats()
         else:
-            print("⚠️  Caching is disabled.")
+            _status("⚠️  Caching is disabled.")
     
     def _call_llm(self, prompt: str, system: Optional[str] = None) -> str:
         """
@@ -851,10 +891,10 @@ class QWEDLocal:
             
             if pii_report["pii_detected"] > 0:
                 if HAS_COLOR:
-                    print(f"{QWED.WARNING}🛡️  Privacy Shield Active: {pii_report['pii_detected']} PII entities masked{QWED.RESET}")
-                    # print(f"   Types: {', '.join(pii_report['types'])}") # Optional verbose
+                    _status(f"{QWED.WARNING}🛡️  Privacy Shield Active: {pii_report['pii_detected']} PII entities masked{QWED.RESET}")
+                    # _status(f"   Types: {', '.join(pii_report['types'])}") # Optional verbose
                 else:
-                    print(f"🛡️  Privacy Shield Active: {pii_report['pii_detected']} PII entities masked")
+                    _status(f"🛡️  Privacy Shield Active: {pii_report['pii_detected']} PII entities masked")
 
         if self.client_type == "openai":
             messages = []
@@ -929,12 +969,12 @@ class QWEDLocal:
             cached_result = self._cache.get(query, _math_ctx)
             if cached_result:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                    print(f"{QWED.SUCCESS}⚡ Cache HIT{QWED.RESET} {QWED.INFO}(saved API call!){QWED.RESET}")
+                    _status(f"{QWED.SUCCESS}⚡ Cache HIT{QWED.RESET} {QWED.INFO}(saved API call!){QWED.RESET}")
                 return VerificationResult(**cached_result)
         
         # Show QWED branding
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-            print(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Math Engine{QWED.RESET}")
+            _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Math Engine{QWED.RESET}")
         
         # Step 1: Ask LLM for answer
         prompt = f"""Solve this math problem and respond ONLY with the numerical answer:
@@ -948,7 +988,7 @@ Answer (number only):"""
             llm_answer = llm_response.strip()
             
             if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                print(f"{QWED.INFO}📝 LLM Response: {llm_answer}{QWED.RESET}")
+                _status(f"{QWED.INFO}📝 LLM Response: {llm_answer}{QWED.RESET}")
             
             # Step 2: Ask LLM for symbolic expression
             expr_prompt = f"""Convert this to a SymPy expression that we can verify:
@@ -1013,21 +1053,21 @@ SymPy code:"""
                 # Show result with branding
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
                     if is_correct:
-                        print(
+                        _status(
                             f"{QWED.WARNING}\u26a0  NOT VERIFIED{QWED.RESET} {QWED.VALUE}→ {verified_value}{QWED.RESET} "
                             "(the model's answer agrees with its own expression; whether that expression "
                             "means the question was not checked)"
                         )
                     else:
-                        print(f"{QWED.ERROR}❌ MISMATCH{QWED.RESET}")
-                        print(f"  LLM said: {llm_answer}")
-                        print(f"  Verified: {verified_value}")
+                        _status(f"{QWED.ERROR}❌ MISMATCH{QWED.RESET}")
+                        _status(f"  LLM said: {llm_answer}")
+                        _status(f"  Verified: {verified_value}")
                 
                 return result
             
             except Exception as e:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                    print(f"{QWED.ERROR}❌ Verification failed: {str(e)}{QWED.RESET}")
+                    _status(f"{QWED.ERROR}❌ Verification failed: {str(e)}{QWED.RESET}")
                 
                 return VerificationResult(
                     verified=False,
@@ -1040,7 +1080,7 @@ SymPy code:"""
         
         except Exception as e:
             if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                print(f"{QWED.ERROR}❌ LLM call failed: {str(e)}{QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ LLM call failed: {str(e)}{QWED.RESET}")
             
             return VerificationResult(
                 verified=False,
@@ -1072,12 +1112,12 @@ SymPy code:"""
             cached_result = self._cache.get(query, _logic_ctx)
             if cached_result:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                    print(f"{QWED.SUCCESS}⚡ Cache HIT{QWED.RESET} {QWED.INFO}(saved API call!){QWED.RESET}")
+                    _status(f"{QWED.SUCCESS}⚡ Cache HIT{QWED.RESET} {QWED.INFO}(saved API call!){QWED.RESET}")
                 return VerificationResult(**cached_result)
         
         # Show QWED branding
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-            print(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Logic Engine{QWED.RESET}")
+            _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Logic Engine{QWED.RESET}")
         
         # Step 1: Ask LLM for answer
         prompt = f"""Solve this logic problem and respond with TRUE or FALSE:
@@ -1091,7 +1131,7 @@ Answer (TRUE or FALSE only):"""
             llm_answer = llm_response.strip().upper()
             
             if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                print(f"{QWED.INFO}📝 LLM Response: {llm_answer}{QWED.RESET}")
+                _status(f"{QWED.INFO}📝 LLM Response: {llm_answer}{QWED.RESET}")
             
             # Step 2: Ask LLM for Z3 boolean expression
             expr_prompt = f"""Convert this logic statement to Python Z3 code:
@@ -1177,23 +1217,23 @@ Z3 code:"""
                 # Show result
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
                     if undecided:
-                        print(f"{QWED.WARNING}\u26a0  NOT VERIFIED{QWED.RESET} (Z3 could not decide the model's formula)")
+                        _status(f"{QWED.WARNING}\u26a0  NOT VERIFIED{QWED.RESET} (Z3 could not decide the model's formula)")
                     elif is_correct:
-                        print(
+                        _status(
                             f"{QWED.WARNING}\u26a0  NOT VERIFIED{QWED.RESET} {QWED.VALUE}→ {is_satisfiable}{QWED.RESET} "
                             "(the model's answer agrees with its own formula; whether that formula "
                             "means the question was not checked)"
                         )
                     else:
-                        print(f"{QWED.ERROR}❌ MISMATCH{QWED.RESET}")
-                        print(f"  LLM said: {llm_answer}")
-                        print(f"  Z3 result: {is_satisfiable}")
+                        _status(f"{QWED.ERROR}❌ MISMATCH{QWED.RESET}")
+                        _status(f"  LLM said: {llm_answer}")
+                        _status(f"  Z3 result: {is_satisfiable}")
                 
                 return verification_result
             
             except Exception as e:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                    print(f"{QWED.ERROR}❌ Z3 verification failed: {str(e)}{QWED.RESET}")
+                    _status(f"{QWED.ERROR}❌ Z3 verification failed: {str(e)}{QWED.RESET}")
                 
                 return VerificationResult(
                     verified=False,
@@ -1206,7 +1246,7 @@ Z3 code:"""
         
         except Exception as e:
             if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                print(f"{QWED.ERROR}❌ LLM call failed: {str(e)}{QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ LLM call failed: {str(e)}{QWED.RESET}")
             
             return VerificationResult(
                 verified=False,
@@ -1251,12 +1291,12 @@ Z3 code:"""
             cached_result = self._cache.get(cache_key, _code_ctx)
             if cached_result:
                 if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                    print(f"{QWED.SUCCESS}⚡ Cache HIT{QWED.RESET} {QWED.INFO}(saved API call!){QWED.RESET}")
+                    _status(f"{QWED.SUCCESS}⚡ Cache HIT{QWED.RESET} {QWED.INFO}(saved API call!){QWED.RESET}")
                 return VerificationResult(**cached_result)
 
         # Show QWED branding
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-            print(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Code Security Engine{QWED.RESET}")
+            _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Code Security Engine{QWED.RESET}")
 
         try:
             # CodeVerifier as it is built by default. If this ever takes a
@@ -1266,7 +1306,7 @@ Z3 code:"""
             admission = admission_decision(diagnostic).value
         except Exception as e:
             if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-                print(f"{QWED.ERROR}❌ Analysis failed: {str(e)}{QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ Analysis failed: {str(e)}{QWED.RESET}")
             return VerificationResult(
                 verified=False,
                 value="UNVERIFIABLE",
@@ -1306,13 +1346,13 @@ Z3 code:"""
         # Show result
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
             if is_safe:
-                print(f"{QWED.SUCCESS}✅ SAFE CODE{QWED.RESET} {QWED.INFO}(CodeVerifier admitted it){QWED.RESET}")
+                _status(f"{QWED.SUCCESS}✅ SAFE CODE{QWED.RESET} {QWED.INFO}(CodeVerifier admitted it){QWED.RESET}")
                 _show_github_nudge()
             else:
-                print(f"{QWED.ERROR}❌ UNSAFE CODE{QWED.RESET} {QWED.INFO}({diagnostic.status.value} · {admission}){QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ UNSAFE CODE{QWED.RESET} {QWED.INFO}({diagnostic.status.value} · {admission}){QWED.RESET}")
                 for issue in result.evidence["issues"][:3]:
                     description = issue.get("description", issue) if isinstance(issue, dict) else issue
-                    print(f"  {QWED.ERROR}⚠️  {description}{QWED.RESET}")
+                    _status(f"  {QWED.ERROR}⚠️  {description}{QWED.RESET}")
 
         return result
 
@@ -1346,12 +1386,12 @@ Z3 code:"""
         result = guard.verify_shell_command(command)
         
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-            print(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| System Integrity Engine{QWED.RESET}")
+            _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| System Integrity Engine{QWED.RESET}")
             if result["verified"]:
-                print(f"{QWED.SUCCESS}✅ SAFE COMMAND{QWED.RESET}")
+                _status(f"{QWED.SUCCESS}✅ SAFE COMMAND{QWED.RESET}")
             else:
-                print(f"{QWED.ERROR}❌ BLOCKED: {result.get('risk', 'SECURITY_RISK')}{QWED.RESET}")
-                print(f"  {QWED.WARNING}{result.get('message', '')}{QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ BLOCKED: {result.get('risk', 'SECURITY_RISK')}{QWED.RESET}")
+                _status(f"  {QWED.WARNING}{result.get('message', '')}{QWED.RESET}")
         
         return VerificationResult(
             verified=result["verified"],
@@ -1394,12 +1434,12 @@ Z3 code:"""
         result = guard.verify_file_access(filepath, operation)
         
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-            print(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| File Sandbox Engine{QWED.RESET}")
+            _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| File Sandbox Engine{QWED.RESET}")
             if result["verified"]:
-                print(f"{QWED.SUCCESS}✅ ACCESS ALLOWED{QWED.RESET}")
+                _status(f"{QWED.SUCCESS}✅ ACCESS ALLOWED{QWED.RESET}")
             else:
-                print(f"{QWED.ERROR}❌ BLOCKED: {result.get('risk', 'SANDBOX_ESCAPE')}{QWED.RESET}")
-                print(f"  {QWED.WARNING}{result.get('message', '')}{QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ BLOCKED: {result.get('risk', 'SANDBOX_ESCAPE')}{QWED.RESET}")
+                _status(f"  {QWED.WARNING}{result.get('message', '')}{QWED.RESET}")
         
         return VerificationResult(
             verified=result["verified"],
@@ -1426,13 +1466,13 @@ Z3 code:"""
         result = guard.verify_config_safety(config_data)
         
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
-            print(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Config Security Engine{QWED.RESET}")
+            _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Config Security Engine{QWED.RESET}")
             if result["verified"]:
-                print(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
+                _status(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
             else:
-                print(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result.get('violations', []))}{QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result.get('violations', []))}{QWED.RESET}")
                 for v in result.get("violations", [])[:3]:
-                    print(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
+                    _status(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
         
         return VerificationResult(
             verified=result["verified"],
