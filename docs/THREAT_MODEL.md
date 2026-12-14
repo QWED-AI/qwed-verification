@@ -242,7 +242,7 @@ The core's own countermeasures are listed in the
 
 | Threat | Control | Status |
 |---|---|---|
-| Session theft by script injection | Bearer token in `sessionStorage`; no `innerHTML` in `src`; **no script CSP in the repo**, headers depend on the host. The README asks the host to send `frame-ancestors 'none'` and `X-Frame-Options: DENY` against framing (`README.md:88-102`) | Partial |
+| Session theft by script injection | Bearer token in `sessionStorage`; no `innerHTML` in `src`; **no script CSP in the repo**, headers depend on the host. The README asks the host to send `frame-ancestors 'none'` and `X-Frame-Options: DENY` against framing (`README.md:89-103`) | Partial |
 | Role escalation in the UI | The UI does not gate by role; the server's 401/403 does | Held (server-side) |
 | Key exposure | New key shown once, never stored; an admin key asked for on older servers stays in memory only | Held |
 
