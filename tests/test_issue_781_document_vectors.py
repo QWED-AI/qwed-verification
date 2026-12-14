@@ -276,3 +276,66 @@ def test_resolving_never_raises():
         assert resolve_document_proof_ref(document) in (True, False), vector["name"]
     for not_a_document in (None, [], "text", 7, True):
         assert resolve_document_proof_ref(not_a_document) is False
+
+
+def test_the_verdict_is_read_as_the_exact_text():
+    first, first_hash = _values("a verified document")
+    for name in (
+        "a verdict of verified in lower case", "a verdict of VERIFIED with a space after it",
+        "a verdict that is a list holding VERIFIED", "a verdict that is true", "no verdict",
+    ):
+        proof_ref, document_hash = _values(name)
+        assert proof_ref == first, name
+        assert document_hash != first_hash, name
+        assert BY_NAME[name]["resolves"] is False, name
+
+
+def test_the_stored_proof_ref_is_read_as_text_and_nothing_else():
+    first, first_hash = _values("a verified document")
+    for name in (
+        "the stored proof_ref is a list holding the right one", "the stored proof_ref is an object holding the right one",
+        "the stored proof_ref is a number", "the stored proof_ref is true", "no stored proof_ref",
+    ):
+        proof_ref, document_hash = _values(name)
+        assert proof_ref == first, name
+        assert document_hash != first_hash, name
+        assert BY_NAME[name]["resolves"] is False, name
+
+
+def test_only_the_attestation_at_the_top_is_left_out():
+    smallest, smallest_hash = _values("the smallest document both can be computed for")
+
+    assert _values("an attestation at the top that is not text is left out all the same") == (smallest, smallest_hash)
+    inside_context = _values("an attestation inside the context is not the one left out")
+    assert inside_context[0] != smallest
+    assert inside_context[1] != smallest_hash
+    inside_object = _values("an attestation inside the object is in the document_hash")
+    assert inside_object[0] == smallest
+    assert inside_object[1] != smallest_hash
+    in_another_case = _values("a key that differs from attestation in case is kept")
+    assert in_another_case[0] == smallest
+    assert in_another_case[1] != smallest_hash
+
+
+def test_a_member_is_left_out_by_its_exact_name():
+    smallest = _values("the smallest document both can be computed for")[0]
+    bound = [
+        _values(name)[0] for name in (
+            "a key that differs from proof_ref in case is bound",
+            "a key that looks like proof_ref, with a Cyrillic letter, is bound",
+            "a key of proof_ref with a space after it is bound",
+        )
+    ]
+    assert smallest not in bound
+    assert len(set(bound)) == 3
+
+
+def test_the_formal_statement_is_bound_as_it_is_written():
+    statements = {
+        _values(name)[0] for name in (
+            "the smallest document both can be computed for",
+            "a space after the formal statement is another statement",
+            "an empty formal statement",
+        )
+    }
+    assert len(statements) == 3

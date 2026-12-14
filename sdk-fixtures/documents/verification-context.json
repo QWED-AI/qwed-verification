@@ -340,6 +340,260 @@
       "resolves": false
     },
     {
+      "name": "a verdict of verified in lower case",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"verified\"}",
+      "note": "the stored proof_ref equals the computed one; it does not resolve, as the verdict is not the text VERIFIED",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":\"verified\"}",
+        "value": "sha256:40eb4228e2b9dcb49843123b00653176163f602beb3c898180c8a9fa4fb06e71"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a verdict of VERIFIED with a space after it",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED \"}",
+      "note": "the stored proof_ref equals the computed one; it does not resolve, as the verdict is not the text VERIFIED",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":\"VERIFIED \"}",
+        "value": "sha256:0f9713de6b5ac3eb6707834ab68a8debf9df27146f0fdac1757f48891ac54a32"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a verdict that is a list holding VERIFIED",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":[\"VERIFIED\"]}",
+      "note": "the stored proof_ref equals the computed one; it does not resolve, as the verdict is not the text VERIFIED",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":[\"VERIFIED\"]}",
+        "value": "sha256:b60a150203b6387adfaf8dd13ac9781020019dcde302f0f1da5316bc1bd546cd"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a verdict that is true",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":true}",
+      "note": "the stored proof_ref equals the computed one; it does not resolve, as the verdict is not the text VERIFIED",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":true}",
+        "value": "sha256:8693dbcd5f2d18908b9342e2c1fe4567efb8ec08756f221c73b06c0891cc0449"
+      },
+      "resolves": false
+    },
+    {
+      "name": "no verdict",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"decision\":{\"admission\":\"ADMIT\"}}}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\"}",
+        "value": "sha256:325417b3d59c336bb8407fe7d43c9ee35ec8a181cc610bc6310f0476deaff722"
+      },
+      "resolves": false
+    },
+    {
+      "name": "the stored proof_ref is a list holding the right one",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":[\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"]},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":[\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"]},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":\"VERIFIED\"}",
+        "value": "sha256:5f85ca655508ce6a5345623a11e4ec9cd2b1152e839a55c4aaf5cf7ae9036902"
+      },
+      "resolves": false
+    },
+    {
+      "name": "the stored proof_ref is an object holding the right one",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":{\"value\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"}},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":{\"value\":\"sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":\"VERIFIED\"}",
+        "value": "sha256:98f3913b7a0ff7225b1198987d081af4b13c2ce859f27bf3e20074fb46ceb316"
+      },
+      "resolves": false
+    },
+    {
+      "name": "the stored proof_ref is a number",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":7},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":7},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":\"VERIFIED\"}",
+        "value": "sha256:a31e9351c3f98f1ae906b373fa54906f7f3c81e56b236084d0edebd75a8ea52b"
+      },
+      "resolves": false
+    },
+    {
+      "name": "the stored proof_ref is true",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true},\"proof_ref\":true},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"},\"proof_ref\":true},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":\"VERIFIED\"}",
+        "value": "sha256:3f7cb83bed0742ec5353d1bde239c9316e9856c8ce5b7ad240604b20eb8fb3ea"
+      },
+      "resolves": false
+    },
+    {
+      "name": "no stored proof_ref",
+      "json": "{\"spec_version\":\"1.0\",\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"verified\":false,\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\"}},\"context\":{\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"verifier\":\"math\",\"verifier_version\":\"16.0.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"is_authoritative\":true}},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"formal_statement\":\"2 + 2 = 4\"}",
+        "value": "sha256:a160a314ce84b849b1d26cae77bf3eb58efb20641409337dbf46273915f0d768"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"decision\":{\"admission\":\"ADMIT\"},\"evidence\":{\"evidence\":{\"agent_message\":\"Identity is true\",\"developer_fields\":{\"is_valid\":true,\"result\":true},\"is_authoritative\":true,\"proof_ref\":\"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"status\":\"VERIFIED\"}},\"interpretation\":{\"theory\":\"math verification\"},\"proof\":{\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\",\"verifier\":\"math\",\"verifier_version\":\"16.0.0\"}},\"object\":{\"formal_statement\":\"2 + 2 = 4\",\"formalization\":{\"source_query\":\"2 + 2 = 4\",\"translator\":\"math\",\"verified\":false}},\"spec_version\":\"1.0\",\"verdict\":\"VERIFIED\"}",
+        "value": "sha256:786934e4d4e2162a3781021cee49b8f0ebc84d85a4aedbba88e1dc8a55df3db7"
+      },
+      "resolves": false
+    },
+    {
+      "name": "an attestation inside the context is not the one left out",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{},\"attestation\":\"x\"},\"attestation\":\"y\"}",
+      "note": "only the attestation at the top is left out of the document_hash",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"attestation\":\"x\",\"evidence\":{}},\"formal_statement\":\"s\"}",
+        "value": "sha256:6fe4fbe0c65628d8abfd8e957addc9b8dfaa15c5db80f952010fc3532f8f40de"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"attestation\":\"x\",\"evidence\":{}},\"object\":{\"formal_statement\":\"s\"}}",
+        "value": "sha256:dfd38d0e2b191dade18ab9425e3141cd4f511c05647e9b4ecc5ffea9e5aa3981"
+      },
+      "resolves": false
+    },
+    {
+      "name": "an attestation inside the object is in the document_hash",
+      "json": "{\"object\":{\"formal_statement\":\"s\",\"attestation\":\"x\"},\"context\":{\"evidence\":{}}}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"formal_statement\":\"s\"}",
+        "value": "sha256:acdf54988b00a955f5abb75fe25105764315c879bb29da49476e613911312a57"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"object\":{\"attestation\":\"x\",\"formal_statement\":\"s\"}}",
+        "value": "sha256:0cc6d2e5f5304a34c3080e027f6266da9a61780271c1456c5c3ddb89a7f3a120"
+      },
+      "resolves": false
+    },
+    {
+      "name": "an attestation at the top that is not text is left out all the same",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{}},\"attestation\":{\"token\":null}}",
+      "note": "the same document_hash as the smallest document",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"formal_statement\":\"s\"}",
+        "value": "sha256:acdf54988b00a955f5abb75fe25105764315c879bb29da49476e613911312a57"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"object\":{\"formal_statement\":\"s\"}}",
+        "value": "sha256:e47e846307a026b936283950b2c162e4c36d0fbfe7a9644a5908f0950b4a0ed2"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key that differs from attestation in case is kept",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{}},\"Attestation\":\"x\"}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"formal_statement\":\"s\"}",
+        "value": "sha256:acdf54988b00a955f5abb75fe25105764315c879bb29da49476e613911312a57"
+      },
+      "document_hash": {
+        "canonical": "{\"Attestation\":\"x\",\"context\":{\"evidence\":{}},\"object\":{\"formal_statement\":\"s\"}}",
+        "value": "sha256:142156b485478b182a82afa6cd3b0921c15892824b35395e0ff99e1c6aff1416"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key that differs from proof_ref in case is bound",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{\"Proof_ref\":\"x\"}}}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{\"Proof_ref\":\"x\"}},\"formal_statement\":\"s\"}",
+        "value": "sha256:bed74f34409cab61b82c3135ab5f86f14f6b1085b7451f282ec1a245bf08e0d8"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"evidence\":{\"Proof_ref\":\"x\"}},\"object\":{\"formal_statement\":\"s\"}}",
+        "value": "sha256:2c69243c23ba1a44a9fcd7fd6285a3727935c4b5b01dee5945de550661fce624"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key that looks like proof_ref, with a Cyrillic letter, is bound",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{\"pr\\u043eof_ref\":\"x\"}}}",
+      "note": "the third letter is U+043E, not o",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{\"pr\u043eof_ref\":\"x\"}},\"formal_statement\":\"s\"}",
+        "value": "sha256:816b7396771344b963bf9d1c484b935d3839bf9e2aa1fd3807100bf11a9e133f"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"evidence\":{\"pr\u043eof_ref\":\"x\"}},\"object\":{\"formal_statement\":\"s\"}}",
+        "value": "sha256:523fbef3b86b168902cb47403e74c9a4330e098b2d84d84d6ca0da7ab702247a"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key of proof_ref with a space after it is bound",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{\"proof_ref \":\"x\"}}}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{\"proof_ref \":\"x\"}},\"formal_statement\":\"s\"}",
+        "value": "sha256:30ebe7f14d5e61a94a0b5dd9bff5af33cf189f2eb5ef6e0c382b341124c62bc3"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"evidence\":{\"proof_ref \":\"x\"}},\"object\":{\"formal_statement\":\"s\"}}",
+        "value": "sha256:1728df0e6be6f9640cd87f8b0ba5683fc36fce0c874de9e5887fe456d410b47b"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a space after the formal statement is another statement",
+      "json": "{\"object\":{\"formal_statement\":\"s \"},\"context\":{\"evidence\":{}}}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"formal_statement\":\"s \"}",
+        "value": "sha256:4e08963680f9bc2aee0e922fa8b6531a0f80f4cdbe6dc540839fe53f29bfabc8"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"object\":{\"formal_statement\":\"s \"}}",
+        "value": "sha256:d0df41e33a565158f02d31b0c3bf7e8c8ac0b0c4bb5f17f3b1309da3e1f91d1a"
+      },
+      "resolves": false
+    },
+    {
+      "name": "an empty formal statement",
+      "json": "{\"object\":{\"formal_statement\":\"\"},\"context\":{\"evidence\":{}}}",
+      "proof_ref": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"formal_statement\":\"\"}",
+        "value": "sha256:853015a4fe35a53f868d0e0c4f86c0466c5feb872164673d27cbc360bb3bd8df"
+      },
+      "document_hash": {
+        "canonical": "{\"context\":{\"evidence\":{}},\"object\":{\"formal_statement\":\"\"}}",
+        "value": "sha256:f441963e867411734046414e2363e565cc1e1439540a4adfbdeaa0ee9e61fded"
+      },
+      "resolves": false
+    },
+    {
       "name": "not JSON: empty",
       "json": "",
       "proof_ref": {
