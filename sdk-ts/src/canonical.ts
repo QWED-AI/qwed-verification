@@ -72,6 +72,19 @@ export function canonicalJsonOfText(text: string): string {
     return withinStack(() => encode(new Reader(text).document(), new Set()));
 }
 
+/**
+ * The JSON value `text` holds, read as `canonicalJsonOfText` reads it:
+ * objects have no prototype, a key named twice is refused, and an integer
+ * no double holds is refused. For this package's own use (document.ts);
+ * not part of its public interface.
+ */
+export function readJsonText(text: string): unknown {
+    if (typeof text !== 'string') {
+        throw new CanonicalJsonError('not_json', 'JSON text must be a string');
+    }
+    return withinStack(() => new Reader(text).document());
+}
+
 /** `sha256:<hex>` of `canonicalJson(evidence)`. */
 export async function computeProofRef(evidence: unknown): Promise<string> {
     return statementHash(canonicalJson(evidence));
@@ -82,7 +95,7 @@ export async function proofRefOfJsonText(text: string): Promise<string> {
     return statementHash(canonicalJsonOfText(text));
 }
 
-function withinStack(work: () => string): string {
+function withinStack<T>(work: () => T): T {
     try {
         return work();
     } catch (error) {
