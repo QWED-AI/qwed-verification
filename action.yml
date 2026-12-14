@@ -54,7 +54,7 @@ inputs:
   
   # New: Fail on findings
   fail_on_findings:
-    description: 'Fail the action if security issues are found; only false turns it off'
+    description: 'Fail the action if security issues are found; only false turns it off, in any case and with surrounding spaces ignored'
     required: false
     default: 'true'
 
