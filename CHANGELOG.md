@@ -8,6 +8,36 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security fixes (advisories)
+
+- **A request body that names a JSON key twice is refused
+  (GHSA-w56v-wqrj-8rxc, medium).** JSON lets an object name a key twice;
+  Python's `json` keeps the last value and other readers keep the first.
+  The routes read a body with `json.loads`, so a Verification Context
+  document carrying a genuine attestation could have a second `object`
+  written in front of the genuine one. `/verification-context/resolve` and
+  `/validate` read the genuine members and answered `resolved: true` and
+  `valid: true` for text that a first-wins reader reads as another
+  statement. No token was forged and no engine verdict changed.
+  - **Every route that reads its body now answers 400** for one in which
+    any object names a key twice, before the route, its models, an engine
+    or the audit trail see it, and before authentication, whatever its
+    method and whatever content type it claims. A body nested too deeply
+    to check is refused the same way. A body that is not JSON, a form or
+    an upload among them, is passed on to its route as before, and a route
+    that reads no body is not affected.
+  - **A change for callers:** a request that named a key twice was read by
+    its last value and is now refused. Send each key once.
+  - `qwed context resolve` and `qwed context validate` refuse a document
+    file that names a key twice (`invalid_document_file`), and
+    `qwed context from-diagnostic` such a diagnostic file.
+  - The shared document vectors and the TypeScript SDK's tests hold the
+    same rule for a document read from text.
+  - If you read a Verification Context document from text yourself, read
+    it with a parser that refuses a repeated key, or with the SDK's
+    functions that take text. In Python:
+    `json.loads(text, object_pairs_hook=qwed_new.core.json_text.unique_keys)`.
+
 ### Added
 
 - **TypeScript SDK: resolve a Verification Context document (#781).**

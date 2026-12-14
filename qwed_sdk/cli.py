@@ -2546,11 +2546,14 @@ def _check_key_options(jwks_file: Optional[str], server: Optional[str]) -> None:
 
 def _load_context_document(path: str, failure: Dict[str, Any]) -> Any:
     try:
+        from qwed_new.core.json_text import unique_keys
+
         with open(path, encoding="utf-8") as handle:
-            return json.load(handle)
+            return json.load(handle, object_pairs_hook=unique_keys)
     # RecursionError: a document nested too deeply for the JSON parser is
-    # an unreadable file too, not a traceback (#523 review).
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+    # an unreadable file too, not a traceback (#523 review). ValueError: not
+    # JSON, not UTF-8, or a key named twice.
+    except (OSError, ValueError, RecursionError):
         click.echo(json.dumps({**failure, "error": "invalid_document_file"}, indent=2))
         raise SystemExit(1) from None
 
@@ -2628,9 +2631,11 @@ def context_from_diagnostic(
     )
 
     try:
+        from qwed_new.core.json_text import unique_keys
+
         with open(diagnostic_file, encoding="utf-8") as handle:
-            diagnostic = json.load(handle)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            diagnostic = json.load(handle, object_pairs_hook=unique_keys)
+    except (OSError, ValueError):
         click.echo(json.dumps({"valid": False, "error": "invalid_diagnostic_file"}, indent=2))
         raise SystemExit(1) from None
     if not isinstance(diagnostic, dict):

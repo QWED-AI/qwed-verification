@@ -93,6 +93,24 @@ the same way by default, with the server's own key; send
 a signed document with neither is `attestation_keys_required`, and
 `--no-require-attestation` skips the check.
 
+## Read a document's text once, and strictly
+
+JSON lets an object name a key twice, and readers disagree on what that
+means: Python's `json` and JavaScript's `JSON.parse` keep the last value,
+others keep the first. A document that names a key twice can therefore say
+one thing to QWED and another to you (GHSA-w56v-wqrj-8rxc).
+
+- The server answers 400 for a request body in which an object names a
+  key twice, on every route that reads its body.
+- `qwed context resolve` and `qwed context validate` refuse such a file.
+- If you hold a document as text, read it with a reader that refuses a
+  repeated key, and act on what that same reader returned. In Python:
+  `json.loads(text, object_pairs_hook=qwed_new.core.json_text.unique_keys)`.
+  The TypeScript SDK's `resolveDocumentProofRef`, `computeDocumentProofRef`
+  and `computeDocumentHash` take text and refuse it.
+- Do not have one component check a document and another parse the same
+  text again with a different reader.
+
 ## Conformance expectations for other language SDKs
 
 Other SDKs MUST:

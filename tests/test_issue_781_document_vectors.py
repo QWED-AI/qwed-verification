@@ -36,7 +36,7 @@ DOCUMENTS = FIXTURE["documents"]
 BY_NAME = {vector["name"]: vector for vector in DOCUMENTS}
 
 # Refused while the text is read, before there is a document to compute on.
-READ_REFUSALS = {"not_json", "inexact_integer", "lone_surrogate"}
+READ_REFUSALS = {"not_json", "inexact_integer", "lone_surrogate", "duplicate_key"}
 # Refused by the function, for a text that was read.
 COMPUTE_REFUSALS = {"not_an_object", "missing_bound_field"}
 
@@ -339,3 +339,17 @@ def test_the_formal_statement_is_bound_as_it_is_written():
         )
     }
     assert len(statements) == 3
+
+
+def test_a_document_that_names_a_key_twice_is_refused_whole():
+    # GHSA-w56v-wqrj-8rxc: a first-wins reader and a last-wins reader would
+    # read two documents from the one text.
+    twice = _refused("proof_ref", {"duplicate_key"})
+    assert len(twice) >= 5
+    for vector in twice:
+        assert vector["document_hash"] == {"refused": "duplicate_key"}, vector["name"]
+        assert vector["resolves"] is False, vector["name"]
+        # The default reader takes the text, which is what made it dangerous.
+        assert isinstance(json.loads(vector["json"]), dict), vector["name"]
+        with pytest.raises(ValueError):
+            _read(vector["json"])

@@ -1,10 +1,11 @@
 {
-  "description": "Shared vectors for resolving a QWED Verification Context document (#781): spec v1.0 section 3.3 and v1.1 section 3. 'json' is the document as JSON text, to be read with the canonical reader, whose own vectors are in encoding/canonical-json.json. 'proof_ref' is the SHA-256 of the canonical encoding of {\"formal_statement\": object.formal_statement, \"context\": context} with context.evidence.proof_ref left out; 'document_hash' is the SHA-256 of the canonical encoding of the whole document with the top-level 'attestation' left out. Each gives the canonical text, written by hand from the spec, and its SHA-256 ('value'), or the reason it is refused ('refused'). 'resolves' is whether the document's stored context.evidence.proof_ref resolves: its verdict is VERIFIED and the stored proof_ref is the computed one, character for character. Resolving never fails: a document that cannot be read or computed does not resolve. Where 'resolves' is true, 'schema_valid' says whether the document is also valid under the spec's JSON Schema; the server's resolve checks the schema too, and answers false where it is not. See README.md.",
+  "description": "Shared vectors for resolving a QWED Verification Context document (#781): spec v1.0 section 3.3 and v1.1 section 3. 'json' is the document as JSON text, to be read with the canonical reader, whose own vectors are in encoding/canonical-json.json. A document in which any object names a key twice is refused whole, wherever the key is. 'proof_ref' is the SHA-256 of the canonical encoding of {\"formal_statement\": object.formal_statement, \"context\": context} with context.evidence.proof_ref left out; 'document_hash' is the SHA-256 of the canonical encoding of the whole document with the top-level 'attestation' left out. Each gives the canonical text, written by hand from the spec, and its SHA-256 ('value'), or the reason it is refused ('refused'). 'resolves' is whether the document's stored context.evidence.proof_ref resolves: its verdict is VERIFIED and the stored proof_ref is the computed one, character for character. Resolving never fails: a document that cannot be read or computed does not resolve. Where 'resolves' is true, 'schema_valid' says whether the document is also valid under the spec's JSON Schema; the server's resolve checks the schema too, and answers false where it is not. See README.md.",
   "encoding": "canonical-json-1",
   "refusals": {
     "not_json": "the text is not one JSON value",
     "not_an_object": "the JSON value is not an object",
     "missing_bound_field": "object.formal_statement, context or context.evidence is missing, or one of object, context and context.evidence is not an object",
+    "duplicate_key": "an object names a key twice (GHSA-w56v-wqrj-8rxc)",
     "inexact_integer": "an integer literal no IEEE-754 double holds exactly",
     "lone_surrogate": "a string holds a surrogate that is not half of a pair"
   },
@@ -906,6 +907,66 @@
       "document_hash": {
         "canonical": "{\"context\":{\"evidence\":5},\"object\":{\"formal_statement\":\"s\"}}",
         "value": "sha256:14f91972db0ea1594fdc86455f003d6287ee9f6cfc2e94ea012ea7b6cf3ebcd5"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key named twice at the top",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{}},\"object\":{\"formal_statement\":\"t\"}}",
+      "note": "a reader that keeps the first value and one that keeps the last would read two documents; neither is read",
+      "proof_ref": {
+        "refused": "duplicate_key"
+      },
+      "document_hash": {
+        "refused": "duplicate_key"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key named twice in the evidence",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{\"a\":1,\"a\":2}}}",
+      "note": "a reader that keeps the first value and one that keeps the last would read two documents; neither is read",
+      "proof_ref": {
+        "refused": "duplicate_key"
+      },
+      "document_hash": {
+        "refused": "duplicate_key"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key named twice, once by an escape",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{}},\"verdict\":\"VERIFIED\",\"\\u0076erdict\":\"BLOCKED\"}",
+      "note": "a reader that keeps the first value and one that keeps the last would read two documents; neither is read",
+      "proof_ref": {
+        "refused": "duplicate_key"
+      },
+      "document_hash": {
+        "refused": "duplicate_key"
+      },
+      "resolves": false
+    },
+    {
+      "name": "the attestation named twice",
+      "json": "{\"object\":{\"formal_statement\":\"s\"},\"context\":{\"evidence\":{}},\"attestation\":\"a\",\"attestation\":\"b\"}",
+      "note": "a reader that keeps the first value and one that keeps the last would read two documents; neither is read",
+      "proof_ref": {
+        "refused": "duplicate_key"
+      },
+      "document_hash": {
+        "refused": "duplicate_key"
+      },
+      "resolves": false
+    },
+    {
+      "name": "a key named twice outside what the proof_ref binds",
+      "json": "{\"object\":{\"formal_statement\":\"s\",\"formalization\":{\"a\":1,\"a\":2}},\"context\":{\"evidence\":{}}}",
+      "note": "a reader that keeps the first value and one that keeps the last would read two documents; neither is read",
+      "proof_ref": {
+        "refused": "duplicate_key"
+      },
+      "document_hash": {
+        "refused": "duplicate_key"
       },
       "resolves": false
     },

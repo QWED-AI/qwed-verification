@@ -158,6 +158,16 @@ describe('what the two commitments cover', () => {
 describe('reading the text', () => {
     const SMALL = '{"object":{"formal_statement":"s"},"context":{"evidence":{}}}';
 
+    it('is by the canonical reader, not JSON.parse (GHSA-w56v-wqrj-8rxc)', async () => {
+        // JSON.parse keeps the last value of a repeated key; another reader
+        // keeps the first. The text is refused, so neither is trusted.
+        const twice = '{"object":{"formal_statement":"s"},"context":{"evidence":{}},"verdict":"BLOCKED","verdict":"VERIFIED"}';
+        expect(JSON.parse(twice).verdict).toBe('VERIFIED');
+        expect(await refusal(() => computeDocumentProofRef(twice))).toBe('duplicate_key');
+        expect(await refusal(() => computeDocumentHash(twice))).toBe('duplicate_key');
+        expect(await resolveDocumentProofRef(twice)).toBe(false);
+    });
+
     it('refuses what the reader refuses wherever it is', async () => {
         const outside = '{"object":{"formal_statement":"s","formalization":{"n":"\\ud800"}},"context":{"evidence":{}}}';
         expect(await refusal(() => computeDocumentProofRef(outside))).toBe('lone_surrogate');

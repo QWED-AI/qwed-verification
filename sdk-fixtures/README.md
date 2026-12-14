@@ -93,7 +93,9 @@ Rust SDKs' tests are to read the same file.
   only under the server's signature.
 - Each is given as `{"canonical": ..., "value": ...}`, the canonical text
   and its SHA-256, or as `{"refused": reason}`. The reasons are listed in
-  the file's `refusals`. Text the reader refuses is refused for both; a
+  the file's `refusals`. Text the reader refuses is refused for both, and
+  that includes text in which any object names a key twice, wherever the
+  key is (GHSA-w56v-wqrj-8rxc): two readers would read two documents. A
   document with no bound payload has no `proof_ref` and still has a
   `document_hash`.
 - `resolves` is whether the stored `context.evidence.proof_ref` resolves:

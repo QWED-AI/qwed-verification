@@ -38,6 +38,7 @@ from qwed_new.core.sql_dialects import (
 )
 from qwed_new.core.safe_parser import SafeParserError
 from qwed_new.api.verification_context_routes import router as verification_context_router
+from qwed_new.api.json_body import UniqueJsonKeysMiddleware
 from qwed_new.core.reverification import CODE_VERIFY_TIMEOUT_SECONDS
 
 # Configure logging
@@ -301,6 +302,7 @@ _BODY_LIMITS["/verify/image"] = _IMAGE_BODY_LIMIT_BYTES
 # Registered BEFORE CORSMiddleware: add_middleware is LIFO, so CORS must be
 # added last to stay outermost and stamp its headers onto the 413s this
 # middleware short-circuits with (Sentry + Sonar on PR #354).
+app.add_middleware(UniqueJsonKeysMiddleware)  # inside the body cap
 app.add_middleware(
     _BodySizeLimitMiddleware,
     limits=_BODY_LIMITS,
