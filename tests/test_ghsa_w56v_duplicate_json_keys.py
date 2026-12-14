@@ -28,6 +28,7 @@ from qwed_new.core.attestation import SIGNING_KEY_ENV, SIGNING_KEY_FILE_ENV, TTL
 from qwed_new.core.json_text import (
     DUPLICATE_KEY,
     NESTED_TOO_DEEPLY,
+    MAX_JSON_DEPTH,
     DuplicateKeyError,
     json_text_refusal,
     unique_keys,
@@ -133,6 +134,68 @@ def test_text_nested_too_deeply_to_check_is_refused():
 
     assert json_text_refusal(deep) == NESTED_TOO_DEEPLY
     assert json_text_refusal('{"a":' * 100_000 + "1" + "}" * 100_000) == NESTED_TOO_DEEPLY
+
+
+def _arrays(depth, inside="1"):
+    return "[" * depth + inside + "]" * depth
+
+
+def _objects(depth, inside="1"):
+    return '{"a":' * depth + inside + "}" * depth
+
+
+def _mixed(depth):
+    """Arrays and objects in turn, `depth` containers in all."""
+    text = "1"
+    for level in range(depth):
+        text = "[" + text + "]" if level % 2 else '{"k":' + text + "}"
+    return text
+
+
+NESTINGS = {
+    "arrays": _arrays, "objects": _objects, "arrays and objects in turn": _mixed,
+    "arrays inside one object": lambda depth: '{"x":' + _arrays(depth - 1) + "}",
+    "objects inside one array": lambda depth: "[" + _objects(depth - 1) + "]",
+    "empty arrays": lambda depth: _arrays(depth, ""),
+    "an empty object innermost": lambda depth: _arrays(depth - 1, "{}"),
+    "the deep part last of many": lambda depth: "[" + "1," * 500 + _arrays(depth - 1) + "]",
+    "the deep part in the last value of an object": lambda depth: '{"a":1,"b":[1,2],"c":' + _arrays(depth - 1) + "}",
+}
+
+
+@pytest.mark.parametrize("nested", NESTINGS.values(), ids=NESTINGS.keys())
+def test_the_bound_on_nesting_is_its_own_and_exact(nested):
+    # Not the interpreter's: how deep json reads before RecursionError is
+    # under a thousand on Python 3.11 and over a hundred thousand on 3.15,
+    # the server image's. The bound holds on each.
+    assert MAX_JSON_DEPTH == 256
+    assert json_text_refusal(nested(MAX_JSON_DEPTH)) is None
+    assert json_text_refusal(nested(MAX_JSON_DEPTH + 1)) == NESTED_TOO_DEEPLY
+    assert json_text_refusal(nested(MAX_JSON_DEPTH + 1).encode("utf-8")) == NESTED_TOO_DEEPLY
+    assert json_text_refusal(nested(MAX_JSON_DEPTH * 2)) == NESTED_TOO_DEEPLY
+
+
+def test_wide_is_not_deep():
+    assert json_text_refusal("[" + ",".join(["[1]"] * 50_000) + "]") is None
+    assert json_text_refusal("{" + ",".join(f'"k{index}":{{"v":[{index}]}}' for index in range(20_000)) + "}") is None
+
+
+def test_a_repeated_key_is_named_before_the_depth():
+    # Both are refusals; which one is named does not depend on the reader.
+    assert json_text_refusal(_arrays(MAX_JSON_DEPTH + 1, '{"a":1,"a":2}')) == DUPLICATE_KEY
+
+
+@settings(max_examples=200, deadline=None)
+@given(depth=st.integers(1, 400), kinds=st.lists(st.booleans(), min_size=1, max_size=8), padding=st.integers(0, 3))
+def test_property_text_is_refused_for_depth_exactly_above_the_bound(depth, kinds, padding):
+    text = "1"
+    for level in range(depth):
+        if kinds[level % len(kinds)]:
+            text = "[" + "0," * padding + text + "]"
+        else:
+            text = '{"k":' + text + "}"
+
+    assert (json_text_refusal(text) == NESTED_TOO_DEEPLY) is (depth > MAX_JSON_DEPTH)
 
 
 def test_a_repeated_key_at_the_end_of_a_large_body_is_found():
@@ -669,6 +732,19 @@ def test_a_body_over_the_cap_is_still_413(client):
     huge = b'{"expression":"' + b"1" * 1_000_001 + b'","expression":"2"}'
 
     assert client.post("/verify/math", content=huge, headers=JSON).status_code == 413
+
+
+@pytest.mark.parametrize("depth, refused", [(MAX_JSON_DEPTH - 1, False), (MAX_JSON_DEPTH, True), (5_000, True)])
+def test_a_route_refuses_a_body_one_level_past_the_bound(client, depth, refused):
+    # The body is one object around `depth` arrays.
+    body = b'{"document":' + b"[" * depth + b"]" * depth + b"}"
+    answer = client.post("/verification-context/resolve", content=body, headers=JSON)
+
+    if refused:
+        assert (answer.status_code, answer.json()) == (400, {"detail": NESTED_TOO_DEEPLY})
+    else:
+        # Passed on: the route's model answers that a document is not a list.
+        assert answer.status_code == 422
 
 
 def test_a_body_nested_too_deeply_is_refused(client):

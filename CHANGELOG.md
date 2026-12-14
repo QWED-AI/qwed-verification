@@ -22,8 +22,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - **Every route that reads its body now answers 400** for one in which
     any object names a key twice, before the route, its models, an engine
     or the audit trail see it, and before authentication, whatever its
-    method and whatever content type it claims. A body nested too deeply
-    to check is refused the same way. A body that is not JSON, a form or
+    method and whatever content type it claims. A body that holds more
+    than 256 arrays and objects one inside another is refused the same
+    way; the bound is QWED's own, as how deep Python's `json` reads
+    differs between Python versions. A body that is not JSON, a form or
     an upload among them, is passed on to its route as before, and a route
     that reads no body is not affected.
   - **A change for callers:** a request that named a key twice was read by
