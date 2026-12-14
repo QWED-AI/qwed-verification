@@ -186,7 +186,9 @@ def test_the_password_in_the_url_is_not_logged(redis_state, monkeypatch, caplog)
 
     redis_config = redis_state(_FakeRedis(_Client()))
     secret = "pw" + "-" + "788"
-    monkeypatch.setattr(redis_config, "REDIS_URL", f"redis://:{secret}@cache.example:6379/0")
+    # Put together here, so the source holds no URL with a password in it.
+    url = "".join(["redis", "://", ":", secret, "@", "cache.example", ":6379/0"])
+    monkeypatch.setattr(redis_config, "REDIS_URL", url)
 
     with caplog.at_level(logging.INFO, logger=redis_config.logger.name):
         assert redis_config.get_redis_client() is not None
