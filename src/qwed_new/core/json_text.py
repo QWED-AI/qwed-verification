@@ -60,13 +60,13 @@ def _array_depth(array: list) -> int:
         depth += 1
         if depth > deepest:
             deepest = depth
-        inside = [child for node in level for child in node if child.__class__ is list or child.__class__ is tuple]
-        objects = [child[0] for child in inside if child.__class__ is tuple]
+        inside = [child for node in level for child in node if type(child) is list or type(child) is tuple]
+        objects = [child[0] for child in inside if type(child) is tuple]
         if objects and depth + max(objects) > deepest:
             deepest = depth + max(objects)
         if deepest > MAX_JSON_DEPTH:
             raise _TooDeep
-        level = [child for child in inside if child.__class__ is list]
+        level = [child for child in inside if type(child) is list]
     return deepest
 
 
@@ -102,6 +102,13 @@ def json_text_refusal(text: Any) -> Optional[str]:
     (or so many that this interpreter cannot read it at all). Text that is
     not JSON is not refused here: it says nothing, and whoever parses it
     next answers for that.
+
+    Text with both faults is refused; which of the two is named is the one
+    met first as the text is read, and reading stops there. An object is
+    checked where it closes, for its keys and for its depth; arrays are
+    counted where the object that holds them closes, or at the end of the
+    text; and an interpreter that cannot read so deep stops where the
+    nesting begins. Do not rely on which is named.
     """
     if not text:
         return None

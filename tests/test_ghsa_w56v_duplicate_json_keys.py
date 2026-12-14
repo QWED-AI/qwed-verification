@@ -180,9 +180,44 @@ def test_wide_is_not_deep():
     assert json_text_refusal("{" + ",".join(f'"k{index}":{{"v":[{index}]}}' for index in range(20_000)) + "}") is None
 
 
-def test_a_repeated_key_is_named_before_the_depth():
-    # Both are refusals; which one is named does not depend on the reader.
-    assert json_text_refusal(_arrays(MAX_JSON_DEPTH + 1, '{"a":1,"a":2}')) == DUPLICATE_KEY
+TWICE_AND_TOO_DEEP = {
+    # The object with the repeated key closes before any container is known
+    # to be too deep.
+    "the repeated key innermost": (_arrays(MAX_JSON_DEPTH + 1, '{"a":1,"a":2}'), DUPLICATE_KEY),
+    "the repeated key before the deep part": ('[{"a":1,"a":2},' + _arrays(MAX_JSON_DEPTH + 1) + "]", DUPLICATE_KEY),
+    # Arrays are counted when the object that holds them closes, or at the
+    # end of the text: here the object with the repeated key closes first.
+    "the repeated key after deep arrays": ("[" + _arrays(MAX_JSON_DEPTH + 1) + ',{"a":1,"a":2}]', DUPLICATE_KEY),
+    # A deep object closes, and is counted, before the later one is read.
+    "the repeated key after a deep object": ("[" + _objects(MAX_JSON_DEPTH + 1) + ',{"a":1,"a":2}]', NESTED_TOO_DEEPLY),
+    "the repeated key in the object that holds the deep part": (
+        '{"a":' + _objects(MAX_JSON_DEPTH + 1, "0") + ',"a":1}', NESTED_TOO_DEEPLY,
+    ),
+    "the repeated key in a later value of the same object": (
+        '{"a":{"b":' + _arrays(MAX_JSON_DEPTH + 1) + '},"c":{"x":1,"x":2}}', NESTED_TOO_DEEPLY,
+    ),
+}
+
+
+@pytest.mark.parametrize("text, named", TWICE_AND_TOO_DEEP.values(), ids=TWICE_AND_TOO_DEEP.keys())
+def test_text_with_both_faults_is_refused_for_the_one_met_first(text, named):
+    # Refused either way, which is what matters. The fault named is the one
+    # met first as the text is read; callers are told not to rely on it.
+    assert json_text_refusal(text) == named
+    assert json_text_refusal(text) in (DUPLICATE_KEY, NESTED_TOO_DEEPLY)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    depth=st.integers(MAX_JSON_DEPTH - 3, MAX_JSON_DEPTH + 40), where=st.sampled_from(["inside", "before", "after"]),
+    objects=st.booleans(),
+)
+def test_property_a_repeated_key_is_refused_at_any_depth_and_in_any_place(depth, where, objects):
+    twice = '{"x":1,"x":2}'
+    deep = (_objects if objects else _arrays)(depth, twice if where == "inside" else "1")
+    text = {"inside": deep, "before": "[" + twice + "," + deep + "]", "after": "[" + deep + "," + twice + "]"}[where]
+
+    assert json_text_refusal(text) in (DUPLICATE_KEY, NESTED_TOO_DEEPLY)
 
 
 @settings(max_examples=200, deadline=None)
