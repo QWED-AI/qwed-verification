@@ -77,8 +77,9 @@ check each `proof_ref` against its `canonical`.
 
 Vectors for resolving a whole Verification Context document: its `proof_ref`
 (spec v1.0 section 3.3) and its `document_hash` (v1.1 section 3). The
-server's tests read them (`tests/test_issue_781_document_vectors.py`); the
-TypeScript, Go and Rust SDKs' tests are to read the same file.
+server's tests read them (`tests/test_issue_781_document_vectors.py`), and
+so do the TypeScript SDK's (`sdk-ts/tests/document.test.ts`); the Go and
+Rust SDKs' tests are to read the same file.
 
 - `json` is the document as JSON text. It is read with the canonical reader,
   whose own vectors are in `encoding/canonical-json.json`, not with the

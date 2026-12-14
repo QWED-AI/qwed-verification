@@ -100,6 +100,9 @@ Other SDKs MUST:
 1. Validate Verification Context documents against the JSON Schema of their
    `spec_version` (v1.0 or v1.1).
 2. Derive and resolve `proof_ref` using the normative canonical encoding.
+   The vectors in `sdk-fixtures/documents/verification-context.json` are the
+   test (#781): for each document, its `proof_ref`, its document hash, or
+   the reason it is refused, and whether its stored `proof_ref` resolves.
 3. Reject unpaired UTF-16 surrogates, non-string object keys, non-finite numbers,
    integers that do not round-trip through IEEE-754 doubles, and, in JSON text,
    a key named twice in one object (#773). The vectors in
@@ -109,3 +112,18 @@ Other SDKs MUST:
 5. Never admit execution/shipping unless `admission == "ADMIT"`.
 6. Verify a v1.1 document's `attestation` as spec v1.1 §4 describes before
    trusting its admission.
+
+Where the SDKs in this repository stand:
+
+| SDK | 1. Schema | 2. Resolve a document | 3. Encoding | 6. Document attestation |
+|---|---|---|---|---|
+| Python | yes | yes | yes | yes |
+| TypeScript | no | yes (#781) | yes | no |
+| Go | no | no | yes | no |
+| Rust | no | no | yes | no |
+
+An SDK that resolves a document without checking its schema or its
+attestation has shown that the document is whole, not that it is valid
+under the spec or that the server issued it. Until an SDK does all of 1, 2
+and 6, have the server check the document
+(`POST /verification-context/resolve`), or use the Python SDK.
