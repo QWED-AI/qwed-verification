@@ -127,6 +127,15 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   `0`, `off`, `False`, `yes`, `1`, an empty value. Only `false` turns it off
   now, in any case and with surrounding spaces ignored; any other value,
   including `no`, `0`, `off`, `yes`, `1` and an empty one, leaves the gate on.
+- **A console that cannot show a status line no longer ends a `verify_*` call
+  (#651).** `QWEDLocal` wrote its status lines with emoji; a redirected
+  Windows stream under cp1252 raised `UnicodeEncodeError` from `print`, and
+  the error left `verify_logic` instead of a result. The lines now go through
+  `_status()`, which writes the same line with the characters the stream
+  cannot take replaced, and drops the line when even that fails — a closed
+  pipe (`OSError`), a bad encoding name (`LookupError`) or an invalid value
+  (`ValueError`) included. It no longer takes the name of the builtin, so a
+  later `print(..., file=sys.stderr)` keeps its arguments.
 - **A maths `context` is applied or refused, never ignored (#783).**
   `/verify/math` read one key of `context` on one path and dropped the rest
   without a word. `sqrt(x**2) = x` with `{"assume": "x > 0"}` was answered
