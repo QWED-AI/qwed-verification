@@ -38,7 +38,8 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - Attestations sign the deciding version, the issuer and the organisation; SDKs pin the server's keys; the server image is signed (v15.0.0)
 - One SQL check's work is bounded, and its quadratic paths are linear (v15.0.1)
 - Audit records re-checkable from the record: canonical proof_ref, stored evidence, engine versions, stored tokens checked at their time, signed chain checkpoints (v16.0.0)
-- Security and soundness fixes (v7.2.0 to v16.0.0)
+- Context integrity, first part: an input that changes a verdict is in its evidence or is refused (SQL dialect, maths context, library verifier options, the signed statement, the local cache's environment); a request body that names a JSON key twice is refused (v17.0.0)
+- Security and soundness fixes (v7.2.0 to v17.0.0)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust
 

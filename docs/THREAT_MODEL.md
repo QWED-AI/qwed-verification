@@ -34,7 +34,7 @@ QWED does **not** promise:
 
 | Component | Repository | Version read | Runs where |
 |---|---|---|---|
-| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | 16.0.0 | Operator's server; integrator's process |
+| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | 17.0.0 | Operator's server; integrator's process |
 | MCP server | `qwed-mcp` | 0.3.0 | User's machine, beside an MCP client |
 | Agent-to-agent gateway | `qwed-a2a` | 0.3.0 | Operator's server or in-process |
 | Commerce checkout guards | `qwed-ucp` | 0.5.0 (PyPI; Express middleware on npm) | Merchant's web server |
@@ -269,7 +269,7 @@ The core's own countermeasures are listed in the
    `acknowledge_fail_open`, `QWED_MCP_TRUSTED_CODE_EXECUTION`,
    `fail_on_findings: false`).
 5. Pin package versions and container digests; the supported core line is
-   16.0.x only ([SECURITY.md](../SECURITY.md)).
+   17.0.x only ([SECURITY.md](../SECURITY.md)).
 6. Decide retention for the verification log: it holds query text.
 7. Name the `dialect` your database speaks on every `/verify/sql` request and
    batch SQL item: the same query text can mean something else in another

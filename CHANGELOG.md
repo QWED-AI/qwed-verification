@@ -8,10 +8,81 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [17.0.0] - 2026-12-14
+
+A major release. It fixes two advisories found in the project's own review:
+the server confirmed a Verification Context document whose JSON text names a
+key twice, and the Python SDK admitted a `VERIFIED` response that carried no
+`proof_ref`. It carries the first part of the context integrity work (#789):
+an input that changes a verdict is in its evidence or is refused, never
+ignored. That covers the SQL dialect, a maths `context`, the options of the
+library's code and schema verifiers, the statement a token signs, and the
+environment a `QWEDLocal` result was cached in. The TypeScript, Go and Rust
+SDKs rebuild an engine's `proof_ref`, and the TypeScript SDK resolves a
+Verification Context document. The major version is for requests that were
+accepted and are now refused (a body that names a JSON key twice, a SQL
+dialect that is not a dialect's name, a maths `context` the engine does not
+apply) and for `qwed_new.core.cache`, which is removed. The Go module path
+ends in `/v17`. Read "Upgrading to 17.0.0" below. The soundness eval has 207
+known-answer claims, 0 accepted wrongly.
+
+### Upgrading to 17.0.0
+
+- **Send each JSON key once (GHSA-w56v-wqrj-8rxc).** A request body in
+  which any object names a key twice is answered 400 on every route that
+  reads its body. It was read by its last value before.
+- **Name a real SQL dialect, or none (#556).** `/verify/sql` answers 400 for
+  a `dialect` that is null, empty, not text or not a name sqlglot knows; a
+  batch SQL item fails. `postgresql` is read as `postgres`, and a known name
+  is read in any ASCII case. With no `dialect` the request still verifies as
+  SQLite, and the answer carries the warning `sql.dialect_omitted`: say
+  which database you mean.
+- **Send a maths `context` only where it is applied (#783).** An identity
+  (an expression with `=`) takes none; an expression without `=` takes
+  `{"domain": "real"}`. Anything else is answered 400 on `/verify/math`,
+  and fails a batch maths item. A batch maths item whose `params` is not an
+  object fails too.
+- **Python SDK: a response must carry a `proof_ref` to be verified
+  (GHSA-crm4-94g6-xcxx).** `is_verified` is true only for a `VERIFIED`
+  response with a `proof_ref`. Every QWED server from 8.0.0 sends one, so
+  this changes nothing against a genuine server.
+- **`qwed_new.core.cache` is removed (#788).** Nothing in QWED used it. If
+  you imported it, call the engine, or cache its answer yourself under a
+  key that names the engine, its inputs and the `qwed` version.
+  `qwed_sdk.cache`, which `QWEDLocal` uses, is unchanged.
+- **Library callers of `CodeVerifier` and `SchemaVerifier` (#785).** Every
+  `SchemaVerifier` `proof_ref` changes, and so does a `CodeVerifier` one
+  reached with `trusted_modules` or `bound_names`: the options are in the
+  evidence now. A `CodeVerifier` name that is not text is a `TypeError`. No
+  `proof_ref` a route returns changes for this.
+- **`proof_ref` (ADR-006).** For a route's answers, only these change: a SQL
+  query verified under a dialect spelled with whitespace around it now has
+  the `proof_ref` the plain name gives. A batch maths item with whitespace
+  around it keeps its `proof_ref` and has a new `query_hash`: the token
+  signs the text that was evaluated (#784).
+- **`QWEDLocal` cache (#782).** Entries written by an earlier release are
+  not read; the first call after upgrading computes each answer again.
+- **TypeScript SDK:** `verifySQL` sends `'postgres'` when no dialect is
+  given (it sent `'postgresql'`, which the server refused), and an empty
+  dialect is sent as it is and refused.
+- **Go SDK:** the module path is
+  `github.com/QWED-AI/qwed-verification/sdk-go/v17`. Change the import.
+- **GitHub Action:** `fail_on_findings` given as anything but `false` fails
+  the step on findings (#794).
+- **No database change, and no token format change.** Tokens issued by
+  16.0.0 still verify. The server and the SDKs can be upgraded in any order.
+
 ### Security fixes (advisories)
 
+Two advisories, found in the project's own review. They are published on the
+repository Security tab once 17.0.0 is on PyPI, so their links open from
+then. GHSA-w56v-wqrj-8rxc affects the server from 7.1.0 to 16.0.0, and
+GHSA-crm4-94g6-xcxx the Python SDK from 8.0.0 to 16.0.0; upgrading is
+recommended.
+
 - **A request body that names a JSON key twice is refused
-  (GHSA-w56v-wqrj-8rxc, medium).** JSON lets an object name a key twice;
+  ([GHSA-w56v-wqrj-8rxc](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-w56v-wqrj-8rxc),
+  medium).** JSON lets an object name a key twice;
   Python's `json` keeps the last value and other readers keep the first.
   The routes read a body with `json.loads`, so a Verification Context
   document carrying a genuine attestation could have a second `object`
@@ -39,7 +110,8 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     `json.loads(text, object_pairs_hook=qwed_new.core.json_text.unique_keys)`.
 
 - **The Python SDK admits nothing without a `proof_ref`
-  (GHSA-crm4-94g6-xcxx, low).** `is_admitted`, which decides
+  ([GHSA-crm4-94g6-xcxx](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-crm4-94g6-xcxx),
+  low).** `is_admitted`, which decides
   `VerificationResult.is_verified` for every response the SDK builds,
   admitted a `VERIFIED` response with `is_valid` true and no `admission`
   without asking for a `proof_ref`, and admitted `admission: "ADMIT"`
