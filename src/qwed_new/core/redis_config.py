@@ -9,7 +9,6 @@ Provides centralized Redis connection management with:
 
 import os
 import logging
-from typing import Optional
 
 from qwed_new.core.url_safety import sanitize_url
 
@@ -71,18 +70,6 @@ def get_redis_client():
         return None
 
 
-def invalidate_redis_client() -> None:
-    """
-    Clear the cached module-level Redis client.
-
-    Called by RedisCache._handle_runtime_redis_error when the connection
-    breaks at runtime so that the next get_redis_client() call will
-    create a fresh connection instead of returning the stale object.
-    """
-    global _redis_client, _redis_available
-    _redis_client = None
-    _redis_available = None
-
 def is_redis_available() -> bool:
     """Check if Redis is available and connected."""
     global _redis_available
@@ -128,19 +115,12 @@ def redis_health_check() -> dict:
         }
 
 
-# Cache key prefixes
+# Key prefixes. Verification results are not kept in Redis: the result
+# cache that was (core/cache.py) had no caller and was removed (#788).
 class CacheKeys:
-    """Standard key prefixes for Redis cache."""
-    VERIFICATION = "qwed:verify"
+    """Standard key prefixes for Redis."""
     RATE_LIMIT = "qwed:ratelimit"
     SESSION = "qwed:session"
-    
-    @staticmethod
-    def verification_key(tenant_id: Optional[int], query_hash: str) -> str:
-        """Generate verification cache key."""
-        if tenant_id:
-            return f"{CacheKeys.VERIFICATION}:{tenant_id}:{query_hash}"
-        return f"{CacheKeys.VERIFICATION}:global:{query_hash}"
     
     @staticmethod
     def rate_limit_key(tenant_id: int, window: str) -> str:
@@ -150,11 +130,7 @@ class CacheKeys:
 
 # TTL configurations (in seconds)
 class CacheTTL:
-    """Standard TTL values for different cache types."""
-    MATH_RESULT = 3600      # 1 hour - deterministic, safe to cache longer
-    LOGIC_RESULT = 300      # 5 minutes - context-dependent
-    SQL_RESULT = 600        # 10 minutes
-    CODE_RESULT = 600       # 10 minutes
+    """Standard TTL values."""
     RATE_LIMIT_WINDOW = 60  # 1 minute sliding window
 
 

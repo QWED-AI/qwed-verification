@@ -98,6 +98,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   for any text the encoding cannot hold. Every other `proof_ref` is
   unchanged.
 
+### Removed
+
+- **`qwed_new.core.cache` is removed (#788).** The module
+  (`VerificationCache`, `RedisCache`, `get_cache`, `cached_verify`,
+  `CacheBackendMode`) had no caller in the server, the SDKs, the
+  integrations or any other QWED repository; only its own tests imported
+  it, and no route served a result from it. Its key left out the engine,
+  the result type and the QWED version, so a caller of the library could
+  be answered with another engine's result for the same text, or with one
+  from before an upgrade.
+  - **Breaking for a library caller who imports it:** the import now
+    fails. Nothing replaces it; call the engine, or cache its answer
+    yourself under a key that names the engine, its inputs and the `qwed`
+    version.
+  - Also removed from `qwed_new.core.redis_config`, which only that module
+    used: `invalidate_redis_client`, `CacheKeys.verification_key` and
+    `CacheKeys.VERIFICATION`, and the result lifetimes of `CacheTTL`. Rate
+    limiting still uses Redis as before.
+  - The SDK's own result cache, `qwed_sdk.cache` (used by `QWEDLocal`), is
+    another module and is unchanged.
+
 ### Fixed
 
 - **A maths `context` is applied or refused, never ignored (#783).**
