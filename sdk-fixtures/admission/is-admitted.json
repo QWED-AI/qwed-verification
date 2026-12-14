@@ -1,0 +1,347 @@
+{
+  "description": "Shared vectors for the SDKs' admission rule (GHSA-jppc-7r58-7pjh, GHSA-crm4-94g6-xcxx): whether a response admits its answer. 'response' is a response body as JSON; every SDK must answer 'admitted' for it. The rule they share: nothing is admitted but a response whose status is exactly VERIFIED and whose proof_ref is a non-empty string, and where the response carries an admission, only exactly ADMIT admits. A response with a proof_ref and no admission is not here: see README.md.",
+  "responses": [
+    {
+      "name": "no proof_ref",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true
+      },
+      "admitted": false
+    },
+    {
+      "name": "proof_ref null",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": null
+      },
+      "admitted": false
+    },
+    {
+      "name": "proof_ref empty",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": ""
+      },
+      "admitted": false
+    },
+    {
+      "name": "proof_ref a number",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": 7
+      },
+      "admitted": false
+    },
+    {
+      "name": "proof_ref true",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": true
+      },
+      "admitted": false
+    },
+    {
+      "name": "proof_ref a list holding one",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": [
+          "sha256:abababababababababababababababababababababababababababababababab"
+        ]
+      },
+      "admitted": false
+    },
+    {
+      "name": "proof_ref an object",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": {
+          "value": "sha256:abababababababababababababababababababababababababababababababab"
+        }
+      },
+      "admitted": false
+    },
+    {
+      "name": "the advisory's response: VERIFIED and is_valid, no admission, no proof_ref",
+      "response": {
+        "status": "VERIFIED",
+        "is_valid": true
+      },
+      "admitted": false
+    },
+    {
+      "name": "ADMIT with status BLOCKED",
+      "response": {
+        "status": "BLOCKED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "ADMIT with status UNVERIFIABLE",
+      "response": {
+        "status": "UNVERIFIABLE",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "ADMIT with no status",
+      "response": {
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "ADMIT with status null",
+      "response": {
+        "status": null,
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "status verified in lower case",
+      "response": {
+        "status": "verified",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "status VERIFIED with a space after it",
+      "response": {
+        "status": "VERIFIED ",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "status a list holding VERIFIED",
+      "response": {
+        "status": [
+          "VERIFIED"
+        ],
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "status true",
+      "response": {
+        "status": true,
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission BLOCKED",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "BLOCKED",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission DENY",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "DENY",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission admit in lower case",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "admit",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission ADMIT with a space after it",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT ",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission ADMIT with a space before it",
+      "response": {
+        "status": "VERIFIED",
+        "admission": " ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission a list holding ADMIT",
+      "response": {
+        "status": "VERIFIED",
+        "admission": [
+          "ADMIT"
+        ],
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission true",
+      "response": {
+        "status": "VERIFIED",
+        "admission": true,
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission 1",
+      "response": {
+        "status": "VERIFIED",
+        "admission": 1,
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission empty",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission with a Cyrillic A",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "\u0410DMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission in fullwidth letters",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "\uff21\uff24\uff2d\uff29\uff34",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "admission with a zero-width space",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT\u200b",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "only is_verified true",
+      "response": {
+        "is_verified": true
+      },
+      "admitted": false
+    },
+    {
+      "name": "only is_valid true",
+      "response": {
+        "is_valid": true
+      },
+      "admitted": false
+    },
+    {
+      "name": "only a proof_ref",
+      "response": {
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": false
+    },
+    {
+      "name": "an empty response",
+      "response": {},
+      "admitted": false
+    },
+    {
+      "name": "VERIFIED, ADMIT and a proof_ref",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": true
+    },
+    {
+      "name": "the same without is_valid: the admission decides",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab"
+      },
+      "admitted": true
+    },
+    {
+      "name": "the same with other fields beside",
+      "response": {
+        "status": "VERIFIED",
+        "admission": "ADMIT",
+        "is_valid": true,
+        "proof_ref": "sha256:abababababababababababababababababababababababababababababababab",
+        "engine": "math",
+        "agent_message": "m",
+        "attestation": "a.b.c"
+      },
+      "admitted": true
+    }
+  ]
+}

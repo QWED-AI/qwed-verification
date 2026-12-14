@@ -232,6 +232,9 @@ def test_a_blocked_natural_language_result_gives_the_servers_message(client, mon
 @pytest.mark.parametrize("tool_class, method", GENERIC_TOOLS)
 def test_an_admitted_natural_language_result_is_verified(monkeypatch, tool_class, method):
     # Once #585 verifies the translation, the server may admit one.
-    response = {"status": "VERIFIED", "admission": "ADMIT", "is_valid": True, "agent_message": "Expression verified successfully"}
+    response = {
+        "status": "VERIFIED", "admission": "ADMIT", "is_valid": True, "agent_message": "Expression verified successfully",
+        "proof_ref": "sha256:" + "ab" * 32,  # as every VERIFIED answer carries (GHSA-crm4-94g6-xcxx)
+    }
 
     assert _answer(monkeypatch, tool_class, method, response).startswith("✅ VERIFIED")

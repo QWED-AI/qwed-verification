@@ -5,7 +5,7 @@ Provides typed data classes for SDK responses.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Mapping, Optional
 from enum import Enum
 
 
@@ -61,25 +61,43 @@ class VerificationResult:
 
 
 def is_admitted(data: Dict[str, Any]) -> bool:
-    """Whether a response admits its answer (GHSA-jppc-7r58-7pjh).
+    """Whether a response admits its answer (GHSA-jppc-7r58-7pjh,
+    GHSA-crm4-94g6-xcxx).
 
-    A route that decides an admission returns it, and only ``ADMIT``
-    admits. A route that decides none is admitted by the server's own rule
-    (``admission_decision``): a ``VERIFIED`` status with ``is_valid`` true,
-    not reached on a model's translation of the question
-    (``query_semantics_verified``, where present, must be true, and a
-    response whose ``verification_scope`` is ``translated_expression_only``
-    must carry it as true; #630).
+    Nothing is admitted but a ``VERIFIED`` response that carries a
+    ``proof_ref``, a non-empty string: the server's own rule
+    (``admission_decision``) admits only an authoritative result, and a
+    result is authoritative when it has a ``proof_ref``. The TypeScript, Go
+    and Rust SDKs require the same. A genuine server sends one with every
+    ``VERIFIED`` result, so this refuses only a response that did not come
+    from one as it was sent: altered on its way, forged, or from another
+    kind of server.
+
+    Beyond that:
+
+    - a route that decides an admission returns it, and only ``ADMIT``
+      admits;
+    - a route that decides none is admitted by the server's rule:
+      ``is_valid`` true, not reached on a model's translation of the
+      question (``query_semantics_verified``, where present, must be true,
+      and a response whose ``verification_scope`` is
+      ``translated_expression_only`` must carry it as true; #630).
+
     A bare ``is_valid`` or ``is_verified`` never admits on its own: the
     server flattens the engine's fields into the response, so a result a
     gate blocked can still carry the engine's ``is_valid: true``.
     """
+    if not isinstance(data, Mapping) or data.get("status") != "VERIFIED":
+        return False
+    proof_ref = data.get("proof_ref")
+    if not (isinstance(proof_ref, str) and proof_ref):
+        return False
     admission = data.get("admission")
     if admission is not None:
-        return admission == "ADMIT"
+        # "ADMIT" exactly, as text: a list or another case is not it.
+        return isinstance(admission, str) and admission == "ADMIT"
     return (
-        data.get("status") == "VERIFIED"
-        and data.get("is_valid") is True
+        data.get("is_valid") is True
         and data.get(
             "query_semantics_verified",
             data.get("verification_scope") != "translated_expression_only",

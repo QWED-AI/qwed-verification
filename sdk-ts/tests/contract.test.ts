@@ -454,3 +454,23 @@ describe('client', () => {
         expect(batch.items.map(item => isAdmitted(item.result))).toEqual([true, false]);
     });
 });
+
+// GHSA-crm4-94g6-xcxx: the admission rule's shared vectors, which the Python
+// SDK's tests read too (sdk-fixtures/admission/is-admitted.json).
+describe('the shared admission vectors', () => {
+    const vectors = (JSON.parse(
+        readFileSync(new URL('../../sdk-fixtures/admission/is-admitted.json', import.meta.url), 'utf-8'),
+    ) as { responses: { name: string; response: Record<string, unknown>; admitted: boolean }[] }).responses;
+
+    it('are whole', () => {
+        expect(vectors.length).toBeGreaterThanOrEqual(30);
+        expect(vectors.filter(v => v.admitted).length).toBeGreaterThanOrEqual(3);
+    });
+
+    it.each(vectors.map(v => [v.name, v] as const))('%s', (_name, vector) => {
+        // As the client reads a body, and the body as it is.
+        expect(isAdmitted(parseVerificationResponse(vector.response))).toBe(vector.admitted);
+        expect(isAdmitted(vector.response as never)).toBe(vector.admitted);
+    });
+});
+

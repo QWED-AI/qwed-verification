@@ -66,7 +66,9 @@ def test_the_client_never_runs_the_local_guard(monkeypatch):
         raise AssertionError("CodeGuard must not decide verify_code")
 
     monkeypatch.setattr(CodeGuard, "verify_safety", refuse)
-    client, calls = _client(monkeypatch, lambda code: {"status": "VERIFIED", "is_valid": True, "admission": "ADMIT"})
+    client, calls = _client(monkeypatch, lambda code: {
+        "status": "VERIFIED", "is_valid": True, "admission": "ADMIT", "proof_ref": "sha256:" + "ab" * 32,
+    })
 
     assert client.verify_code("x = 1").is_verified is True
     assert len(calls) == 1

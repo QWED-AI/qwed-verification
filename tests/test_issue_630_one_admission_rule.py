@@ -133,6 +133,10 @@ def test_the_verification_context_bridge_does_not_admit_a_translated_verdict():
     ],
 )
 def test_the_sdk_fallback_reads_the_translation_scope(data, admitted):
+    # With the proof_ref every VERIFIED answer carries: without one nothing
+    # is admitted, whatever its scope (GHSA-crm4-94g6-xcxx).
+    data = {"proof_ref": "sha256:" + "ab" * 32, **data}
+
     assert is_admitted(data) is admitted
     assert VerificationResult.from_dict(data).is_verified is admitted
 

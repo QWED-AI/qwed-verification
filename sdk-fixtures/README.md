@@ -73,6 +73,24 @@ What the vectors fix, beyond the spec's own examples:
 Regenerate nothing: edit the file by hand, from the spec, and the tests
 check each `proof_ref` against its `canonical`.
 
+## The admission rule (`admission/is-admitted.json`, GHSA-crm4-94g6-xcxx)
+
+Response bodies and whether an SDK must admit each. The Python SDK's tests
+(`tests/test_ghsa_crm4_is_admitted_proof_ref.py`) and the TypeScript SDK's
+(`sdk-ts/tests/contract.test.ts`) read it; the Go and Rust SDKs' tests are
+to read the same file.
+
+- The rule the four SDKs share: nothing is admitted but a response whose
+  `status` is exactly `VERIFIED` and whose `proof_ref` is a non-empty
+  string; and where the response carries an `admission`, only exactly
+  `ADMIT` admits.
+- **Where they differ, on purpose.** A route that decides no admission
+  (`/verify/image`, for one) can still answer `VERIFIED` with a
+  `proof_ref`. The Python SDK admits it by the server's own rule
+  (`is_valid` true, not reached on a model's translation); the TypeScript,
+  Go and Rust SDKs admit nothing without `admission: "ADMIT"`. That case is
+  not in the file.
+
 ## Verification Context documents (`documents/verification-context.json`, #781)
 
 Vectors for resolving a whole Verification Context document: its `proof_ref`

@@ -57,6 +57,11 @@ def test_a_fail_closed_result_carrying_is_valid_is_not_verified(make):
     ],
 )
 def test_is_verified_follows_the_servers_admission(data, admitted):
+    # With the proof_ref every VERIFIED answer carries: without one nothing
+    # is admitted, whatever else it says (GHSA-crm4-94g6-xcxx, tested in
+    # test_ghsa_crm4_is_admitted_proof_ref.py).
+    data = {"proof_ref": "sha256:" + "ab" * 32, **data}
+
     assert is_admitted(data) is admitted
     assert VerificationResult.from_dict(data).is_verified is admitted
 

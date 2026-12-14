@@ -100,7 +100,10 @@ def test_a_failed_translation_is_blocked_not_unsat(client, monkeypatch):  # noqa
 
 def test_an_admitted_result_is_valid(monkeypatch):
     # Once #585 verifies the translation, the server may admit one.
-    response = {"status": "VERIFIED", "admission": "ADMIT", "query_semantics_verified": True}
+    response = {
+        "status": "VERIFIED", "admission": "ADMIT", "query_semantics_verified": True,
+        "proof_ref": "sha256:" + "ab" * 32,  # as every VERIFIED answer carries (GHSA-crm4-94g6-xcxx)
+    }
 
     assert _answer(monkeypatch, response) == "✅ VALID: the claim follows from the constraints."
 

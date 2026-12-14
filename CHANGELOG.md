@@ -38,6 +38,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     functions that take text. In Python:
     `json.loads(text, object_pairs_hook=qwed_new.core.json_text.unique_keys)`.
 
+- **The Python SDK admits nothing without a `proof_ref`
+  (GHSA-crm4-94g6-xcxx, low).** `is_admitted`, which decides
+  `VerificationResult.is_verified` for every response the SDK builds,
+  admitted a `VERIFIED` response with `is_valid` true and no `admission`
+  without asking for a `proof_ref`, and admitted `admission: "ADMIT"`
+  whatever the status. The server's rule admits only a result with a
+  `proof_ref`, and the TypeScript, Go and Rust SDKs already required
+  `VERIFIED`, `ADMIT` and a `proof_ref` together.
+  - Now nothing is admitted unless `status` is exactly `VERIFIED` and
+    `proof_ref` is a non-empty string; an `admission` that is present must
+    be exactly `ADMIT`.
+  - A genuine server sends a `proof_ref` with every `VERIFIED` result, so
+    its answers are read as before. What changes is a response that was
+    altered or forged on its way, or that came from another kind of
+    server: `is_verified` is now false for it, also in the LangChain and
+    CrewAI tools, which follow `is_verified`.
+  - A route that decides no admission (`/verify/image`) is still admitted
+    by the server's rule when it carries a `proof_ref`.
+  - New shared vectors, `sdk-fixtures/admission/is-admitted.json`, read by
+    the Python and TypeScript SDKs' tests, so the rule cannot drift again.
+
 ### Added
 
 - **TypeScript SDK: resolve a Verification Context document (#781).**

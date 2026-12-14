@@ -123,7 +123,9 @@ def test_verify_sql_never_runs_the_local_guard(monkeypatch):
         raise AssertionError("SQLGuard must not decide verify_sql")
 
     monkeypatch.setattr(SQLGuard, "verify_query", refuse)
-    client, calls = _client(monkeypatch, lambda payload: {"status": "VERIFIED", "is_valid": True, "admission": "ADMIT"})
+    client, calls = _client(monkeypatch, lambda payload: {
+        "status": "VERIFIED", "is_valid": True, "admission": "ADMIT", "proof_ref": "sha256:" + "ab" * 32,
+    })
 
     assert client.verify_sql("SELECT 1").is_verified is True
     assert len(calls) == 1
