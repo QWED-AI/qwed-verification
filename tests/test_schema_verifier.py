@@ -1437,11 +1437,12 @@ class TestEvidenceNormalization:
         with patch("qwed_new.core.schema_verifier._evidence_proof_data", side_effect=boom_evidence):
             result = verifier.verify({"a": 1}, {"type": "object"})
         # The mock must have been fed the generic schema_evidence (which is the
-        # only call site on the base-verify path): it carries paths_checked and
-        # is not the UCP-specific evidence (no "currency" key).
+        # only call site on the base-verify path): it carries paths_checked,
+        # which the UCP-specific evidence does not. Both name their options
+        # (#785), "currency" among them.
         assert seen
         assert "paths_checked" in seen[0]
-        assert "currency" not in seen[0]
+        assert seen[0]["currency"] is None
         assert result.status is DiagnosticStatus.BLOCKED
         assert result.constraint_id == "schema_verifier.validation_error"
         assert result.proof_ref is None
@@ -1474,11 +1475,12 @@ class TestEvidenceNormalization:
             result = verifier.verify_ucp_transaction({"subtotal": 1, "total": 1})
         # Two call sites: the base-verify schema evidence first, then the
         # UCP-specific evidence. The failing (last) call must be the UCP one,
-        # which carries "currency" and omits paths_checked — proving the mock
-        # failed the UCP evidence-normalization branch, not the base one.
+        # which omits paths_checked — proving the mock failed the UCP
+        # evidence-normalization branch, not the base one. Both name the
+        # currency the check ran in (#785).
         assert len(calls) == 2
         assert "paths_checked" in calls[0]
-        assert "currency" not in calls[0]
+        assert "currency" in calls[0]
         assert "currency" in calls[1]
         assert "paths_checked" not in calls[1]
         assert result.status is DiagnosticStatus.BLOCKED
