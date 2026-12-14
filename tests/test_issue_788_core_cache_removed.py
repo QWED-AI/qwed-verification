@@ -98,3 +98,107 @@ def test_the_sdks_own_cache_is_another_module_and_is_unchanged():
     context = sdk_cache.CacheContext(provider="local", model="code_verifier", policy_version="v")
     assert context.canonical_dict()["provider"] == "local"
     assert hasattr(sdk_cache, "VerificationCache")
+
+
+# ---------------------------------------------------------------------------
+# redis_config, which the removed tests used to exercise
+# ---------------------------------------------------------------------------
+
+class _Client:
+    def __init__(self, reachable=True):
+        self.reachable = reachable
+        self.pings = 0
+
+    def ping(self):
+        self.pings += 1
+        if not self.reachable:
+            raise ConnectionError("refused")
+        return True
+
+
+class _FakeRedis:
+    """Stands in for the redis package: from_url hands out the next client."""
+
+    def __init__(self, *clients):
+        self.clients = list(clients)
+        self.urls = []
+
+    def from_url(self, url, **options):
+        self.urls.append((url, options))
+        return self.clients.pop(0)
+
+
+@pytest.fixture
+def redis_state(monkeypatch):
+    import sys
+
+    from qwed_new.core import redis_config
+
+    redis_config.reset_redis_state()
+
+    def install(fake):
+        monkeypatch.setitem(sys.modules, "redis", fake)
+        return redis_config
+
+    yield install
+    redis_config.reset_redis_state()
+
+
+def test_a_reachable_redis_is_connected_once_and_kept(redis_state):
+    client = _Client()
+    fake = _FakeRedis(client)
+    redis_config = redis_state(fake)
+
+    assert redis_config.get_redis_client() is client
+    assert redis_config.get_redis_client() is client
+    assert redis_config.is_redis_available() is True
+    assert len(fake.urls) == 1, "the second call must return the kept client"
+    assert client.pings == 1
+
+
+def test_an_unreachable_redis_is_none_and_is_tried_again(redis_state):
+    later = _Client()
+    fake = _FakeRedis(_Client(reachable=False), later)
+    redis_config = redis_state(fake)
+
+    assert redis_config.get_redis_client() is None
+    assert redis_config.is_redis_available() is True, "the next call connects"
+    assert redis_config.get_redis_client() is later
+    assert len(fake.urls) == 2
+
+
+def test_an_unreachable_redis_is_not_available(redis_state):
+    redis_config = redis_state(_FakeRedis(_Client(reachable=False), _Client(reachable=False)))
+
+    assert redis_config.is_redis_available() is False
+
+
+def test_without_the_redis_package_there_is_no_client(redis_state):
+    # None in sys.modules makes "import redis" raise ImportError.
+    redis_config = redis_state(None)
+
+    assert redis_config.get_redis_client() is None
+    assert redis_config.is_redis_available() is False
+
+
+def test_the_password_in_the_url_is_not_logged(redis_state, monkeypatch, caplog):
+    import logging
+
+    redis_config = redis_state(_FakeRedis(_Client()))
+    secret = "pw" + "-" + "788"
+    monkeypatch.setattr(redis_config, "REDIS_URL", f"redis://:{secret}@cache.example:6379/0")
+
+    with caplog.at_level(logging.INFO, logger=redis_config.logger.name):
+        assert redis_config.get_redis_client() is not None
+
+    assert "Redis connection established" in caplog.text
+    assert secret not in caplog.text
+
+
+def test_reset_forgets_the_client(redis_state):
+    first, second = _Client(), _Client()
+    redis_config = redis_state(_FakeRedis(first, second))
+
+    assert redis_config.get_redis_client() is first
+    redis_config.reset_redis_state()
+    assert redis_config.get_redis_client() is second
