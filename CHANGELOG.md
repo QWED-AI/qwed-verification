@@ -10,6 +10,16 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Added
 
+- **TypeScript SDK: resolve a Verification Context document (#781).**
+  `computeDocumentProofRef`, `computeDocumentHash` and
+  `resolveDocumentProofRef` rebuild a document's `proof_ref` (spec v1.0
+  section 3.3) and its document hash (v1.1 section 3) from the document's
+  JSON text, read with the SDK's canonical reader. They are tested against
+  the vectors the server's tests read
+  (`sdk-fixtures/documents/verification-context.json`). Resolving shows
+  that a document is whole, not who issued it, and does not check the
+  spec's JSON Schema; the README says so.
+
 - **The TypeScript SDK rebuilds a `proof_ref` (#773).** A consumer in
   TypeScript could read `qwed.proof_encoding` but not act on it: only the
   server and the Python SDK had the canonical encoding.

@@ -196,6 +196,31 @@ if (rebuilt !== claims.qwed.proof_hash) {
 - Hash stored canonical text, such as an audit row's `proof_evidence`, as it is: read back, the canonical encoding of 2^64 (`18446744073709552000`) is an integer no double holds exactly, and is refused.
 - A token without `qwed.proof_encoding` has a `proof_ref` in the earlier, Python-specific encoding: these functions do not rebuild it. A `proof_ref` is a commitment under its encoding, not an identifier to compare across encodings ([ADR-006](../docs/adr/ADR-006-proof-ref-versioned-commitment.md)).
 
+### Resolve a Verification Context document
+
+A Verification Context document (spec v1.0 and v1.1) carries two commitments. Both can be rebuilt from the document's JSON text (#781):
+
+```typescript
+import { computeDocumentHash, computeDocumentProofRef, resolveDocumentProofRef } from '@qwed-ai/sdk';
+
+// text: the document as JSON text, as it was received. Not a parsed object.
+if (!(await resolveDocumentProofRef(text))) {
+  throw new Error('the document does not resolve');
+}
+const proofRef = await computeDocumentProofRef(text);
+const documentHash = await computeDocumentHash(text);
+```
+
+- `computeDocumentProofRef(text)` is SHA-256 of the canonical encoding of the document's formal statement and context, without the stored `context.evidence.proof_ref`.
+- `computeDocumentHash(text)` is SHA-256 of the canonical encoding of the whole document without its top-level `attestation`. It is the `document_hash` a v1.1 attestation signs.
+- `resolveDocumentProofRef(text)` is true when the verdict is `VERIFIED` and the stored `proof_ref` is the computed one, character for character. It never throws: text that cannot be read does not resolve.
+- All three take JSON text and read it with the canonical reader, for the reasons given above for `JSON.parse`. The first two throw `DocumentError`, whose `reason` says why.
+
+What resolving does not show:
+
+- **Who issued the document.** Anyone can compute a `proof_ref` and a document hash, an attacker included. A document is the server's only if its attestation verifies against the server's keys and names this document hash. This SDK does not yet check a document's attestation; the Python SDK's `verify_document_attestation` does.
+- **That the document is valid under the spec's JSON Schema.** The server's `/verification-context/resolve` also checks the schema; these functions do not.
+
 To verify offline, or against keys you pinned, call
 `verifyAttestation(token, jwks, { proofRef, query, admission })` with the JWKS you
 hold. A failure throws `AttestationError`. A token says the server reached

@@ -59,3 +59,12 @@ export {
 } from './canonical';
 export type { CanonicalJsonRefusal } from './canonical';
 
+// Resolve a Verification Context document (#781)
+export {
+    computeDocumentProofRef,
+    computeDocumentHash,
+    resolveDocumentProofRef,
+    DocumentError,
+} from './document';
+export type { DocumentRefusal } from './document';
+
