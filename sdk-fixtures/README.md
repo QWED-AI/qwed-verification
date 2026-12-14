@@ -73,6 +73,46 @@ What the vectors fix, beyond the spec's own examples:
 Regenerate nothing: edit the file by hand, from the spec, and the tests
 check each `proof_ref` against its `canonical`.
 
+## Verification Context documents (`documents/verification-context.json`, #781)
+
+Vectors for resolving a whole Verification Context document: its `proof_ref`
+(spec v1.0 section 3.3) and its `document_hash` (v1.1 section 3). The
+server's tests read them (`tests/test_issue_781_document_vectors.py`); the
+TypeScript, Go and Rust SDKs' tests are to read the same file.
+
+- `json` is the document as JSON text. It is read with the canonical reader,
+  whose own vectors are in `encoding/canonical-json.json`, not with the
+  language's default parser.
+- `proof_ref` is the SHA-256 of the canonical encoding of
+  `{"formal_statement": object.formal_statement, "context": context}` with
+  `context.evidence.proof_ref` left out. Only that one member is left out: a
+  `proof_ref` deeper in the evidence, or beside it, is bound.
+- `document_hash` is the SHA-256 of the canonical encoding of the whole
+  document with the top-level `attestation` left out. It means something
+  only under the server's signature.
+- Each is given as `{"canonical": ..., "value": ...}`, the canonical text
+  and its SHA-256, or as `{"refused": reason}`. The reasons are listed in
+  the file's `refusals`. Text the reader refuses is refused for both; a
+  document with no bound payload has no `proof_ref` and still has a
+  `document_hash`.
+- `resolves` is whether the stored `context.evidence.proof_ref` resolves:
+  the verdict is `VERIFIED`, and the stored `proof_ref` is the computed one,
+  character for character. Resolving never fails: a document that cannot be
+  read or computed does not resolve.
+- Where `resolves` is true, `schema_valid` says whether the document is also
+  valid under the spec's JSON Schema. The server's resolve checks the schema
+  as well, and answers false where it is not; an implementation that does
+  not check the schema must say so.
+
+What the vectors pin down: key order and whitespace change neither value;
+the stored `proof_ref`, the verdict, the spec version and the formalization
+are in the `document_hash` and not in the `proof_ref`; the attestation is in
+neither.
+
+As above, the canonical texts are written by hand from the spec. Edit the
+file by hand; the tests check each value against its canonical text with
+`hashlib` alone.
+
 Every `VERIFIED` answer carries `attestation`, its signed token (an ES256
 JWT, #319). Here it is a placeholder string, not a token: the fixtures pin
 where the field is and that it is a string, and a real JWT in the repository
