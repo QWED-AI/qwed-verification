@@ -153,3 +153,22 @@ def test_an_unknown_status_is_reported_as_unverifiable(monkeypatch):
 
     assert exit_code == 0  # fail_on_findings is off
     assert (outputs["verdict"], outputs["admission"]) == ("UNVERIFIABLE", "DENY")
+
+
+@pytest.mark.parametrize("value", ["true", "True", " true\n", "yes", "1", ""])
+def test_the_verify_path_fails_closed_on_an_unset_or_true_flag(monkeypatch, value):
+    body = {"status": "BLOCKED", "admission": "BLOCKED"}
+
+    exit_code, outputs = _run_verify(monkeypatch, body, fail_on_findings=value)
+
+    assert exit_code == 1
+    assert outputs["verified"] == "false"
+
+
+@pytest.mark.parametrize("value", ["false", "False", " false "])
+def test_the_verify_path_honours_an_explicit_false_flag(monkeypatch, value):
+    body = {"status": "BLOCKED", "admission": "BLOCKED"}
+
+    exit_code, _ = _run_verify(monkeypatch, body, fail_on_findings=value)
+
+    assert exit_code == 0

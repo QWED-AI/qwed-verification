@@ -122,6 +122,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **`fail_on_findings` fails closed (#794).** The action compared the input to
+  `"true"` by exact match, and every other value turned the gate off: `no`,
+  `0`, `off`, `False`, `yes`, `1`, an empty value. Only `false` turns it off
+  now, in any case and with surrounding spaces ignored; any other value,
+  including `no`, `0`, `off`, `yes`, `1` and an empty one, leaves the gate on.
 - **A maths `context` is applied or refused, never ignored (#783).**
   `/verify/math` read one key of `context` on one path and dropped the rest
   without a word. `sqrt(x**2) = x` with `{"assume": "x > 0"}` was answered
