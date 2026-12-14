@@ -44,31 +44,53 @@ def unique_keys(pairs: List[Tuple[str, Any]]) -> dict:
     return value
 
 
-class _Object(tuple):
-    """What the check keeps of an object: the arrays and objects in it."""
+class _TooDeep(Exception):
+    """The text holds more than MAX_JSON_DEPTH containers one inside another."""
 
 
-def _only_check_keys(pairs: List[Tuple[str, Any]]) -> _Object:
-    # The text is being checked, not read: no key and no scalar is kept,
-    # only what can nest further.
+def _array_depth(array: list) -> int:
+    """How many arrays and objects ``array`` holds one inside another,
+    itself included, as the check read it: an object in it is the 1-tuple
+    ``_only_check_keys`` left in its place. Walked level by level, not by
+    recursion, so the answer does not depend on the stack."""
+    deepest = 0
+    depth = 0
+    level = [array]
+    while level:
+        depth += 1
+        if depth > deepest:
+            deepest = depth
+        inside = [child for node in level for child in node if child.__class__ is list or child.__class__ is tuple]
+        objects = [child[0] for child in inside if child.__class__ is tuple]
+        if objects and depth + max(objects) > deepest:
+            deepest = depth + max(objects)
+        if deepest > MAX_JSON_DEPTH:
+            raise _TooDeep
+        level = [child for child in inside if child.__class__ is list]
+    return deepest
+
+
+def _only_check_keys(pairs: List[Tuple[str, Any]]) -> Tuple[int]:
+    """The ``object_pairs_hook`` of the check. The text is being checked,
+    not read, so nothing of the object is kept but its depth, as a 1-tuple:
+    ``json`` itself never makes a tuple, so one cannot be mistaken for a
+    value of the text."""
     if len({key for key, _ in pairs}) != len(pairs):
         raise DuplicateKeyError(DUPLICATE_KEY)
-    return _Object(value for _, value in pairs if isinstance(value, (list, _Object)))
-
-
-def _nested_deeper_than(value: Any, limit: int) -> bool:
-    """Whether ``value``, as the check read it, holds more than ``limit``
-    arrays and objects one inside another. Walked with a list of its own,
-    not by recursion, so the answer does not depend on the stack."""
-    pending = [(value, 1)]
-    while pending:
-        node, depth = pending.pop()
-        if not isinstance(node, (list, _Object)):
+    deepest = 0
+    for _, value in pairs:
+        kind = type(value)
+        if kind is tuple:
+            depth = value[0]
+        elif kind is list:
+            depth = _array_depth(value)
+        else:
             continue
-        if depth > limit:
-            return True
-        pending.extend((child, depth + 1) for child in node if isinstance(child, (list, _Object)))
-    return False
+        if depth > deepest:
+            deepest = depth
+    if deepest >= MAX_JSON_DEPTH:
+        raise _TooDeep
+    return (deepest + 1,)
 
 
 def json_text_refusal(text: Any) -> Optional[str]:
@@ -85,12 +107,12 @@ def json_text_refusal(text: Any) -> Optional[str]:
         return None
     try:
         value = json.loads(text, object_pairs_hook=_only_check_keys)
+        if type(value) is list:
+            _array_depth(value)
     except DuplicateKeyError:
         return DUPLICATE_KEY
-    except RecursionError:
+    except (_TooDeep, RecursionError):
         return NESTED_TOO_DEEPLY
     except ValueError:
         return None
-    if _nested_deeper_than(value, MAX_JSON_DEPTH):
-        return NESTED_TOO_DEEPLY
     return None
