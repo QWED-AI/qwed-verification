@@ -213,7 +213,8 @@ const documentHash = await computeDocumentHash(text);
 
 - `computeDocumentProofRef(text)` is SHA-256 of the canonical encoding of the document's formal statement and context, without the stored `context.evidence.proof_ref`.
 - `computeDocumentHash(text)` is SHA-256 of the canonical encoding of the whole document without its top-level `attestation`. It is the `document_hash` a v1.1 attestation signs.
-- `resolveDocumentProofRef(text)` is true when the verdict is `VERIFIED` and the stored `proof_ref` is the computed one, character for character. It never throws: text that cannot be read does not resolve.
+- `resolveDocumentProofRef(text)` is true when the verdict is `VERIFIED` and the stored `proof_ref` is the computed one, character for character. Nothing about the text makes it throw: text that cannot be read does not resolve.
+- All three hash with Web Crypto (global in browsers and Node 19+, `node:crypto` on Node 18). Where there is none, such as a browser page served over plain `http://` from anything but localhost, they reject with the runtime's error, `resolveDocumentProofRef` included: that is not an answer about the document, so it is not `false`.
 - All three take JSON text and read it with the canonical reader, for the reasons given above for `JSON.parse`. The first two throw `DocumentError`, whose `reason` says why.
 
 What resolving does not show:

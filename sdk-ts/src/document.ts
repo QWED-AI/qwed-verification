@@ -128,6 +128,9 @@ export async function computeDocumentProofRef(text: string): Promise<string> {
  * Anyone can compute this. It shows the server issued the document only
  * when it equals the `document_hash` of an attestation whose signature has
  * been verified against the server's keys. Throws DocumentError.
+ *
+ * Like every function here that hashes, it needs Web Crypto, and rejects
+ * with the runtime's own error where there is none.
  */
 export async function computeDocumentHash(text: string): Promise<string> {
     return statementHash(canonicalJson(without(read(text), 'attestation')));
@@ -138,8 +141,13 @@ export async function computeDocumentHash(text: string): Promise<string> {
  * verdict is `VERIFIED`, and its `context.evidence.proof_ref` is the one
  * `computeDocumentProofRef` gives, character for character.
  *
- * Never throws: text that cannot be read, or has no bound payload, does not
- * resolve.
+ * Nothing about the text makes this throw: text that cannot be read, or
+ * has no bound payload, does not resolve.
+ *
+ * It rejects only when the runtime cannot compute SHA-256: Web Crypto is
+ * missing, as in a browser page that is not a secure context (plain
+ * `http://` other than localhost). That is not an answer about the
+ * document, so it is not reported as `false`.
  *
  * What this does not check:
  *

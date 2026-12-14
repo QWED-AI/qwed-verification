@@ -7,7 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     DocumentError,
@@ -198,5 +198,31 @@ describe('reading the text', () => {
         const deep = '{"object":{"formal_statement":"s"},"context":{"evidence":{"e":' + '['.repeat(depth) + ']'.repeat(depth) + '}}}';
         expect(await resolveDocumentProofRef(deep)).toBe(false);
         expect(await refusal(() => computeDocumentHash(deep))).toBe('unsupported_value');
+    });
+});
+
+describe('a runtime that cannot hash', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('is an error, not a document that does not resolve', async () => {
+        const verified = vector('a verified document').json;
+        expect(await resolveDocumentProofRef(verified)).toBe(true);
+
+        vi.spyOn(globalThis.crypto.subtle, 'digest').mockRejectedValue(new Error('no SHA-256 here'));
+
+        await expect(resolveDocumentProofRef(verified)).rejects.toThrow('no SHA-256 here');
+        await expect(computeDocumentProofRef(verified)).rejects.toThrow('no SHA-256 here');
+        await expect(computeDocumentHash(verified)).rejects.toThrow('no SHA-256 here');
+    });
+
+    it('still answers false, without hashing, for text that cannot resolve', async () => {
+        const digest = vi.spyOn(globalThis.crypto.subtle, 'digest').mockRejectedValue(new Error('no SHA-256 here'));
+
+        expect(await resolveDocumentProofRef('not json')).toBe(false);
+        expect(await resolveDocumentProofRef(vector('a verdict that is not VERIFIED over the same context').json)).toBe(false);
+        expect(await resolveDocumentProofRef(vector('no context').json)).toBe(false);
+        expect(digest).not.toHaveBeenCalled();
     });
 });
