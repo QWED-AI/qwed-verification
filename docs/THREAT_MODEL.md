@@ -1,8 +1,8 @@
 # QWED Threat Model
 
-> **Last reviewed 13 December 2026.** Written from the
+> **Last reviewed 14 December 2026.** Written from the
 > source of each repository listed under *Scope*. Every statement names the file
-> it rests on. This repository was read at `main` 4183871a; the SQL dialect rules come from 4a016575 (#556). Section 6 comes from one reading of each repository;
+> it rests on. This repository was read at `main` 4183871a; the SQL dialect rules come from 4a016575 (#556). Section 6 comes from one reading of each repository at the release named under *Scope*;
 > statements marked *(to confirm)* are the least certain. Nothing here was
 > checked by running code.
 
@@ -35,15 +35,15 @@ QWED does **not** promise:
 | Component | Repository | Version read | Runs where |
 |---|---|---|---|
 | Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | 16.0.0 | Operator's server; integrator's process |
-| MCP server | `qwed-mcp` | 0.2.3 | User's machine, beside an MCP client |
+| MCP server | `qwed-mcp` | 0.3.0 | User's machine, beside an MCP client |
 | Agent-to-agent gateway | `qwed-a2a` | 0.3.0 | Operator's server or in-process |
-| Commerce checkout guards | `qwed-ucp` | 0.4.0 (PyPI); Express middleware 0.4.0 from source (npm has only 0.1.0) | Merchant's web server |
+| Commerce checkout guards | `qwed-ucp` | 0.5.0 (PyPI; Express middleware on npm) | Merchant's web server |
 | OpenAI Responses guards | `qwed-open-responses` | 0.6.2 (PyPI, npm) | Integrator's process |
 | Finance checks | `qwed-finance` | 3.0.1 | Integrator's process |
 | Legal checks | `qwed-legal` | 0.5.1 | Integrator's process |
-| Tax checks | `qwed-tax` | 0.3.0 | Integrator's process |
-| IaC checks | `qwed-infra` | 0.3.0 | Integrator's process or CI |
-| Dashboard | `qwed-dashboard` | 0.1.0 (early work in progress) | Static site in the user's browser |
+| Tax checks | `qwed-tax` | 0.4.0 | Integrator's process |
+| IaC checks | `qwed-infra` | 0.4.0 | Integrator's process or CI |
+| Dashboard | `qwed-dashboard` | 0.2.0 (early work in progress) | Static site in the user's browser |
 
 Out of scope here: QWED Security (the GitHub app), the website, the hosting of
 any deployment. No repository above provisions the core server's database,
@@ -190,7 +190,7 @@ The core's own countermeasures are listed in the
 
 | Threat | Control | Status |
 |---|---|---|
-| Model runs arbitrary code on the user's machine | `execute_python_code` is off unless `QWED_MCP_TRUSTED_CODE_EXECUTION=true` (`security/risk_gateway.py`) | Held by default |
+| Model runs arbitrary code on the user's machine | `execute_python_code` is off unless `QWED_MCP_TRUSTED_CODE_EXECUTION=true` (`security/risk_gateway.py:125-140`, `tools.py:128-130`). When it is on, code runs only if every module, builtin and attribute it reaches is on an allowlist (`engines/python_allowlist.py`), then in a subprocess in isolated mode with a stripped environment and a timeout (`tools.py:124-180`). That is a static check and process hygiene, not a sandbox: memory is not limited (`README.md:116`). | Held by default; trusted mode runs code on the host |
 
 ### 6.4 qwed-a2a
 
@@ -207,10 +207,11 @@ The core's own countermeasures are listed in the
 
 | Threat | Control | Status |
 |---|---|---|
-| Malformed checkout passes | Python middleware blocks empty, non-JSON and non-object bodies and guard exceptions with 422 (`middleware/fastapi.py:169-212`) | Held (Python) |
-| Fail-open by configuration | `block_on_failure=False` needs `acknowledge_fail_open=True` | Held |
-| Path-gate bypass | Matching ignores case; prefix-mount fixes are unreleased (QWED-AI/qwed-ucp#40, QWED-AI/qwed-ucp#43, QWED-AI/qwed-ucp#45) | Partial |
-| Attestation replay | Consume-once tokens, but the registry is per process | Partial, documented |
+| Malformed checkout passes | Python middleware answers empty, non-JSON and non-object bodies and guard exceptions with 422 (`middleware/fastapi.py:169-212`). Express answers those bodies with 422 and a guard exception with 500 (`middleware/express/qwed-ucp-middleware.js:60-103, 208-220`) | Held |
+| Checkout totals that do not add up | Express parses amounts as exact decimals and refuses empty or non-array totals, a missing subtotal or total, and unknown or duplicate total types (`qwed-ucp-middleware.js:312-419`). Fixed in 0.5.0 (GHSA-mccg-p55f-q8fp); earlier versions passed such checkouts | Held from 0.5.0 |
+| Fail-open by configuration | `block_on_failure=False` needs `acknowledge_fail_open=True` (`middleware/fastapi.py:118-131`); in Express `blockOnFailure: false` needs `acknowledgeFailOpen: true` (`qwed-ucp-middleware.js:43-55`) | Held |
+| Path-gate bypass | Both gates match the path the router uses, plus its raw and prefixed spellings, without case, compatibility forms or zero-width characters; Python verifies a path it cannot read (`middleware/fastapi.py:32-64, 238-248`), Express checks the full `originalUrl` so a mount prefix changes nothing (`qwed-ucp-middleware.js:124-206`). Released in 0.5.0 (QWED-AI/qwed-ucp#40, QWED-AI/qwed-ucp#43, QWED-AI/qwed-ucp#45). Paths outside the configured fragments are not checked | Held from 0.5.0 |
+| Attestation replay | Consume-once tokens. The default registry lives in one process and refuses new ids when full; guards in several processes or hosts must be given one shared `consumed_registry` (`guards/attestation.py:100-250`) | Held with a shared registry; per process by default |
 | Insecure secret | No `QWED_ATTESTATION_SECRET` → random secret only with `allow_insecure` or `QWED_DEV_MODE=1` | Held |
 
 ### 6.6 qwed-open-responses
@@ -226,22 +227,22 @@ The core's own countermeasures are listed in the
 | Threat | Package | Status |
 |---|---|---|
 | Caller-supplied facts trusted | `qwed-finance`: `verify_sanctions_check` trusts the caller's `is_on_sanctions_list` flag (`compliance_guard.py:538-570`) | Documented here |
-| Forged `VERIFIED` | `qwed-tax`: `proof_ref` is an unkeyed hash (`diagnostics.py:43-61`, tracked in QWED-AI/qwed-tax#104). `qwed-finance`: receipts are HMAC-signed only when `QWED_RECEIPT_SIGNING_KEY` is set. | Partial, documented |
+| Forged `VERIFIED` | `qwed-tax`: `proof_ref` is an unkeyed hash (`diagnostics.py:52-61`, tracked in QWED-AI/qwed-tax#104). `qwed-finance`: receipts are HMAC-signed only when `QWED_RECEIPT_SIGNING_KEY` is set. | Partial, documented |
 | Heuristic read as proof | `qwed-legal` marks citation, jurisdiction and IRAC heuristic and never `VERIFIED`; `qwed-tax` advisory checks are excluded from the verdict | Held |
 
 ### 6.8 qwed-infra
 
 | Threat | Control | Status |
 |---|---|---|
-| Unprovable network path admitted | NetworkGuard returns `UNVERIFIABLE` with NAT, NACL, peering or Transit Gateway present | Held |
-| Forged attestation | 0.3.0: placeholder attestation strings no longer admit; callers must use `enforce_trust_decision()` | Held |
-| Attestations after restart | Ephemeral in-memory key only; registry in memory (`attestation.py:53-155, 241`) | Partial, by design for now |
+| Unprovable network path admitted | NetworkGuard models only subnets, route tables (internet gateway or local routes) and security groups, and returns `UNVERIFIABLE` for anything else, including NAT, NACLs, peering, transit gateways, endpoints and prefix lists (`guards/network_guard.py:40-58`) | Held |
+| Forged attestation | Since 0.3.0, placeholder attestation strings no longer admit; callers must use `enforce_trust_decision()` | Held |
+| Attestations after restart | Ephemeral in-memory key only; registry in memory (`attestation.py:53-155, 242`) | Partial, by design for now |
 
 ### 6.9 qwed-dashboard
 
 | Threat | Control | Status |
 |---|---|---|
-| Session theft by script injection | Bearer token in `sessionStorage`; no `innerHTML` in `src`; **no CSP in the repo**, headers depend on the host | Partial |
+| Session theft by script injection | Bearer token in `sessionStorage`; no `innerHTML` in `src`; **no script CSP in the repo**, headers depend on the host. The README asks the host to send `frame-ancestors 'none'` and `X-Frame-Options: DENY` against framing (`README.md:88-102`) | Partial |
 | Role escalation in the UI | The UI does not gate by role; the server's 401/403 does | Held (server-side) |
 | Key exposure | New key shown once, never stored; an admin key asked for on older servers stays in memory only | Held |
 
