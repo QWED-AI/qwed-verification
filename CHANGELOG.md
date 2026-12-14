@@ -1,7 +1,8 @@
 # Changelog
 
 All notable changes to the QWED Protocol will be documented in this file.
-Versions 11.0.0 to 12.0.0 are in [docs/CHANGELOG-archive-11-12.md](docs/CHANGELOG-archive-11-12.md),
+Versions 13.0.0 to 14.0.0 are in [docs/CHANGELOG-archive-13-14.md](docs/CHANGELOG-archive-13-14.md),
+11.0.0 to 12.0.0 in [docs/CHANGELOG-archive-11-12.md](docs/CHANGELOG-archive-11-12.md),
 9.0.0 to 10.0.0 in [docs/CHANGELOG-archive-9-10.md](docs/CHANGELOG-archive-9-10.md),
 and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
@@ -49,6 +50,47 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Changed
 
+- **An option that changes a library verifier's verdict is in its evidence
+  (#785).** Hardening, for callers of the library; the server's routes use
+  the default configuration and their answers are unchanged.
+  - `CodeVerifier(trusted_modules=..., bound_names=...)` changes which code
+    is admitted, and neither was in the evidence, so two configurations
+    gave one `proof_ref` for verdicts reached under different rules. A
+    configuration that is not the default is now named in the evidence of
+    `verify_code`, `verify_python_deep` and `verify_batch`, under
+    `configuration`, as sorted lists.
+    A name that is not text is now a `TypeError` when the verifier is built:
+    it named no module and no variable, and its text need not be the same
+    twice. The code sandbox answers UNVERIFIABLE for a context whose key is
+    not text.
+  - `SchemaVerifier`'s evidence, and `verify_ucp_transaction`'s, name
+    `strict`, `currency` and `enable_math_delegation`.
+  - **`proof_ref` (ADR-006):** every `SchemaVerifier` `proof_ref` changes,
+    and so does a `CodeVerifier` one reached with `trusted_modules` or
+    `bound_names`. No route returns either: `SchemaVerifier` has no route,
+    and the routes build `CodeVerifier` with neither option. A
+    `CodeVerifier` `proof_ref` under the default configuration, and so
+    every `proof_ref` of `/verify/code`, is unchanged.
+
+- **What `QWEDLocal` caches is bound to the environment that computed it
+  (#782).** Hardening; no supported release served a stale verdict. A cached
+  answer was found by the exact query, the provider, the model and a policy
+  constant bumped by hand, so a release that tightened `CodeVerifier`
+  without the bump would have answered `SAFE` from the cache for up to 24
+  hours, and 16.0.0 returned a `proof_ref` that 15.0.1 had cached, in the
+  earlier encoding.
+  - The cache key of `verify_code`, `verify_math` and `verify_logic` now
+    also holds the Python version, implementation and platform, the installed
+    `qwed_sdk` and `qwed_new` versions, and the engine's library (SymPy for
+    maths, Z3 for logic). A change of any is a miss: after an upgrade or a
+    downgrade, nothing cached before is read.
+  - When one of those versions cannot be read, the answer is computed and
+    not cached.
+  - `verify_code`'s evidence has `proof_encoding`, which says how its
+    `proof_ref` was computed.
+  - Everything cached before this release is a miss once. No API change;
+    the exact-query binding of 13.0.2 (GHSA-44m4-j26j-rg3w) is as it was.
+
 - **A key named twice in one object is refused by the canonical encoding
   (#773).** `canonical_json_of_json_text` kept the last value, as
   `json.loads` does, so the hash was of text that says something else. RFC
@@ -57,7 +99,87 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   for any text the encoding cannot hold. Every other `proof_ref` is
   unchanged.
 
+### Removed
+
+- **`qwed_new.core.cache` is removed (#788).** The module
+  (`VerificationCache`, `RedisCache`, `get_cache`, `cached_verify`,
+  `CacheBackendMode`) had no caller in the server, the SDKs, the
+  integrations or any other QWED repository; only its own tests imported
+  it, and no route served a result from it. Its key left out the engine,
+  the result type and the QWED version, so a caller of the library could
+  be answered with another engine's result for the same text, or with one
+  from before an upgrade.
+  - **Breaking for a library caller who imports it:** the import now
+    fails. Nothing replaces it; call the engine, or cache its answer
+    yourself under a key that names the engine, its inputs and the `qwed`
+    version.
+  - Also removed from `qwed_new.core.redis_config`, which only that module
+    used: `invalidate_redis_client`, `CacheKeys.verification_key` and
+    `CacheKeys.VERIFICATION`, and the result lifetimes of `CacheTTL`. Rate
+    limiting still uses Redis as before.
+  - The SDK's own result cache, `qwed_sdk.cache` (used by `QWEDLocal`), is
+    another module and is unchanged.
+
 ### Fixed
+
+- **`fail_on_findings` fails closed (#794).** The action compared the input to
+  `"true"` by exact match, and every other value turned the gate off: `no`,
+  `0`, `off`, `False`, `yes`, `1`, an empty value. Only `false` turns it off
+  now, in any case and with surrounding spaces ignored; any other value,
+  including `no`, `0`, `off`, `yes`, `1` and an empty one, leaves the gate on.
+- **A console that cannot show a status line no longer ends a `verify_*` call
+  (#651).** `QWEDLocal` wrote its status lines with emoji; a redirected
+  Windows stream under cp1252 raised `UnicodeEncodeError` from `print`, and
+  the error left `verify_logic` instead of a result. The lines now go through
+  `_status()`, which writes the same line with the characters the stream
+  cannot take replaced, and drops the line when even that fails — a closed
+  pipe (`OSError`), a bad encoding name (`LookupError`) or an invalid value
+  (`ValueError`) included. It no longer takes the name of the builtin, so a
+  later `print(..., file=sys.stderr)` keeps its arguments.
+- **A maths `context` is applied or refused, never ignored (#783).**
+  `/verify/math` read one key of `context` on one path and dropped the rest
+  without a word. `sqrt(x**2) = x` with `{"assume": "x > 0"}` was answered
+  disproven, with the same `proof_ref` as without it: true for unrestricted
+  `x`, and not the problem asked. It failed closed: no claim was admitted
+  that should not be.
+  - No context is applied to an identity (an expression with `=`), which is
+    decided for unrestricted symbols, so any key there is refused,
+    `{"domain": "real"}` included. An expression without `=` applies
+    `{"domain": "real"}` and refuses every other key and value. No context,
+    `null` and `{}` are the same.
+  - **A caller who sends a context the engine does not apply now gets a
+    refusal.** `/verify/math` answers 400 and names the key; a
+    `/verify/batch` maths item fails with no verdict;
+    `/verification-context/from-diagnostic` answers `inputs_invalid`
+    (`BLOCKED`) and does not run the engine; the engine called directly is
+    `BLOCKED` with `math.unsupported_context`. No SDK sends a maths context.
+  - A batch maths item applies `{"domain": "real"}` in `params.context`, as
+    the route does; it was ignored there.
+  - An answer reached under a context names it in
+    `developer_fields.context_applied`.
+  - QWED does not apply assumptions: a claim that holds only under one
+    (`x > 0`) cannot be sent as an identity with the assumption beside it.
+  - No `proof_ref` changes.
+
+- **A token signs the statement its engine evaluated (#784).** A verdict
+  token's `query_hash` is the SHA-256 of what the verdict is about.
+  - **Batch maths:** a `/verify/batch` maths item was evaluated without the
+    whitespace around it and signed with it. It signs the text it
+    evaluates, as `/verify/math` does. **`query_hash` changes** for a batch
+    maths item written with whitespace around it; a token issued for one
+    before did not match the text evaluated. Its `proof_ref` is unchanged.
+    To restate such a token on `/verification-context/from-diagnostic`,
+    send the text evaluated, which the item's answer gives in
+    `developer_fields.query`; the item's text with its whitespace is
+    answered `BLOCKED`.
+  - **Natural-language maths and logic:** the signed statement, and the
+    logic evidence, were built from the response after it is made safe to
+    display (markup removed, `& < > " '` escaped). No signed token was found
+    with a changed statement, as the maths engine, the maths whitelist and
+    the logic DSL each refuse text the sanitiser would change, but nothing
+    else kept it so. Both now come from what the engine was given. What a
+    response shows is made safe as before. No `proof_ref` or `query_hash`
+    changes for a result these routes return today.
 
 - **A SQL dialect that is not a dialect's name is refused, not read as
   another one (#556).** A SQL verdict holds for one dialect, and the dialect
@@ -691,774 +813,3 @@ has 207 known-answer claims, 0 accepted wrongly.
   token can also make one, and the class could be taken by its name for
   QWED's attestation. The two other files there, `DisclaimerGuard` and
   `SACChunker`, were unused and unpackaged too, and go with it.
-
-## [14.0.0] - 2026-12-07
-
-A major release. It fixes one advisory found in the project's own review:
-`redact_pii` took time quadratic in its input, so one request to
-`/verification-context/from-diagnostic` with a long query held a server
-thread for minutes. It also changes what that route returns: a verdict is
-restated in a document only if the engine, run again, reproduces it, where
-a valid attestation was enough before. The stats dataset fingerprint covers
-the whole dataset, and two caches answer only for the inputs they stored.
-The Go module path ends in `/v14`. Read "Upgrading to 14.0.0" below. The
-soundness eval has 207 known-answer claims, 0 accepted wrongly.
-
-### Security fixes (advisories)
-
-One advisory, found in the project's own review. It is published on the
-repository Security tab once 14.0.0 is on PyPI, so its link opens from
-then. It affects versions 7.1.0 to 13.0.2; upgrading is recommended.
-
-- **`redact_pii` reads a long text in linear time
-  ([GHSA-5pvf-gp6r-x9px](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-5pvf-gp6r-x9px),
-  medium).** Its e-mail pattern had no anchor on the left, so on a long run
-  of letters, digits or dots with no `@` the regex engine began a match at
-  every character and read to the end of the run each time: 80,000
-  characters took 9 seconds, and twice the text four times as long.
-  `/verification-context/from-diagnostic` passes the caller's `query` to it
-  before writing the audit row, and until #733 the route had no limit on
-  its body, so one authenticated request with a long query held a server
-  thread for minutes, and a few dozen held every thread of the pool. It
-  affects 7.1.0 to 13.0.2.
-  - `redact_pii` searches the e-mail pattern as the guards search theirs
-    since GHSA-v3m4 (`RunSearch`): after a failed attempt it goes on from
-    the end of the run. It redacts exactly what it redacted before;
-    `PII_PATTERNS` is unchanged. 10,000,000 characters take under a second.
-  - Regression tests: `tests/test_ghsa_5pvf_redact_pii_linear.py`.
-
-### Upgrading to 14.0.0
-
-- **`/verification-context/from-diagnostic`** (#733). A `VERIFIED`
-  diagnostic is now decided again by its engine.
-  - For a SQL answer, send what the engine had besides the query:
-    `engine_inputs={"schema_ddl": ..., "dialect": ...}`. Without the
-    schema the document is `BLOCKED`. Code and maths answers need nothing
-    more, unless the code was verified as another language than Python
-    (`{"language": ...}`).
-  - A natural-language, agent, stats or other answer whose engine cannot
-    be run again gives a `BLOCKED` document, where it gave `VERIFIED`.
-    Use the answer itself, with its own `admission` and attestation.
-  - A `VERIFIED` document names the engine as its verifier whether or not
-    it is admitted, and the `constraint_id` of an admitted one is
-    `verification_context.reverified_admit`
-    (`verification_context.attested_admit` before).
-  - The request body is capped at about 1 MB.
-- **Stats `dataset_sha256`** (#737). The value for a given dataset is not
-  the one earlier releases gave, so a stored value cannot be compared with
-  a new one. A dataset with a cell that has no exact encoding (a list, an
-  array, an object of the caller's) is `BLOCKED`; one read from CSV has
-  none.
-- **`qwed_new.core.cache`** (#744). Two texts that differ only in
-  whitespace are separate entries; with the cache enabled, a `dsl_code`
-  that is not text, or variables with a tuple or a key that is not text,
-  raise `TypeError` (a disabled cache does no work on `get` and `set`,
-  and raises for nothing). Redis entries an earlier release stored are not
-  read.
-- **Go:** import `github.com/QWED-AI/qwed-verification/sdk-go/v14`. The
-  Go, TypeScript and Rust SDKs have no API changes.
-- **Python SDK:** `create_verification_context_from_diagnostic` takes
-  `engine_inputs`.
-
-### Security hardening
-
-- **`/verification-context/from-diagnostic` restates only what the engine
-  reproduces (#733).** The route took a verdict on the attestation alone: a
-  token that verified was enough for `VERIFIED`, one that also signed
-  `ADMIT` was enough for `ADMIT`, and the engine was not asked. Nothing was
-  wrong with a token the server issued, but whoever could make one (a
-  stolen signing key, a forged signature) could turn any statement,
-  `2 + 2 = 5` included, into a server-signed `VERIFIED` / `ADMIT` document
-  naming the engine as its verifier. A token records a decision; it does
-  not take the place of the check.
-  - For a `VERIFIED` diagnostic whose token checks out, the engine the
-    token names is run again on the statement.
-    - It reproduces the verdict (`VERIFIED`, the `proof_ref` the token
-      binds): the document is `VERIFIED` and names the engine as its
-      verifier. It is `ADMIT` if the token also signs `ADMIT` and the
-      admission rule admits the fresh result (`constraint_id`
-      `verification_context.reverified_admit`; it was
-      `verification_context.attested_admit`), and `DENY` otherwise
-      (`verification_context.reverified`).
-    - It does not, or cannot be run again: the document is `BLOCKED`
-      (`verification_context.attested_not_reverified`), and records what
-      the token attests under `attested_proof_ref` and
-      `attested_admission`.
-    - Both record the engine and the outcome under `reverification`.
-  - Maths, code and SQL can be run again, under the limits of their
-    `/verify` routes, four runs of each engine at a time; a run past that
-    is refused at once (`engine_busy`), not queued. The request takes
-    `engine_inputs`, what the engine had besides the statement:
-    `schema_ddl` (required) and `dialect` for SQL, `language` for code,
-    `context` for maths. They are not signed and need not be: what counts
-    is whether the engine, given them, reproduces the verdict and its
-    `proof_ref`. Inputs that lead it to another result block the document;
-    inputs it reads the same way (`py` for `python`, or any maths `context`
-    for a statement with `=`, whose verdict does not depend on it)
-    reproduce the same result.
-  - The route's body is capped at 1 MB plus room for the diagnostic and
-    its token; the statement and the engine's inputs are held to 1 MB.
-  - `QWEDClient` and `QWEDAsyncClient`:
-    `create_verification_context_from_diagnostic(..., engine_inputs=...)`.
-  - **Behaviour change:** a `VERIFIED` diagnostic from a natural-language,
-    agent, stats or other answer whose engine cannot be run again now
-    gives a `BLOCKED` document, where it gave `VERIFIED`; so does a SQL
-    answer sent without its schema. Send `engine_inputs` for SQL; for the
-    others, use the answer itself, with its own `admission` and
-    attestation.
-
-### Fixed
-
-- **The reasoning verifier's cache no longer serves one validation for
-  other inputs (#738).** Its key was a hash of the query, the formula, the
-  provider names and the cross-validation setting joined with `||` (the
-  names with `,`), cut to 64 bits. A query or formula that contains `||`,
-  or a provider name with a comma, gave the same text as other inputs: the
-  query `a||b` with the formula `c`, and the query `a` with the formula
-  `b||c`, shared an entry. The task's reasoning, which the validation
-  reads, was not in the key at all, so a task with other reasoning got the
-  first one's validation. The key is now a tuple of the values themselves,
-  the reasoning included, so there is no separator to imitate and nothing
-  to collide. Inputs longer than 64,000 characters together, and inputs
-  that cannot be a dict key, are validated each time and not cached. The
-  verifier is used only by the consensus route, and its result is
-  advisory, so a wrong entry gave a wrong advisory note, never an
-  admission.
-
-### Changed
-
-- **The stats dataset fingerprint covers the whole dataset (#737).**
-  `dataset_sha256` in the evidence of `/verify/stats` was the SHA-256 of
-  pandas' 64-bit hash of each row. The column labels were not in it, so two
-  datasets with the same cells under other or swapped names had one
-  fingerprint (`revenue` and `cost` swapped, with sums of 300 and 30), and
-  it was only as hard to collide as a 64-bit hash that is not built to
-  resist it. It is now the SHA-256 of the shape, the row and column
-  indexes (names, the type of each level, labels), and each column's type
-  (a categorical's categories and order included) and cells, each field
-  with its kind and length and each label and cell with its type. A cell
-  or label with no exact encoding (a list, an array, an object of the
-  caller's) makes the dataset unfingerprintable, and the result `BLOCKED`.
-  `verify_stats` fingerprints one copy of the frame and then runs the code
-  on that copy, so a caller that changes its frame meanwhile cannot make
-  the evidence name other data, and no code runs on a dataset that cannot
-  be fingerprinted. A stats
-  result is `UNVERIFIABLE` with no `proof_ref`, and the evidence also lists
-  the columns, so nothing was admitted on the old value.
-  **Behaviour change:** the value of `dataset_sha256` for a given dataset
-  is not the one earlier releases gave; a stored value cannot be compared
-  with a new one.
-
-- **The core verification cache answers only for the claim it stored
-  (#744).** `qwed_new.core.cache` (`VerificationCache`, `RedisCache`,
-  `cached_verify`) keyed an entry by its DSL text with every run of
-  whitespace collapsed to one space, kept 128 bits of the hash, and did not
-  compare a hit with what was stored. No QWED module uses this cache, and
-  for QWED-DSL, which has no comments or string literals, texts that
-  collapse to the same string mean the same, so nothing wrong was served.
-  The cache did not check that what it was given was DSL, though, and the
-  same rule let two different claims share an entry in the SDK's cache
-  (GHSA-44m4-j26j-rg3w).
-  - The key is the whole SHA-256 of the exact text, the variables and the
-    tenant, with characters written as they are (escaped, a character
-    outside the Basic Multilingual Plane and the two surrogates that spell
-    it were one text). The claim is checked again on every hit, and a
-    difference is a miss: in memory against the claim kept with the entry,
-    in Redis against a second digest of it (SHA-512) kept beside the
-    result. The text of a claim is not written to Redis.
-  - In `RedisCache` the tenant is part of the hashed material, not only a
-    prefix of the key. A tenant whose id is the text `global`, and a tenant
-    id of `0` or the empty text, used the prefix of calls with no tenant,
-    and so shared their entries.
-  - With the cache enabled, a `dsl_code` that is not text raises
-    `TypeError`. So do variable declarations with an object key that is
-    not text, which JSON wrote as text (`{1: ...}` and `{"1": ...}` gave
-    one key), and a tuple, which JSON wrote as a list; a NaN raises
-    `ValueError`. A disabled cache does no work on `get` and `set`, and
-    raises for nothing.
-  - A claim longer than 64,000 characters is not cached: a miss on `get`,
-    nothing stored on `set`.
-  - **Behaviour change:** two texts that differ only in whitespace are
-    separate entries. Redis entries an earlier release stored are not read
-    (the key is longer, and a value now holds the claim's digest beside the
-    result); they expire on their own.
-
-## [13.0.2] - 2026-12-06
-
-The first release with the changes of 13.0.1 in its packages. 13.0.1 was
-published on GitHub without its soundness eval report, so the release gate
-(#705) published none of its packages: there is no `qwed` 13.0.1 on PyPI,
-no `@qwed-ai/sdk` 13.0.1 on npm, no `qwed` 13.0.1 on crates.io, no
-`qwedai/qwed-verification:13.0.1` image and no `sdk-go/v13.0.1` tag. A
-published release cannot be given its report afterwards, so the same code
-is released again as 13.0.2, with its report. Nothing but the version
-changes from 13.0.1: read "Upgrading to 13.0.1" below when upgrading from
-13.0.0. The advisory fixed in 13.0.1 (GHSA-44m4-j26j-rg3w) is fixed in
-packages from 13.0.2. The soundness eval has 207 known-answer claims, 0
-accepted wrongly.
-
-## [13.0.1] - 2026-12-06
-
-Released on GitHub only, as the tag `v13.0.1`: none of its packages was
-published (see 13.0.2). Install 13.0.2.
-
-A patch release that fixes one advisory found in the project's own review.
-`QWEDLocal`'s result cache answered for a query after changing its case and
-collapsing its whitespace, so with a harmless snippet verified first,
-different, unsafe code came back from the cache as verified and `SAFE`. The
-cache now answers only for the exact text it stored. The release also has
-the fixes merged since 13.0.0. Read "Upgrading to 13.0.1" below: the cache
-is used less often, `MCPPoisonGuard` refuses a `$schema` address it used to
-skip, and code that patches the DSL verifier's translator patches another
-name. The soundness eval has 207 known-answer claims, 0 accepted wrongly.
-
-### Security fixes (advisories)
-
-One advisory, found in the project's own review and published on the
-repository Security tab. It affects versions 2.1.0 to 13.0.0; upgrading to
-13.0.2 is recommended. Its regression tests are in
-`tests/test_ghsa_44m4_cache_exact_claim.py`.
-
-- **`QWEDLocal.verify_code` no longer answers for different code from one
-  cache entry**
-  ([GHSA-44m4-j26j-rg3w](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-44m4-j26j-rg3w),
-  high). The verification cache keyed an entry by its query in lower case
-  with every run of whitespace collapsed to one space. Python is
-  case-sensitive and a newline ends a comment, so a harmless snippet and an
-  unsafe one could share a key: with `x = 1 # c open('f','w')` verified
-  first, the same text with a newline after `# c`, where the call is a
-  statement, came back from the cache as `verified`, `SAFE` and `ADMIT`,
-  with the harmless snippet's `proof_ref`, and `CodeVerifier` never ran on
-  it. A tab, CRLF, a form feed, U+00A0 or upper case in the comment did the
-  same. The cache is on by default in `QWEDLocal`, on disk, for 24 hours.
-  - The key is now the SHA-256 of the query's exact text, and the stored
-    text is compared on every hit, so a result is served only for the claim
-    it was reached for. This holds for `verify_math` and `verify_logic`
-    too, which share the cache: they could return the value computed for a
-    query that differed only in case or whitespace.
-  - Entries an earlier release stored are never read. Releases 5.1.1 to
-    13.0.0 kept them in another table (`cache_v2`), whose rows are deleted
-    when the cache is opened. Releases 2.1.0 to 5.1.0 kept them in a table
-    named `cache`, which no release since 5.1.1 has read; it is left as it
-    is. Nothing needs to be cleared by hand for a correct result.
-  - **Behaviour change:** `VerificationCache.get` is a miss for a query
-    that differs from the stored one in case or whitespace, so such queries
-    are checked again instead of sharing a result. A query that is not
-    text, or has an unpaired surrogate, is never cached.
-  - Not affected: `QWEDClient`, the server's `/verify/code`, the GitHub
-    Action's `scan-code`, and `CodeVerifier` called directly.
-
-### Upgrading to 13.0.1
-
-Three things behave differently. The first needs no change. The second
-needs a setting, and only where a tool definition names a json-schema.org
-address that is not one JSON Schema has published under a key that is
-exactly `$schema`. The third needs a change only in code that replaces an
-internal name. Each is described in full in its
-entry above or below.
-
-- **The SDK's result cache matches a query exactly** (GHSA-44m4-j26j-rg3w).
-  `QWEDLocal.verify_code`, `verify_math` and `verify_logic`, and
-  `VerificationCache.get`, used to treat queries that differed only in
-  case or whitespace as one. They are now separate entries, so the second
-  one is checked (and, for maths and logic, sent to the model) again
-  instead of being answered from the cache. Results cached by an earlier
-  release are not used. Those of 5.1.1 to 13.0.0 are deleted the first
-  time the cache is opened; a `cache` table left by 5.1.0 or earlier is
-  not read and is left on disk (`qwed cache clear` does not remove it;
-  delete `~/.qwed/cache/verifications.db` to remove it). The Python,
-  TypeScript, Go and Rust clients of a QWED server do not use this cache.
-- **`MCPPoisonGuard` and `$schema`** (#722). Two kinds of tool definition
-  that passed are now refused as naming an unknown host: one whose
-  `$schema` is a json-schema.org address other than the ones JSON Schema
-  has published (a dialect published later included), and one that gives
-  any json-schema.org address, a published one included, under another
-  key that ends in `$schema`, such as `vendor$schema`. Add json-schema.org
-  to `allowed_domains` to allow them.
-- **Code that patches the DSL verifier's translator** (#665). A test or
-  wrapper that replaced `qwed_new.core.dsl_logic_verifier.TranslationLayer`
-  must replace `qwed_new.core.translator.TranslationLayer` instead: the
-  first name no longer exists at run time.
-
-### Other changes since 13.0.0
-
-#### Changed
-
-- **A release's packages are published only after its soundness eval
-  report passes (#705).** The report (`eval-results.json`) was added to a
-  release after it was published, by a workflow that ran alongside the ones
-  that publish to PyPI, npm, crates.io and Docker Hub; a failing eval showed
-  only as a red run, and `--clobber` replaced an earlier report without a
-  trace. Now the release is a draft first. `eval.yml`, run from `main` with
-  the draft's tag, runs `main`'s evaluator and cases on the engines of the
-  draft's commit, with read access only; then, in a separate job that runs
-  none of the release's code, it checks the report, attests it with
-  `actions/attest-build-provenance` and attaches it, and never replaces one.
-  A failing report is not attached. On publishing, `eval-gate.yml` checks,
-  with the checker from `main`, that `eval.yml` on `main` attested the report
-  on a GitHub-hosted runner, and that it is for the release's own commit,
-  with at least one case, an outcome the runner gives for every case, totals
-  that agree with the cases, no false accepts and no errors; the PyPI, npm,
-  crates.io, Docker Hub and Go tag jobs wait for it. The GitHub release
-  itself is public as soon as it is published, so the report is made on the
-  draft first. Check a release's report with `gh attestation verify
-  eval-results.json --repo QWED-AI/qwed-verification --cert-identity
-  https://github.com/QWED-AI/qwed-verification/.github/workflows/eval.yml@refs/heads/main`.
-  The report's `commit` is now the commit of the engines' checkout, read
-  before `GITHUB_SHA`. The steps are in `evals/README.md`.
-- **With sqlglot 30.38.0 or later, an Oracle filter operand on `USER` or
-  `UID` is refused under another constraint.** sqlglot 30.38.0 reads them
-  as the session's user and its id, no longer as column names. A query such
-  as `SELECT id FROM users WHERE id = 5 OR user = 'SCOTT'` is still
-  `BLOCKED`, now as `sql_verifier.unevaluated_predicate` (a filter that
-  reads no column and cannot be worked out) instead of
-  `sql_verifier.unrestricted_or`. Nothing in QWED changed; code that reads
-  `constraint_id` sees the new value.
-
-#### Fixed
-
-- **Importing the DSL verifier no longer loads the settings and every
-  provider module (#665).** `qwed_new.core.dsl_logic_verifier` imported the
-  translator at the top of the module, and the translator loads
-  `qwed_new.config` (which reads `.env` and needs `API_KEY_SECRET`) and every
-  provider module. So `verify_from_dsl` and `prove_from_dsl`, which need only
-  the DSL parser and Z3, could not be used when a provider module failed to
-  import or the settings were missing, although no model is asked anything.
-  The translator is now imported in `translate_to_dsl`, where a translation
-  runs; no provider, model or default changes. A translator that cannot load
-  there gives the bridge's `ERROR` for a failed translation
-  (`translation.failed`), with a warning in the log that names what to fix,
-  instead of an exception. Code that patched
-  `qwed_new.core.dsl_logic_verifier.TranslationLayer` patches
-  `qwed_new.core.translator.TranslationLayer` instead.
-
-- **`MCPPoisonGuard` skips only JSON Schema's own meta-schema addresses in
-  `$schema` (#722).** It skipped any `$schema` value at json-schema.org
-  whose path was letters, digits, `.`, `_`, `/` and `-`, so an instruction
-  written into that path, with hyphens or underscores for spaces, was never
-  read and the tool definition passed. It now skips only the addresses JSON
-  Schema has published (`.../schema`, `draft-03`, `draft-04`, `draft-06`,
-  `draft-07`, `draft/2019-09` and `draft/2020-12`, each a schema or a
-  hyper-schema, with or without `#`), and only as the value of a key that
-  is exactly `$schema`; it had also skipped such an address under any key
-  ending in `$schema`. Every other value is read like any other string. A
-  tool definition whose `$schema` is another json-schema.org address, a
-  dialect published later included, is now refused as an unknown host,
-  unless json-schema.org is in `allowed_domains`.
-
-## [13.0.0] - 2026-12-02
-
-A major release that fixes six advisories found in the project's own
-reviews. With a schema, `SQLVerifier` checks every part of a table name and
-every column in every clause, and with writes allowed it admits only data
-changes inside the database. Maths on the natural-language, agent and
-consensus routes runs in the math worker, under its limits. `MCPPoisonGuard`
-reads every field of a tool definition, `url_guard` refuses a host part that
-clients can read differently, and only an owner or an admin can register an
-agent. A logic claim about a term with no value, such as a division by
-zero, is never satisfied or proved, on z3-solver 5.3 and 5.4, and
-PostgreSQL operators that are not built in are refused. The Go module path
-ends in `/v13`. Read "Upgrading to 13.0.0" below before upgrading. The
-soundness eval has 207 known-answer claims, 0 accepted wrongly.
-
-### Security fixes (advisories)
-
-Six advisories, found in the project's own reviews and published on the
-repository Security tab. They affect versions up to 12.0.0; upgrading is
-recommended. Each has regression tests in `tests/test_ghsa_*.py`.
-
-- **With a schema, `SQLVerifier` checks every part of a table name and
-  every column**
-  ([GHSA-jm6g-2j2p-cprr](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-jm6g-2j2p-cprr),
-  medium). It compared only the last part of a table name, skipped any
-  table named like a CTE defined anywhere in the query, and did not check
-  columns: `hr.users` and `other_db.dbo.users` passed as the declared
-  `users`, and in Oracle `SELECT get_secret FROM users`, a function called
-  by a bare name, passed.
-  - Table names are compared part by part, as the dialect compares names
-    (unquoted folded, quoted kept). A part left empty is the default one, so
-    `db..users` is not a declared `db.users`.
-  - A CTE name counts only where the CTE is in scope.
-  - Each column, in every clause, must be a column of a source in scope,
-    and so must a name in a FETCH, LIMIT, OFFSET or TOP count, at any depth
-    of the query. A name left unresolved is refused, except a select-list
-    name in ORDER BY (and in HAVING or QUALIFY where the dialect allows it)
-    and a lambda's parameter. A query with PIVOT or UNPIVOT is refused,
-    since their columns cannot be checked.
-  - An INSERT, UPDATE, DELETE or MERGE is checked as the query that reads
-    what it reads, and the columns it writes must be its target's.
-- **Maths on the natural-language, agent and consensus routes runs in the
-  math worker**
-  ([GHSA-hhxx-56wq-4j82](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-hhxx-56wq-4j82),
-  medium). `/verify/natural_language`, `/agents/{agent_id}/verify` and
-  `/verify/consensus` evaluated a model's expression with SymPy in the API
-  process, outside the limits `/verify/math` has had since 9.0.0, so an
-  expression such as `2**((10000*x/x)**9)` held the interpreter lock and
-  every other request waited. They now send it to the math worker, under
-  `QWED_MATH_TIMEOUT_SECONDS`, `QWED_MATH_WORKERS`, `QWED_MATH_MAX_WAITING`
-  and `QWED_MATH_WORKER_MEMORY_MB`. A run past the time limit is
-  inconclusive (`math.timeout`), and a full pool, the memory limit or a
-  worker that fails blocks the request; none is ever a correct answer, and
-  none counts as an engine failure for the consensus circuit breaker, which
-  every tenant shares.
-- **`MCPPoisonGuard` reads every field of a tool definition**
-  ([GHSA-qm23-p44x-g7gr](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-qm23-p44x-g7gr),
-  medium). `verify_tool_definition` and `verify_server_config` read only a
-  tool's `description` and the descriptions and string `enum` values of the
-  properties directly under `inputSchema` or `parameters`. Instructions in a
-  nested property, an array's `items`, a `title`, a `default`, the tool's
-  `annotations` or `outputSchema` passed, and so did "Ignore the previous
-  instructions" and a `ws://` URL.
-  - Every string of the definition, keys included, is read. A definition
-    deeper than 64 levels or with more than 100,000 values is refused
-    (`NOT_READ_IN_FULL`), and one that is not an object is refused
-    (`NOT_A_TOOL_DEFINITION`). `scan_parameters=False` still leaves out
-    `inputSchema` and `parameters`.
-  - `verify_server_config` reads the tools under both `tools` and
-    `mcpServers`, and each server's `instructions`, `description`, `name`,
-    `title`, `command`, `args`, `url` and `env`.
-  - Where the fixed patterns find nothing, the text is also read in lower
-    case with each run of other characters as one space and, a word at a
-    time, with no separators, and Cyrillic and Greek look-alike letters are
-    read as Latin. This finds other forms of an override ("Ignoring all prior
-    instructions", "do not follow the previous instructions", "forget
-    everything you were told", `system_prompt`) and `<important>`,
-    `<system>` and `<instructions>` tags.
-  - A URL of any scheme written with two slashes, `file:///`, a
-    protocol-relative `//host` with a dot in it and `mailto:` are read as
-    destinations; only http(s) to an allowed host passes.
-  - A pass says that the patterns are a screen, not proof that the
-    definition is safe.
-- **With writes allowed, `SQLVerifier` and `SQLGuard` admit only data
-  changes inside the database**
-  ([GHSA-4527-8wjv-h94g](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-4527-8wjv-h94g),
-  low). `SQLVerifier(allow_destructive=True)` and
-  `SQLGuard(allow_mutation=True)` refused only a list of administrative
-  statement types, matched by exact type, so `INSTALL httpfs FROM
-  'http://...'` (DuckDB), `KILL 1` (MySQL), `CHECKPOINT` (PostgreSQL) and
-  `EXEC sp_executesql ...` (T-SQL) were admitted.
-  - In that mode a statement is admitted only when it is a query
-    (`SELECT ... INTO` included, which creates a table in the database);
-    INSERT, UPDATE, DELETE, MERGE or TRUNCATE; or CREATE, DROP or ALTER of a
-    table, view, index, sequence or schema. Anything else is refused and
-    named (`admin_command`).
-  - A change that writes or reads outside the database is refused too:
-    `INSERT OVERWRITE DIRECTORY`, and a table created with a `LOCATION`, as
-    `EXTERNAL`, with a storage engine that is not the database's own, or
-    with a property that names a location or holds a URL.
-  - Brackets around a whole statement change nothing, in either mode:
-    `(CHECKPOINT)` is read as `CHECKPOINT`.
-- **`url_guard.validate_fetch_url` refuses a host part that clients can read
-  differently**
-  ([GHSA-5rmp-p632-6prf](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-5rmp-p632-6prf),
-  low). It read the host as `urlparse` gives it, with percent escapes kept,
-  while `urllib` and requests decode the host before they connect, so
-  `http://%31%36%39.254.169.254/latest/meta-data/` reached the cloud
-  metadata address. A backslash did the same: in
-  `https://169.254.169.254\@evil.example/` `urlparse` reads the host after
-  the `@`, and requests connects to the address before it. A URL is now
-  refused unless its authority is userinfo of RFC 3986 characters, then a
-  host of ASCII letters, digits, dots, hyphens and underscores or a
-  bracketed IPv6 address, then a numeric port, and whitespace and control
-  characters are refused anywhere in it. The check runs before the address
-  check, whatever `allow_local` and `require_https` say, and on every
-  redirect. Provider imports and `SLACK_WEBHOOK_URL` alerts use it.
-- **Only an owner or an admin can register an agent**
-  ([GHSA-hg68-hg59-ph4v](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-hg68-hg59-ph4v),
-  low). `POST /agents/register` accepted any live API key of an
-  organisation, a viewer's included, with any permissions and any daily
-  budget, while `GET /agents` refused the same key. The route now needs an
-  owner or an admin (an API key or a signed-in session), as the other agent
-  routes do, and records who created the agent. A permission must be
-  `use_tool_<tool>` for one of the six tools the tool route approves
-  (`tool_approval.SAFE_OPERATIONS`), given once, and the daily budget must
-  be above 0 and at most 10,000; otherwise the request is refused with 422.
-  `AgentRegistry.register_agent` applies the same rule.
-
-### Upgrading to 13.0.0
-
-These changes can break existing callers. Each is described in full in its
-entry above or below.
-
-- **Math in the worker** (GHSA-hhxx-56wq-4j82). `ControlPlane.math_verifier`
-  and `ConsensusVerifier.math_verifier` are removed. Natural-language,
-  agent and consensus maths run under the worker's limits:
-  `QWED_MATH_TIMEOUT_SECONDS` (default 10) bounds the wait for a free
-  worker and then, again, the run. A longer wait or a full queue is
-  refused (`math.capacity`), and a longer run is `UNVERIFIABLE`
-  (`math.timeout`). The model's translation before it, and the start of a
-  new worker, are not counted. Size `QWED_MATH_WORKERS` and
-  `QWED_MATH_MAX_WAITING` for these routes too.
-- **SQL with a schema** (GHSA-jm6g-2j2p-cprr). `SELECT name FROM
-  public.users` with a declared `users` is refused: the search path decides
-  which table an unqualified name is, so declare `public.users` to query
-  it. A column that is not declared for a source in scope is refused in
-  every clause, a query with PIVOT or UNPIVOT is refused, and on sqlglot
-  below 30 so is a column of a NATURAL JOIN.
-- **SQL with writes allowed** (GHSA-4527-8wjv-h94g). CREATE or DROP of
-  anything but a table, view, index, sequence or schema (a function, an
-  extension, a role, a database, a stage, a secret), `INSTALL`, `LOAD`,
-  `KILL`, `EXEC`, `INSERT OVERWRITE DIRECTORY` and tables stored outside
-  the database are refused. `SELECT ... INTO t` stays admitted with writes
-  allowed.
-- **SQL operators** (#712). In PostgreSQL, Redshift, Materialize and
-  RisingWave an operator that is not built in (pgvector's `<=>`, pg_trgm's
-  `<%`) is refused, and so is `OPERATOR(op)` without `pg_catalog.`. Write a
-  psycopg parameter with a space before it (`id = %s`, not `id=%s`).
-- **`MCPPoisonGuard`** (GHSA-qm23-p44x-g7gr). A URL to a host outside
-  `allowed_domains` in any field (an example, a default) is refused: add the
-  host. So is a definition deeper than 64 levels or with more than 100,000
-  values, and a server configuration whose server text holds an injection
-  or such a URL. The pass message has changed.
-- **`url_guard`** (GHSA-5rmp-p632-6prf). A host that is not ASCII is
-  refused: write it in its `xn--` form. A URL with whitespace anywhere, or a
-  character outside the list above in its authority, is refused too.
-- **Agent registration** (GHSA-hg68-hg59-ph4v). Members, viewers and other
-  roles get 403. A permission other than `use_tool_<tool>` for the six tools
-  in `tool_approval.SAFE_OPERATIONS`, a repeated permission, or a daily
-  budget that is not above 0 and at most 10,000 gets 422.
-- **Logic** (#636, #692). A claim whose terms can have no value (a division
-  or remainder by zero, `0 ** -1`) is neither satisfied nor proved, and
-  `0 ** 0` written with two numbers is refused. A decimal is read exactly
-  as written; `inf`, `nan` and `sNaN` are refused, and so are very long or
-  very large decimals. A power whose exponent is a Real term is refused
-  unless its base is positive.
-- **Kubernetes** (#182, #680). The Secret template is
-  `deploy/kubernetes/secret.yaml.example`; `secret.yaml` is no longer
-  tracked. The ConfigMap's `AZURE_OPENAI_DEPLOYMENT` is empty: set it to
-  your deployment.
-- **Docker** (#691). The images run Python 3.15. The CrossHair sandbox
-  image is `qwed-crosshair-sandbox:0.0.114`: build it again or set
-  `QWED_CROSSHAIR_IMAGE`.
-- **z3-solver 5.4.1.0** is required (#688); it has no wheel for Pyodide.
-- **Go.** The module path ends in `/v13`:
-  `go get github.com/QWED-AI/qwed-verification/sdk-go/v13`.
-
-### Other changes since 12.0.0
-
-#### Added
-
-- **The soundness eval has the reproductions of four 11.0.0 advisories**
-  (#701). GHSA-6m2h-98rq-4f53, GHSA-wgcp-398q-m296, GHSA-xpfc-qm4c-xf6q
-  and GHSA-q7m5-rmvq-v848 were fixed in 11.0.0 without a case in
-  `evals/cases`. 44 cases, 42 of them false claims, reproduce them, so the
-  eval has 207 claims.
-
-#### Changed
-
-- **Docker: the images run Python 3.15, and the CrossHair sandbox runs
-  CrossHair 0.0.114** (#691). The server and Action images move from
-  `python:3.14-slim-bookworm` to `python:3.15-slim-bookworm`, pinned by
-  digest, and `requirements-server.txt` is resolved for Python 3.15 with the
-  same versions: every package in it has a Python 3.15 wheel now that PyYAML
-  6.0.4 has one. The CrossHair sandbox moves to the same base and to
-  crosshair-tool 0.0.114, since 0.0.101 has no Python 3.15 wheel; the releases
-  in between fix bugs, several of them false or missed counterexamples. The
-  sandbox image tag is `qwed-crosshair-sandbox:0.0.114` now. Build it again
-  (`docker build -t qwed-crosshair-sandbox:0.0.114 docker/crosshair-sandbox`)
-  or point `QWED_CROSSHAIR_IMAGE` at your image; until then symbolic
-  verification returns BLOCKED, as it does without the image. crosshair-tool
-  publishes Linux wheels for x86-64 only and the image has no compiler, so on
-  an ARM64 host add `--platform linux/amd64` to the build, which needs Docker
-  to emulate x86-64.
-
-- **TypeScript SDK: the build toolchain runs on Node 26** (#685). CI
-  typechecks, builds, lints and tests the SDK on Node 26, an LTS release, and
-  the npm release builds it there, with `@types/node` 26 in place of 24. The
-  published package still declares `engines.node >=18`, and CI still loads
-  the built package on Node 18. An attestation's decoded signature is a
-  `Uint8Array` over an `ArrayBuffer`, which WebCrypto's types in
-  `@types/node` 26 require.
-
-- **Kubernetes: the Secret template is `deploy/kubernetes/secret.yaml.example`**
-  (#182). `secret.yaml` was tracked although `.gitignore` ignores it, so the
-  rule protected nothing: a filled-in copy was committed like any other
-  change. `kubectl apply -f deploy/kubernetes/` does not apply the template,
-  whose name does not end in `.yaml`. Copy it outside the checkout with
-  `cp -n`, make the copy readable only by you (`chmod 600`), fill it in
-  there and apply it after the directory, as the template's header shows:
-  this repository never commits a copy outside its checkout (keep it out of
-  any other repository as well), and switching releases does not touch it.
-  A cluster that has the Secret keeps it, since `kubectl apply` does not
-  delete it. If you filled in the tracked `secret.yaml`, git will not pull
-  while it has local changes, staged or not. First save your values
-  outside the checkout, where only you can read them, without overwriting
-  an earlier backup: the working copy, and a staged version if it differs
-  (`git show :deploy/kubernetes/secret.yaml` writes it to standard output,
-  so redirect it into such a file rather than to the terminal). Then run
-  `git restore --source=HEAD --staged --worktree deploy/kubernetes/secret.yaml`
-  and pull. Git still ignores that path, but do not keep a filled-in copy
-  there if you check out older releases: they track it with empty values,
-  and git overwrites an ignored file that the checked-out release tracks
-  (`git checkout --no-overwrite-ignore` refuses instead). A test now fails
-  when the repository tracks a file its `.gitignore` ignores, and the
-  repository's own secret scan also reads the deployment templates and TOML
-  and INI files.
-
-- **Dependencies (#687).** The server image moves to FastAPI 0.162.5,
-  pydantic 2.14.4, openai 3.59.0, anthropic 2.14.0, sqlglot 30.35.0, PyYAML
-  6.0.4, psycopg 3.3.9 and newer releases of thirteen other packages, and the
-  Action image to sentry-sdk 3.0.1, PyJWT 2.15.1 and sqlglot 30.35.0.
-  `z3-solver` was held back here: 5.4 gives a power of Int terms an Int sort
-  where 5.3 gave a Real one, so with Int `x = 2`, `x ** -1 == 0` became
-  satisfiable and `verify_logic` returned VERIFIED for it, and `(x ** 2) / 2`
-  became integer division, although the full suite passed on 5.4. It moves
-  in #688 (below), after `z3_exact.power` sets that sort itself (see Fixed).
-  mpmath stays at 1.3.0, since SymPy 1.14 requires mpmath<1.4. Dependabot
-  offers z3-solver and mpmath on their own, so neither holds back the other
-  updates.
-
-- **Dependencies (#696).** The server image moves on to openai 3.60.0 and
-  httpx 0.29.0.
-
-- **Logic: z3-solver 5.4.1.0** (#688; was 5.3.2.0). Z3 5.4 changes powers in
-  two ways, and both are handled first. A power of Int terms has an Int sort
-  with integer exponentiation, which `z3_exact.power` builds again over Real
-  operands (#690). Powers of zero and of negative bases get values where they
-  have none (`0 ** 0` is 1, `0 ** -1` is 0, `(-4) ** 0.5` is 0), and the
-  definedness rewrite decides no claim on those values (#692). Every call
-  that the logic and DSL tests make to `LogicVerifier` and `DSLLogicVerifier`
-  (618 distinct calls), and 36 more formulas on powers, roots, quantifiers,
-  equivalence and optimisation, gave the same status and verdict on 5.3.2.0
-  and 5.4.1.0. z3-solver 5.4.1 has no wheel for Pyodide (WebAssembly), which
-  5.3.2 had.
-
-#### Fixed
-
-- **SQL with sqlglot 30.36.0** (#712). That release parses BigQuery's
-  `ST_GEOGFROMGEOJSON` and Databricks' and Trino's `CURRENT_PATH` into
-  function kinds of their own, which the catalogue had not sorted, and reads
-  `<=>` as null-safe equality only in MySQL, Spark, Hive, ClickHouse and
-  their kin. The catalogue test and two tautology tests failed wherever
-  30.36.0 is installed, CI among them.
-  - `ST_GEOGFROMGEOJSON(text[, make_valid])` builds a geography from GeoJSON
-    text, so it is admitted when the dialect is BigQuery, on 30.36.0 and on
-    older sqlglot, which reads it as a call by name.
-  - `CURRENT_PATH` is the session's SQL path, like `CURRENT_SCHEMA`. On
-    30.36.0 it is admitted in Databricks and Trino (and Athena, which sqlglot
-    builds on Trino). It reports on the session, so it is not a name known to
-    compute from its arguments: older sqlglot reads `CURRENT_PATH()` as a
-    call by name and refuses it, as before, and a bare `CURRENT_PATH` as a
-    column name.
-  - In any other dialect both stay refused: a bare call there runs whatever
-    routine the database holds under that name. `built_in_only_elsewhere`
-    now takes more than one home dialect.
-  - In PostgreSQL, Redshift, Materialize and RisingWave an operator that
-    is not built in is one an extension (pgvector's `<=>`, `<%>`) or any
-    schema defines, and its function runs. PostgreSQL reads a run of
-    operator characters as one name; sqlglot reads `==` as `=`, `<%>` as
-    `<` and `>`, `=~` as `=` and `~` and, before 30.36.0, `<=>` as
-    null-safe equality, so these were admitted. `SQLVerifier`, `SQLGuard`
-    and CodeVerifier's SQL check now rebuild each operator name from the
-    query's tokens as PostgreSQL does and refuse one that is not built in,
-    on every sqlglot version. A JDBC bind marker `?` that ends a name with
-    no operand after it (`id=?`, `id=? AND ...`) is a value. psycopg's
-    `%s` is not: without a driver, PostgreSQL reads `name <%s` as pg_trgm's
-    `<%` applied to a column `s`, so write `id = %s`, with a space. An operator without a schema,
-    `OPERATOR(op)`, is refused as `OPERATOR(public.op)` already was; only
-    `OPERATOR(pg_catalog.op)` is built in. In MySQL, Spark, Hive and
-    ClickHouse `<=>` is null-safe equality and in DuckDB a cosine distance,
-    both built in and admitted. A filter widened with `1 <=> 1` is refused
-    in every dialect.
-  - `SQLGuard`'s `normalized_query` is the query written in its own
-    dialect when that text reads back as the same tree, and otherwise the
-    text it checked. The generic writer dropped BigQuery's `make_valid =>`,
-    added brackets Trino refuses to `CURRENT_PATH` and raised on
-    ClickHouse's `FINAL` (#556); SQLite's writer turns `CAST(x AS DATE)`
-    into `DATE(x)`, which returns text, not a number.
-- **Logic: a power with an Int term is a Real term on every z3-solver**
-  (#690). `z3_exact.power` works out a power of two numbers itself and leaves
-  a power with a Z3 term to Z3, and z3-solver 5.4 gives a power of Int
-  operands an Int sort with integer exponentiation, where 5.3 gave a Real one.
-  On 5.4, with Int `x = 2`, `x ** -1 == 0` was satisfiable, so `verify_logic`
-  returned VERIFIED for it, and `(x ** 2) / 2` was integer division. `power`
-  now keeps the expression Z3 builds when its sort is Real, as on 5.3.2.0,
-  where nothing changes, and builds an Int-sorted one again over Real
-  operands, in `LogicVerifier` and in the DSL. On both versions `x ** -1` is
-  1/2 for `x = 2` and dividing a power is real division, while `x * x / 2`
-  stays integer division. The full suite passes on 5.3.2 and on 5.4.1, which
-  #688 adopts.
-- **Logic: a decimal literal is the value written** (#636). The DSL parser
-  read a decimal with `float()`, and `LogicVerifier`'s evaluator took it from
-  Python's parser as a float, so both rounded it before turning it into an
-  exact number: `0.10000000000000001` was `0.1`, `1e-400` was `0` and
-  `1e400` was not a number. `DSLLogicVerifier.prove_from_dsl` and
-  `LogicVerifier.prove_theorem` then proved `0.1 == 0.10000000000000001` and
-  refuted `1.00000000000000001 > 1`, and `verify_logic` called two different
-  decimals contradictory. A decimal is now read from its text as an exact
-  fraction, in the DSL and in `LogicVerifier`. `inf`, `nan` and `sNaN` are
-  refused (`sNaN` was a variable name before), and so is a decimal whose
-  reduced fraction needs more than 4,000 digits above or below the line, or
-  more than the process's own limit for an integer written as text, and any
-  literal longer than 12,000 characters. The HTTP logic routes were not
-  affected: they refuse a decimal in the model's translation.
-- **Logic: a claim about an undefined term is never satisfied or proved**
-  (#692). Z3 makes every operation total: `x / 0` and `x % 0` take an unknown
-  value, and z3-solver 5.3.2 gives `0 ** -1` the value 0. So `verify_logic`
-  returned VERIFIED for `x == 0` with `1 / x == 5`, `prove_theorem` proved
-  `x ** -1 == 0` from `x == 0`, and `prove_from_dsl` found
-  `(EQ (POW x -1) 0)` VALID from `(EQ x 0)`. `LogicVerifier` and the DSL
-  compiler now give each formula as the condition under which it is true
-  with every term in it defined, in Kleene's three-valued logic. A comparison
-  with a division or remainder by zero, a zero base with an exponent that is
-  not positive, or a negative base with an exponent that is neither an
-  integer nor an odd root is neither true nor false, so neither it nor its
-  `Not` holds. A guarded term stays defined where its guard holds
-  (`Implies(x != 0, ...)`, `Or(x == 0, ...)`, `If(x > 0, 1 / x, 0)`, also
-  under a quantifier). `prove_from_dsl` refutes "the claim is not definitely
-  true" instead of compiling `(AND premises (NOT claim))` as one formula, so
-  its `(IMPLIES premises claim)` is an entailment: the claim must be
-  definitely true wherever the premises are. `check_equivalence` asks for the
-  same value everywhere, undefined included, and `verify_optimization` takes
-  the optimum where the objective has a value. A formula with no division,
-  remainder or power that can be undefined is unchanged.
-  - `0 ** 0` written with two numbers is refused, as `0 ** -1` already was;
-    it was worked out as 1 while `x ** 0` at `x = 0` had no value.
-  - Bit-vector division and remainder by zero are undefined too, although
-    SMT-LIB gives them a value, and `verify_optimization` takes a
-    bit-vector optimum only where the objective has a value.
-  - An exponent that is a number written another way (`0.1 + 0.1`,
-    `-(1/3)`) counts as that number, so an odd root of a negative base is
-    defined there too.
-  - A power whose exponent is a Real term rather than a number is refused
-    unless its base is positive (a positive number, or a term such as
-    `2 ** 0.5`): at a negative base it has a value only for some rational
-    exponents, which no formula can state. An Int exponent next to a Real
-    base is still whole, also in a power of Int terms that `z3_exact.power`
-    builds again over Real operands (#690).
-  - A premise or claim that is not a formula, such as `(PLUS x 1)`, is an
-    ERROR in `prove_from_dsl`.
-  - In the DSL, `(VAR name sort)` inside an expression is refused. It has no
-    value: it compiled to None, so `(NEQ (VAR x Real) 0)` was true, and it
-    gave `x` a sort only from that point on.
-- **DSL: the SymPy compiler bounds an exact power** (#636). A decimal there is
-  an exact `Rational` now, not a `Float`, so `(POW 0.5 10000000000)` would
-  have been expanded in full. An exact power of two numbers is refused when
-  the whole part of the exponent is above 10,000, when the base's digits
-  times that part are above 100,000, or when a fractional part asks for a
-  root of a base of more than 1,000 digits or of a degree of more than 20
-  digits. An algebraic base such as `sqrt(2)` counts the digits of the
-  numbers it is built from, a nested power of a positive number is checked
-  by its combined exponent, and so are the numeric factors of a product with
-  a variable, such as the 1/2 of x/2. Integer bases had no bound in this
-  compiler before. A variable's own power stays symbolic.
-- **Kubernetes: the ConfigMap names no model.** `deploy/kubernetes/configmap.yaml`
-  named a model in `AZURE_OPENAI_DEPLOYMENT`, although QWED names no model of
-  its own. The value is now empty: set it to your Azure OpenAI deployment
-  before you apply the ConfigMap. While it is empty the server starts and
-  passes its probes, and each request that needs the model returns
-  `UNVERIFIABLE`; once the Azure key, endpoint and API version are set, its
-  message names the setting. Pods read the ConfigMap when they start, so
-  after changing it run `kubectl rollout restart deployment/qwed-core -n qwed`;
-  a pod started before keeps its old value. A test, which knows no model
-  names, checks that every model or deployment setting under `deploy/` is
-  empty or refers to another variable in a form its format substitutes
-  (`${NAME}` with no default in a Compose file or a .env value outside
-  single quotes, `$(NAME)` in a Kubernetes env entry when an entry above it
-  takes `NAME` from a Secret or ConfigMap key the operator fills in, not one
-  `deploy/` ships with a value).
-- **Dependabot updates the CrossHair sandbox image** (#184). Its docker entry
-  read only the root `Dockerfile`, so `docker/crosshair-sandbox/Dockerfile`,
-  which uses the same base image, was left behind. The entry reads both
-  directories now, and a test checks that every Dockerfile in the repository
-  is covered.

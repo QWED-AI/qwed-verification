@@ -18,7 +18,9 @@ Example:
 """
 
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import math
 import re
@@ -27,6 +29,32 @@ import json
 from qwed_new.core.diagnostics import DiagnosticResult
 
 from .verification_context import VerificationContextDocument
+
+# enable_math_delegation as one verdict reads it (#785). It is an attribute
+# a caller may change, also from another thread while a verdict is being
+# reached; a verdict reads it once, here, so the checks and the evidence
+# cannot say different things. Held with the verifier it was read from, so
+# one verifier's reading is never another's. None outside a verdict.
+_MATH_DELEGATION: ContextVar[Optional[Tuple[Any, bool]]] = ContextVar("qwed_schema_math_delegation", default=None)
+
+
+def _reads_its_options_once(method):
+    """For SchemaVerifier.verify and verify_ucp_transaction: the verdict is
+    reached under one reading of ``enable_math_delegation``. A verdict
+    reached inside another (UCP's base check) keeps the outer reading."""
+
+    @wraps(method)
+    def verdict(self, *args, **kwargs):
+        reading = _MATH_DELEGATION.get()
+        if reading is not None and reading[0] is self:
+            return method(self, *args, **kwargs)
+        token = _MATH_DELEGATION.set((self, bool(self.enable_math_delegation)))
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            _MATH_DELEGATION.reset(token)
+
+    return verdict
 
 
 @dataclass
@@ -251,6 +279,29 @@ class SchemaVerifier:
         # current contents. Bounded: cleared when exceeding the budget.
         self._shape_cache: Dict[str, List[str]] = {}
     
+    def _options_evidence(self, strict: Any, currency: Any) -> Dict[str, Any]:
+        """The options a verdict was reached under, for its evidence (#785).
+        Each changes the verdict: ``strict`` whether a property the schema
+        does not name is refused, ``currency`` how a total is rounded, and
+        ``enable_math_delegation`` whether totals are checked at all. Each
+        is written as the checks read it: ``strict`` and
+        ``enable_math_delegation`` by their truth, and a ``currency`` that is
+        not text as none."""
+        return {
+            "strict": bool(strict),
+            "currency": currency if isinstance(currency, str) else None,
+            "enable_math_delegation": self._math_delegation(),
+        }
+
+    def _math_delegation(self) -> bool:
+        """Whether totals are checked: this verdict's one reading of
+        ``enable_math_delegation``, or the attribute outside a verdict."""
+        reading = _MATH_DELEGATION.get()
+        if reading is not None and reading[0] is self:
+            return reading[1]
+        return bool(self.enable_math_delegation)
+
+    @_reads_its_options_once
     def verify(
         self, 
         data: Any, 
@@ -372,6 +423,7 @@ class SchemaVerifier:
             "issues": serialized_issues,
             "paths_checked": stats["paths_checked"],
             "constraints_checked": stats["constraints_checked"],
+            **self._options_evidence(strict, currency),
         }
         try:
             proof_data = _evidence_proof_data(schema_evidence)
@@ -1212,7 +1264,7 @@ class SchemaVerifier:
                 self._validate_node(value, properties[key], prop_path, issues, stats, strict, currency)
                 
                 # Check for math delegation
-                if self.enable_math_delegation and key.lower() in self.MATH_FIELDS:
+                if self._math_delegation() and key.lower() in self.MATH_FIELDS:
                     self._check_math_field(key, value, data, prop_path, issues, stats, currency)
             
             elif strict and additional is False:
@@ -1436,6 +1488,7 @@ class SchemaVerifier:
                 )
             })
     
+    @_reads_its_options_once
     def verify_ucp_transaction(
         self,
         transaction: Dict[str, Any],
@@ -1552,7 +1605,8 @@ class SchemaVerifier:
                 "instance": transaction,
                 "verdict": "VALID" if is_valid else "INVALID",
                 "issues": issues,
-                "currency": effective_currency,
+                # As the base check above was run: not strict, in this currency.
+                **self._options_evidence(False, effective_currency),
             }
             proof_data = _evidence_proof_data(ucp_evidence)
         except ValueError as exc:

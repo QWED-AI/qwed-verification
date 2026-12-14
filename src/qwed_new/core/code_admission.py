@@ -488,6 +488,39 @@ _RECOMMENDATION = (
 _Finding = Tuple[str, str]
 
 
+def _name_text(name: Any) -> str:
+    """A configured name as the checks compare it. A member of a ``str``
+    enum compares and hashes as its value, so its value is the name: its
+    own ``str()`` may be the member's label (``Name.NP``), which the checks
+    never see.
+
+    A name that is not text is refused. It names no module and no variable,
+    and its ``str()`` need not be the same twice (a frozenset's order, an
+    object's address), so evidence that held it would not be deterministic.
+    """
+    if not isinstance(name, str):
+        raise TypeError("CodeVerifier's trusted_modules and bound_names must be text.")
+    return str.__str__(name)
+
+
+def configuration_evidence(trusted_modules: Iterable[Any], bound_names: Iterable[Any]) -> Dict[str, Any]:
+    """What a CodeVerifier's evidence says of its configuration (#785).
+
+    ``trusted_modules`` and ``bound_names`` change which code is admitted,
+    so a verdict reached with either is for other rules than the default
+    ones, and its ``proof_ref`` must not be the default's. Nothing is added
+    for the default configuration (neither given), so the evidence, and the
+    ``proof_ref``, of every verdict the server's routes return is as it was.
+    Otherwise both are named, each as a sorted list, under one key.
+    Raises TypeError for a name that is not text.
+    """
+    trusted = sorted({_name_text(name) for name in trusted_modules})
+    bound = sorted({_name_text(name) for name in bound_names})
+    if not trusted and not bound:
+        return {}
+    return {"configuration": {"trusted_modules": trusted, "bound_names": bound}}
+
+
 def findings(nodes: Iterable[ast.AST], trusted: FrozenSet[str] = frozenset()) -> List[Dict[str, Any]]:
     """CodeVerifier findings for what in ``nodes`` (every node of the
     module's AST) the lists do not admit: imports, module names and values,
