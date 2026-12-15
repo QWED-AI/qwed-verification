@@ -19,7 +19,9 @@ This admits no forgery. A reading is tried only against the hash the row
 already holds, and that hash is under the HMAC: nobody without the key can
 make a row whose hash matches any reading. Each reading is also strict:
 only a text a database writes for a value is read back as that value
-(``7`` is the number 7; ``07`` and ``7.00`` are not).
+(``7`` is the number 7; ``07`` and ``7.00`` are not). What it cannot tell
+apart is two databases' texts for the one value that was hashed: such a row
+verifies with either.
 
 What each database writes was read from SQLite 3.45 and from PostgreSQL 17
 with both drivers. They differ: 1e15 is ``1.0e+15``, ``1000000000000000.0``
@@ -29,6 +31,7 @@ and ``1e+15``.
 import math
 import re
 import sys
+from contextlib import closing
 from typing import Any, Callable, List, Optional
 
 # One value: an integer and a finite decimal, with no sign but "-" and no
@@ -44,10 +47,9 @@ _SQLITE_DIGITS = 15
 _FLOAT_DIGITS = 17
 # The largest floats, rounded by SQLite to a text past the last one.
 _SQLITE_LARGEST = f"{sys.float_info.max:.{_SQLITE_DIGITS}g}"
-# How many floats past a rounding tie SQLite was seen to round the other way
-# (over a million floats). More would read an edited last digit as genuine.
-_SQLITE_SLACK = 2
-_SQLITE_SLACK_FROM = 1e-310
+# How many floats past a rounding tie are put to SQLite itself: it was seen
+# to round up to two the other way, over a million floats.
+_PAST_A_TIE = 4
 # Longer text is not a number anyone sent: Python's own conversion, which
 # read the request, refuses an integer of more than 4300 digits. One more
 # character is for the sign.
@@ -149,24 +151,36 @@ def _rounded_away(text: str) -> List[float]:
     # No float is rounded to zero, and only the largest past the last one.
     if rounded == 0 or (math.isinf(rounded) and text.lstrip("-") != _SQLITE_LARGEST):
         return []
-    return _rounded_from(rounded, -math.inf) + _rounded_from(rounded, math.inf)
+    return _rounded_from(text, rounded, -math.inf) + _rounded_from(text, rounded, math.inf)
 
 
-def _rounded_from(rounded: float, direction: float) -> List[float]:
-    """The floats on one side of ``rounded`` that SQLite rounds to it."""
+def _rounded_from(text: str, rounded: float, direction: float) -> List[float]:
+    """The floats on one side of ``rounded`` that SQLite stores as ``text``:
+    those that round to it, and past the tie those SQLite says it does."""
     found: List[float] = []
     value = math.nextafter(rounded, direction)
     while math.isfinite(value) and float(f"{value:.{_SQLITE_DIGITS}g}") == rounded:
         found.append(value)
         value = math.nextafter(value, direction)
-    # And the next few: near a tie SQLite does not always round as Python
-    # does. Not next to zero, where floats are further apart than 15 digits
-    # tell.
-    for _ in range(_SQLITE_SLACK):
-        if math.isfinite(value) and abs(value) >= _SQLITE_SLACK_FROM:
-            found.append(value)
-            value = math.nextafter(value, direction)
-    return found
+    # Near a tie SQLite does not always round correctly. Being near is no
+    # evidence of that, so each of the next few is admitted only if SQLite
+    # writes exactly this text for it.
+    past: List[float] = []
+    while len(past) < _PAST_A_TIE and math.isfinite(value):
+        past.append(value)
+        value = math.nextafter(value, direction)
+    return found + [each for each, written in zip(past, _written_by_sqlite(past)) if written == text]
+
+
+def _written_by_sqlite(values: List[float]) -> List[Optional[str]]:
+    """The text the SQLite of this process stores for each float; None for
+    each when Python was built without it."""
+    try:
+        import sqlite3
+    except ImportError:
+        return [None] * len(values)
+    with closing(sqlite3.connect(":memory:")) as database:
+        return [database.execute("SELECT CAST(? AS TEXT)", (value,)).fetchone()[0] for value in values]
 
 
 # --------------------------------------------------------------------------

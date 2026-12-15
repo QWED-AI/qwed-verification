@@ -11,6 +11,7 @@ import json
 import math
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -250,6 +251,20 @@ def test_property_any_text_is_appended_and_verifies(query):
 # A chain that was already broken can be appended to again
 # ---------------------------------------------------------------------------
 
+def _sqlite_text(value):
+    """What SQLite itself stores for a value in a text column."""
+    with closing(sqlite3.connect(":memory:")) as database:
+        database.execute("CREATE TABLE log (query VARCHAR NOT NULL)")
+        database.execute("INSERT INTO log VALUES (?)", (value,))
+        return database.execute("SELECT query FROM log").fetchone()[0]
+
+
+def _is_stored_as(value, stored):
+    """A float is stored as this text: it is the float written, it rounds to
+    it correctly, or SQLite rounds it so."""
+    return float(stored) == value or float(f"{value:.15g}") == float(stored) or _sqlite_text(value) == stored
+
+
 def _write_as_before_the_fix(engine, sent, stored):
     """The row 17.0.1 and earlier wrote for a query that was not text: the
     hash covers what was sent, the column holds what the database made of
@@ -303,8 +318,6 @@ BROKEN = {
     "SQLite -0.0": (-0.0, "0.0"), "SQLite 1e15": (1e15, "1.0e+15"), "SQLite 1e-05": (1e-05, "1.0e-05"),
     "SQLite 1/3": (1 / 3, "0.333333333333333"), "SQLite 0.1 + 0.2": (0.1 + 0.2, "0.3"),
     "SQLite the largest": (sys.float_info.max, "1.79769313486232e+308"), "SQLite 1e999": (math.inf, "Inf"),
-    "SQLite a tie below 1e-308": (9.075190915881225e-309, "9.07519091588122e-309"),
-    "SQLite a tie near 1e-308": (1.906931491088565e-308, "1.90693149108856e-308"),
     "SQLite -1e999": (-math.inf, "-Inf"), "SQLite the smallest": (5e-324, "4.94065645841247e-324"),
 }
 
@@ -322,6 +335,43 @@ def test_a_chain_broken_before_the_fix_verifies_and_is_appended_to_again(client,
     assert client.post("/verify/math", json=VALID["/verify/math"]).status_code == 200
     trail = get_audit_logger().verify_audit_trail(ORG)
     assert (trail["valid"], trail["verified_entries"], trail["failed_entries"]) == (True, 4, [])
+
+
+# Floats next to a rounding tie, some of which SQLite 3.45 rounds the wrong way.
+TIES = [
+    9.075190915881225e-309, 1.906931491088565e-308, 1.829572012227465e-308, -1.931044395521795e-308,
+    -8.789944466400104e+237, 1.1453448442279648e+266, 9.096985375266046e+250, 4.4025313026706254e-128,
+    7397728558447245.0, 213399436976680.5, -4.4270954447254247e-218, 2.500000000000005, 2.5000000000000053,
+]
+
+
+@pytest.mark.parametrize("sent", TIES)
+def test_a_float_next_to_a_tie_verifies_as_sqlite_stored_it(isolated_audit_chain, sent):
+    _write_as_before_the_fix(isolated_audit_chain, sent, _sqlite_text(sent))
+
+    assert _all_valid(isolated_audit_chain) == [True]
+
+
+@pytest.mark.parametrize("sent", TIES)
+def test_a_float_next_to_a_tie_is_not_read_from_the_text_on_the_other_side(isolated_audit_chain, sent):
+    # CodeRabbit on the 17.0.2 release PR: 2.5000000000000053 is stored as
+    # 2.50000000000001, and was read back from "2.5" for being near it.
+    for other in {_sqlite_text(_steps(sent, count)) for count in range(-12, 13)}:
+        assert (sent in stored_query_readings(other)) == _is_stored_as(sent, other)
+
+
+def _steps(value, count):
+    for _ in range(abs(count)):
+        value = math.nextafter(value, math.copysign(math.inf, count))
+    return value
+
+
+def test_without_sqlite_only_correct_rounding_is_read(monkeypatch):
+    monkeypatch.setitem(sys.modules, "sqlite3", None)
+
+    found = stored_query_readings("0.333333333333333")
+
+    assert 1 / 3 in found and all(float(f"{each:.15g}") == 0.333333333333333 for each in found)
 
 
 def test_a_broken_row_holding_nan_verifies(isolated_audit_chain):
@@ -345,7 +395,7 @@ def test_a_long_number_that_fails_is_a_failed_row_not_an_error(isolated_audit_ch
     (True, "True"), (True, "TRUE"), (True, "t"), (True, "yes"), (False, "1"), (True, "0"),
     (2.5, "2.50"), (2.5, "2,5"), (2.5, "25e-1"), ([1], "[1]"), ([1], "{2}"), ([1], "{1"), ([1], "{1}}"),
     (1 / 3, "0.33333333333333"), (1 / 3, "0.333333333333334"), (0.1 + 0.2, "0.30"), (1e15, "1e15"), (1e15, "1.00e+15"),
-    (1e5, "1e+05"), (1e5, "1.0e+05"), (int("9" * 309), "9" * 308 + "8"), (math.inf, "inf"),
+    (2.5000000000000053, "2.5"), (1e5, "1e+05"), (1e5, "1.0e+05"), (int("9" * 309), "9" * 308 + "8"), (math.inf, "inf"),
     (sys.float_info.max, "1e+309"), (-sys.float_info.max, "-1e+400"), (sys.float_info.max, "1.8e+308"),
     (0.0, "1e-400"), (5e-324, "1e-400"), (0.0, "5e-324"), (-5e-324, "5e-324"), (0.0, "0." + "0" * 400 + "1"), (2.5, "2.50000000000000000001"),
     ([0.0], "{1e-400}"), ([2.5], "{2.50000000000000000001}"), ([1], "{1,}"), ([1], "{ 1}"), ([1, 2], "{2,1}"), ([[1]], "{1}"), ("7", "{7}"),
@@ -393,7 +443,7 @@ def test_what_a_stored_text_can_have_been(stored, readings):
     assert [r for r in found if isinstance(r, bool)] == [r for r in readings if isinstance(r, bool)]
     # The rest are the floats SQLite rounds to this text.
     extra = [r for r in found if not any(type(r) is type(known) and r == known for known in readings)]
-    assert all(isinstance(r, float) and math.isclose(r, float(stored), rel_tol=2e-14) for r in extra)
+    assert all(isinstance(r, float) and _is_stored_as(r, stored) for r in extra)
     assert len(found) <= 110
 
 
@@ -440,13 +490,13 @@ def test_property_a_value_written_exactly_reads_back_as_it(value):
 ))
 def test_property_what_sqlite_itself_stores_for_a_value_reads_back_as_it(value):
     # SQLite's own text, not Python's: it rounds a float to 15 digits.
-    with sqlite3.connect(":memory:") as database:
-        database.execute("CREATE TABLE log (query VARCHAR NOT NULL)")
-        database.execute("INSERT INTO log VALUES (?)", (value,))
-        stored = database.execute("SELECT query FROM log").fetchone()[0]
-    database.close()
+    stored = _sqlite_text(value)
 
-    assert repr(value) in [repr(reading) for reading in stored_query_readings(stored)]
+    readings = stored_query_readings(stored)
+
+    assert repr(value) in [repr(reading) for reading in readings]
+    # And nothing it would not store so.
+    assert all(_is_stored_as(reading, stored) for reading in readings if type(reading) is float and math.isfinite(reading))
 
 
 @settings(max_examples=200, deadline=None)
@@ -467,7 +517,7 @@ def test_property_a_reading_is_never_the_text_and_always_writes_back_to_it(store
         elif isinstance(reading, int):
             assert str(reading) == stored
         elif isinstance(reading, float) and math.isfinite(reading):
-            assert math.isclose(float(stored), reading, rel_tol=2e-14)
+            assert _is_stored_as(reading, stored)
 
 
 # ---------------------------------------------------------------------------

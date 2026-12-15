@@ -77,10 +77,15 @@ then. It affects the server from 8.0.0 to 17.0.1; upgrading is recommended.
     no repair to run.** Such a row is verified as the value its stored
     text came from (`7` as the number, `true` or `1` as the boolean,
     `{1,2}` as the list), against the hash it already holds, which is
-    under the HMAC; an edited row still fails. This covers every number and
-    boolean either database stored, with each one's own spelling: integers
-    of up to 4300 digits, and floats SQLite rounded to 15 digits (`1/3` as
-    `0.333333333333333`).
+    under the HMAC. This covers every number and boolean either database
+    stored, with each one's own spelling: integers of up to 4300 digits,
+    and floats SQLite rounded to 15 digits (`1/3` as `0.333333333333333`).
+  - **Edits this cannot detect.** In a row that was broken this way, a
+    change from one database's spelling of the hashed value to another's
+    still verifies: `0.333333333333333` to `0.3333333333333333` for `1/3`,
+    or `1` to `true`. A change to the text of another value fails. A row
+    whose `query` was text when it was written is not affected: any edit of
+    it fails.
   - **Not recovered**, all on PostgreSQL through `psycopg2`: a list that
     mixed text with numbers, a list that mixed an integer with a float
     written without its exponent (`[1, 1e100]`) or beside an infinity
