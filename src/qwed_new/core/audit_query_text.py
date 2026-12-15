@@ -17,27 +17,50 @@ carried a time zone (#380).
 
 This admits no forgery. A reading is tried only against the hash the row
 already holds, and that hash is under the HMAC: nobody without the key can
-make a row whose hash matches any reading. Each reading is also strict:
-only the one text a database writes for a value is read back as that value
-(``7`` is the number 7; ``07`` and ``7.00`` are not).
+make a row whose hash matches any reading. Each reading is also strict. The
+text is turned into a value, and the value is a reading only if the stored
+text is, character for character, what one of the databases writes for it
+(``7`` is the number 7; ``07`` and ``7.00`` are not). What it cannot tell
+apart is two databases' texts for the one value that was hashed: such a row
+verifies with either.
+
+What each database writes was read from SQLite 3.45 and 3.46 and from
+PostgreSQL 17 with both drivers. They differ: 1e15 is ``1.0e+15``,
+``1000000000000000.0`` (psycopg2, a numeric) and ``1e+15`` (psycopg 3, a
+float8).
 """
 
 import math
 import re
+from contextlib import closing
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Callable, List, Optional
 
-# One value: SQLite and PostgreSQL write an integer and a finite decimal
-# this way, with no sign but "-", no leading zero and no exponent.
-_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)")
-_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)\.(?:[0-9]*[1-9]|0)")
-# Longer text is not a number anyone sent: an integer literal over this
-# many digits is refused by Python's own conversion.
-_MAX_NUMBER_CHARS = 400
+# ASCII digits only: without the flag \d is also a digit of any other script,
+# which no database writes.
+_INTEGER = re.compile(r"-?(?:0|[1-9]\d*)", re.ASCII)
+# What may be a float's text. Whether it is one is decided by writing the
+# float again, not by this.
+_FLOAT = re.compile(r"-?\d+(?:\.\d+)?(?:e[+-]\d{2,3})?", re.ASCII)
+# The longest is that of a negative float just above zero, as a numeric.
+_MAX_FLOAT_CHARS = 400
+# SQLite writes a float rounded to this many digits.
+_SQLITE_DIGITS = 15
+# How many floats past a rounding tie are also put to SQLite: it was seen to
+# round up to two the other way, over a million floats.
+_PAST_A_TIE = 4
+# Longer text is not an integer anyone sent: Python's own conversion, which
+# read the request, refuses one of more than 4300 digits. One more character
+# is for the sign.
+_MAX_INTEGER_CHARS = 4301
 # PostgreSQL arrays have at most six dimensions.
 _MAX_ARRAY_DEPTH = 6
 _MAX_ARRAY_CHARS = 1_000_000
 
-_NOT_FINITE = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")}
+# json.loads reads NaN, Infinity and 1e999.
+_POSTGRESQL_NOT_FINITE = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")}
+_SQLITE_NOT_FINITE = {"Inf": float("inf"), "-Inf": float("-inf")}
 
 
 def stored_query_readings(stored: Any) -> List[Any]:
@@ -49,42 +72,139 @@ def stored_query_readings(stored: Any) -> List[Any]:
     number = _integer(stored)
     if number is not None:
         readings.append(number)
-        # A whole float is written without its fraction by PostgreSQL's
-        # numeric type when it was sent with an exponent.
-        readings.append(float(number))
-    fraction = _decimal(stored)
-    if fraction is not None:
-        readings.append(fraction)
+    real = _numeric(stored)
+    if real is None:
+        real = _float8(stored)
+    if real is not None:
+        readings.append(real)
+    readings.extend(value for value in _sqlite_floats(stored) if repr(value) != repr(real))
+    if stored == "0.0":  # psycopg2 sends -0.0 as a numeric, which has no -0
+        readings.append(-0.0)
     if stored in ("0", "1"):  # SQLite's booleans
         readings.append(stored == "1")
     if stored in ("true", "false"):  # PostgreSQL's
         readings.append(stored == "true")
-    if stored in _NOT_FINITE:  # PostgreSQL's; json.loads reads these names
-        readings.append(_NOT_FINITE[stored])
+    for names in (_POSTGRESQL_NOT_FINITE, _SQLITE_NOT_FINITE):
+        if stored in names:
+            readings.append(names[stored])
     readings.extend(_array_readings(stored))
     return readings
 
 
 def _integer(text: str) -> Optional[int]:
-    if len(text) > _MAX_NUMBER_CHARS or not _INTEGER.fullmatch(text) or text == "-0":
+    if len(text) > _MAX_INTEGER_CHARS or not _INTEGER.fullmatch(text) or text == "-0":
         return None
-    return int(text)
+    try:
+        return int(text)
+    except ValueError:  # over a lower limit set by PYTHONINTMAXSTRDIGITS
+        return None
 
 
-def _decimal(text: str) -> Optional[float]:
-    if len(text) > _MAX_NUMBER_CHARS:
+def _float(text: str) -> Optional[float]:
+    """The float nearest to a text that may be one's; infinite for a text
+    past the largest."""
+    if len(text) > _MAX_FLOAT_CHARS or not _FLOAT.fullmatch(text):
         return None
-    if _DECIMAL.fullmatch(text):
-        value = float(text)
-    else:
-        # The form Python and SQLite give a float that needs an exponent.
-        try:
-            value = float(text)
-        except ValueError:
-            return None
-        if repr(value) != text:
-            return None
-    return value if math.isfinite(value) else None
+    return float(text)
+
+
+def _finite(text: str) -> Optional[float]:
+    value = _float(text)
+    return value if value is not None and math.isfinite(value) else None
+
+
+def _numeric(text: str) -> Optional[float]:
+    """The finite float PostgreSQL stores as exactly ``text`` when it is sent
+    as a numeric, or None."""
+    value = _finite(text)
+    return value if value is not None and text == _numeric_text(value) else None
+
+
+def _float8(text: str) -> Optional[float]:
+    """The finite float PostgreSQL stores as exactly ``text`` when it is sent
+    as a float8, or None."""
+    value = _finite(text)
+    if value is None or text == _float8_text(Decimal(repr(value))):
+        return value
+    # The digits PostgreSQL writes are not always repr's. Looked at last, as
+    # it is the slowest and almost never needed.
+    return value if text == _float8_text(_float8_digits(value)) else None
+
+
+def _numeric_text(value: float) -> str:
+    """What PostgreSQL writes for a float sent as a numeric, as psycopg2 does:
+    the digits of its repr, never with an exponent."""
+    return "0.0" if value == 0 else format(Decimal(repr(value)), "f")
+
+
+def _float8_text(digits: Decimal) -> str:
+    """What PostgreSQL writes for a float8 of these digits."""
+    sign, figures, _ = digits.as_tuple()
+    if not digits:
+        return "-0" if sign else "0"
+    exponent = digits.adjusted()
+    if -4 <= exponent < 15:
+        plain = format(digits, "f")
+        return plain.rstrip("0").rstrip(".") if "." in plain else plain
+    written = "".join(map(str, figures)).rstrip("0")
+    fraction = f".{written[1:]}" if len(written) > 1 else ""
+    return f"{'-' if sign else ''}{written[0]}{fraction}e{exponent:+03d}"
+
+
+def _float8_digits(value: float) -> Decimal:
+    """The fewest digits that are nearer to ``value`` than to any other float.
+    ``repr`` also takes digits half way to the next float; PostgreSQL does
+    not, so it never writes fewer digits than ``repr``, and at most 17."""
+    shortest = Decimal(repr(value))
+    if value == 0:
+        return shortest
+    exact = Fraction(value)
+    gaps = [abs(Fraction(near) - exact) for near in (math.nextafter(value, -math.inf), math.nextafter(value, math.inf))
+            if math.isfinite(near)]
+    count = len(shortest.normalize().as_tuple().digits) - 1
+    digits = Decimal(f"{value:.{count}e}")
+    while count < 16 and abs(Fraction(digits) - exact) >= min(gaps) / 2:
+        count += 1
+        digits = Decimal(f"{value:.{count}e}")
+    return digits
+
+
+def _sqlite_floats(text: str) -> List[float]:
+    """Every float SQLite stores as exactly ``text``. It rounds a float to 15
+    digits, so 1/3 is stored as 0.333333333333333, which is another float:
+    up to about ninety share a text."""
+    nearest = _float(text)
+    if nearest is None:
+        return []
+    candidates = [nearest] if math.isfinite(nearest) else []
+    for direction in (-math.inf, math.inf):
+        candidates += _floats_rounded_to(nearest, direction)
+    # How a float is rounded near a tie is SQLite's own, so it is asked.
+    return [value for value, written in zip(candidates, _written_by_sqlite(candidates)) if written == text]
+
+
+def _floats_rounded_to(nearest: float, direction: float) -> List[float]:
+    """The floats on one side of ``nearest`` that round to it, and the next few."""
+    found: List[float] = []
+    past = 0
+    value = math.nextafter(nearest, direction)
+    while math.isfinite(value) and past < _PAST_A_TIE:
+        found.append(value)
+        if float(f"{value:.{_SQLITE_DIGITS}g}") != nearest:
+            past += 1
+        value = math.nextafter(value, direction)
+    return found
+
+
+def _written_by_sqlite(values: List[float]) -> List[Optional[str]]:
+    """The text the SQLite of this process stores for each float; None for
+    each when Python was built without it, and so cannot use one."""
+    try:
+        import sqlite3
+    except ImportError:
+        return [None] * len(values)
+    with closing(sqlite3.connect(":memory:")) as database:
+        return [database.execute("SELECT CAST(? AS TEXT)", (value,)).fetchone()[0] for value in values]
 
 
 # --------------------------------------------------------------------------
@@ -105,11 +225,14 @@ def _array_readings(stored: str) -> List[Any]:
     if end != len(stored):
         return []
     readings = []
-    # An array holds one type. Which one cannot be read from the text
-    # ("{1}" is the list [1] and the list ["1"]), so each is a reading:
-    # numbers as they are written (1 an integer, 2.5 a float, as in a list
-    # that held both), numbers all as floats, booleans, and text.
-    for convert in (_as_number, _as_decimal, _as_boolean, _as_text):
+    # An array holds one type, so all of it is read as one: numerics, float8,
+    # booleans or text. Which one cannot be told from the text ("{1}" is the
+    # list [1] and the list ["1"]), so each that fits is a reading, and of
+    # numbers also the list that held integers beside floats.
+    converters = [_as_number, _as_numeric, _as_float8, _as_boolean, _as_text]
+    if "NaN" in stored or "Infinity" in stored:
+        converters.insert(2, _as_number_beside_not_finite)
+    for convert in converters:
         try:
             reading = _convert(parsed, convert)
         except _NotAnArray:
@@ -158,21 +281,18 @@ def _parse_array(text: str, at: int, depth: int):
 
 
 def _parse_quoted(text: str, at: int):
+    start = at
     out = []
     at += 1
-    while at < len(text):
-        char = text[at]
-        if char == "\\":
-            if at + 1 >= len(text):
-                raise _NotAnArray
-            out.append(text[at + 1])
-            at += 2
-        elif char == '"':
-            return ("".join(out), True), at + 1
-        else:
-            out.append(char)
+    while at < len(text) and text[at] != '"':
+        if text[at] == "\\":
             at += 1
-    raise _NotAnArray
+        out.append(text[at:at + 1])
+        at += 1
+    value = "".join(out)
+    if text[start:at + 1] != _array_element(value):
+        raise _NotAnArray
+    return (value, True), at + 1
 
 
 def _parse_bare(text: str, at: int):
@@ -180,10 +300,17 @@ def _parse_bare(text: str, at: int):
     while at < len(text) and text[at] not in ',{}"\\':
         at += 1
     token = text[start:at]
-    # PostgreSQL quotes an element that is empty, has a space, or reads as NULL.
-    if not token or token != token.strip():
+    if token != "NULL" and token != _array_element(token):
         raise _NotAnArray
     return (token, False), at
+
+
+def _array_element(value: str) -> str:
+    """What PostgreSQL writes for a text in an array: quoted only where it is
+    empty, reads as NULL, or has a space or a character arrays use."""
+    if value and value.upper() != "NULL" and not any(char in '{},"\\ \t\n\r\v\f' for char in value):
+        return value
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _convert(parsed: Any, convert: Callable[[str, bool], Any]) -> Any:
@@ -196,25 +323,34 @@ def _convert(parsed: Any, convert: Callable[[str, bool], Any]) -> Any:
 
 
 def _as_number(token: str, quoted: bool) -> Any:
-    if quoted:
-        raise _NotAnArray
-    value = _integer(token)
-    if value is None:
-        value = _decimal(token)
-    if value is None:
-        raise _NotAnArray
-    return value
+    """In an array of numerics, with each integer an integer."""
+    value = None if quoted else _integer(token)
+    return _as_numeric(token, quoted) if value is None else value
 
 
-def _as_decimal(token: str, quoted: bool) -> float:
-    if quoted:
-        raise _NotAnArray
-    value = _decimal(token)
+def _as_numeric(token: str, quoted: bool) -> float:
+    """In an array of numerics, with each element a float."""
+    return _element(None if quoted else _numeric(token))
+
+
+def _as_float8(token: str, quoted: bool) -> float:
+    """In an array of float8, with each element a float."""
+    if not quoted and token in _POSTGRESQL_NOT_FINITE:
+        return _POSTGRESQL_NOT_FINITE[token]
+    return _element(None if quoted else _float8(token))
+
+
+def _as_number_beside_not_finite(token: str, quoted: bool) -> Any:
+    """In an array of float8, with each integer an integer: psycopg2 sends
+    such a list as float8 when it holds a NaN or an infinity."""
+    value = _as_float8(token, quoted)
+    number = _integer(token)
+    return value if number is None else number
+
+
+def _element(value: Optional[float]) -> float:
     if value is None:
-        whole = _integer(token)
-        if whole is None:
-            raise _NotAnArray
-        value = float(whole)
+        raise _NotAnArray
     return value
 
 

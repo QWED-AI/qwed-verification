@@ -8,23 +8,65 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [17.0.2] - 2026-12-15
+
+A patch release. It fixes one advisory found in the project's own review:
+one authenticated request with a number or a boolean where the statement to
+verify belongs (on PostgreSQL also a list) broke its organisation's audit
+chain, and every later verification of that organisation was answered 500.
+Such a request is now answered 400, and a chain that was broken this way
+works again after upgrading, but for the few cases the entry below names.
+Read "Upgrading to 17.0.2" below. No verdict on a statement that is text
+changes, and no `proof_ref` changes. The soundness eval has 207
+known-answer claims, 0 accepted wrongly.
+
+### Upgrading to 17.0.2
+
+- **From 17.0.1:** nothing to change if you send statements as text. There
+  is no database change and no token format change.
+- **Send the statement as text.** A number, a boolean, a list or an object
+  as the `expression` of `/verify/math`, the `code` of `/verify/code`, the
+  `query` or `schema_ddl` of `/verify/sql`, or the `claim` or `context` of
+  `/verify/fact` is answered 400. A number or `true` as the statement was
+  answered 200 with `BLOCKED` before. One `/verify/batch` item whose `query`
+  is not text, or of an unknown `type`, refuses the whole batch. The
+  `context` of `/verify/math` is still an object, under the rule of 17.0.0
+  (#783).
+- **If an organisation is answered 500, "audit persistence failed", for
+  this reason:** upgrade every replica that shares the database. There is
+  no repair to run. A replica still on 17.0.1 or earlier keeps refusing
+  while the broken row is the newest in the chain, and can write another.
+  An organisation whose broken row is one of the few cases named at the end
+  of the entry below is still answered 500 after upgrading, and QWED has no
+  tool that repairs it.
+- **From 16.0.0 or earlier:** "Upgrading to 17.0.0", below, applies as it
+  is written. Install 17.0.2 where it says 17.0.0.
+- **Go:** `go get github.com/QWED-AI/qwed-verification/sdk-go/v17@v17.0.2`.
+- **GitHub Action:** pin `QWED-AI/qwed-verification@v17.0.2`.
+
 ### Security fixes (advisories)
 
+One advisory, found in the project's own review. It is published on the
+repository Security tab once 17.0.2 is on PyPI, so its link opens from
+then. It affects the server from 8.0.0 to 17.0.1; upgrading is recommended.
+
 - **A statement that is not text no longer breaks an organisation's audit
-  chain (GHSA-j4mp-cg2p-3fpf, medium).** `/verify/math`, `/verify/code`,
-  `/verify/sql`, `/verify/fact` and `/verify/batch` took the statement to
-  verify from a plain object, so a number or a boolean could be sent there
-  (on PostgreSQL also a list). The audit entry's hash covered that value;
-  the text column stored its text. The row never verified again, and as
-  the logger checks the chain's newest entry before each append, every
-  later verification of that organisation was answered 500, "audit
-  persistence failed", also after a restart. It needed one request with a
-  valid API key. No verdict was forged; other organisations were not
-  affected.
+  chain
+  ([GHSA-j4mp-cg2p-3fpf](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-j4mp-cg2p-3fpf),
+  medium).** `/verify/math`, `/verify/code`, `/verify/sql`, `/verify/fact`
+  and `/verify/batch` took the statement to verify from a plain object, so
+  a number or a boolean could be sent there (on PostgreSQL also a list). The
+  audit entry's hash covered that value; the text column stored its text.
+  The row never verified again, and as the logger checks the chain's newest
+  entry before each append, every later verification of that organisation
+  was answered 500, "audit persistence failed", also after a restart. It
+  needed one request with a valid API key. No verdict was forged; other
+  organisations were not affected.
   - These routes answer 400, "'<field>' must be text", for a statement
-    that is not text (`expression`, `code`, `query`, `schema_ddl`, `claim`,
-    `context`), and `/verify/batch` answers 400 for an item whose `query`
-    is not text. A missing, null or empty one is answered as before.
+    that is not text (`expression`, `code`, `query`, `schema_ddl`, and the
+    `claim` and `context` of `/verify/fact`), and `/verify/batch` answers
+    400 for an item whose `query` is not text. A missing, null or empty one
+    is answered as before.
   - `/verify/batch` also answers 400 for an item of no known `type`; it
     was a 500.
   - The audit logger refuses a `query` or model output that is not text,
@@ -35,9 +77,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     no repair to run.** Such a row is verified as the value its stored
     text came from (`7` as the number, `true` or `1` as the boolean,
     `{1,2}` as the list), against the hash it already holds, which is
-    under the HMAC; an edited row still fails. One case is not recovered:
-    a list that held both an integer and a float PostgreSQL wrote without
-    its exponent.
+    under the HMAC. This covers every number and boolean either database
+    stored, with each one's own spelling: integers of up to 4300 digits,
+    and floats SQLite rounded to 15 digits (`1/3` as `0.333333333333333`).
+  - **Edits this cannot detect.** In a row that was broken this way, a
+    change from one database's spelling of the hashed value to another's
+    still verifies: `0.333333333333333` to `0.3333333333333333` for `1/3`,
+    or `1` to `true`. Any other change fails: the text must be, character
+    for character, what SQLite or PostgreSQL writes for that value. A row
+    whose `query` was text when it was written is not affected: any edit of
+    it fails.
+  - **Not recovered**, all on PostgreSQL through `psycopg2`: a list that
+    mixed text with numbers, a list that mixed an integer with a float
+    written without its exponent (`[1, 1e100]`) or beside an infinity
+    (`[1, 2.0, Infinity]`), and a list that held `-0.0`. Their text does
+    not say which value was sent.
+  - **Two conditions.** An integer with more digits than
+    `PYTHONINTMAXSTRDIGITS` allows is not read: if you set it below 4300,
+    raise it. And SQLite's versions do not all round alike: a float next to
+    a rounding tie (about one in 200) may not verify if SQLite was upgraded
+    after the row was written.
+  - Regression tests: `tests/test_ghsa_j4mp_audit_query_text.py`.
 
 ## [17.0.1] - 2026-12-15
 

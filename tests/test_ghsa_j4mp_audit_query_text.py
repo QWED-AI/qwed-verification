@@ -9,7 +9,13 @@ verification was answered 500.
 
 import json
 import math
+import re
+import sqlite3
+import sys
+import time
+from contextlib import closing
 from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -248,6 +254,25 @@ def test_property_any_text_is_appended_and_verifies(query):
 # A chain that was already broken can be appended to again
 # ---------------------------------------------------------------------------
 
+def _sqlite_text(value):
+    """What SQLite itself stores for a value in a text column."""
+    with closing(sqlite3.connect(":memory:")) as database:
+        database.execute("CREATE TABLE log (query VARCHAR NOT NULL)")
+        database.execute("INSERT INTO log VALUES (?)", (value,))
+        return database.execute("SELECT query FROM log").fetchone()[0]
+
+
+def _is_stored_as(value, stored):
+    """A database stores a float as exactly this text: SQLite when asked,
+    PostgreSQL as a numeric of its repr, or as a float8."""
+    numeric = "0.0" if value == 0 else format(Decimal(repr(value)), "f")
+    mantissa, _, exponent = repr(value).partition("e")
+    float8 = {f"{mantissa}e{exponent}", mantissa.removesuffix(".0") if not exponent else None}
+    if 1e15 <= abs(value) < 1e16:
+        float8 = {f"{value:.16e}", re.sub(r"\.?0+e", "e", f"{value:.15e}")}
+    return stored in {_sqlite_text(value), numeric} | float8
+
+
 def _write_as_before_the_fix(engine, sent, stored):
     """The row 17.0.1 and earlier wrote for a query that was not text: the
     hash covers what was sent, the column holds what the database made of
@@ -287,6 +312,25 @@ BROKEN = {
     "PostgreSQL [1, 2.5]": ([1, 2.5], "{1,2.5}"), "PostgreSQL [1e100]": ([1e100], "{1" + "0" * 100 + "}"),
     "PostgreSQL 10**30": (10**30, "1" + "0" * 30), "PostgreSQL 1e100": (1e100, "1" + "0" * 100),
     "PostgreSQL 7.0": (7.0, "7.0"), "PostgreSQL Infinity": (math.inf, "Infinity"),
+    # An integer larger than any float, up to the 4300 digits Python reads
+    # (CodeRabbit on the 17.0.2 release PR).
+    "PostgreSQL 308 digits": (int("9" * 308), "9" * 308), "PostgreSQL 309 digits": (int("9" * 309), "9" * 309),
+    "PostgreSQL 400 digits": (int("9" * 400), "9" * 400), "PostgreSQL 401 digits": (int("9" * 401), "9" * 401),
+    "PostgreSQL -400 digits": (-int("9" * 400), "-" + "9" * 400),
+    "PostgreSQL 4300 digits": (int("9" * 4300), "9" * 4300), "PostgreSQL -4300 digits": (-int("9" * 4300), "-" + "9" * 4300),
+    "PostgreSQL [309 digits]": ([1, int("9" * 309)], "{1," + "9" * 309 + "}"),
+    "PostgreSQL [4300 digits]": ([int("9" * 4300)], "{" + "9" * 4300 + "}"),
+    # psycopg 3 sends a float as float8, psycopg2 as a decimal.
+    "float8 1e15": (1e15, "1e+15"), "float8 -0.0": (-0.0, "-0"), "float8 [1e15, 2.5]": ([1e15, 2.5], "{1e+15,2.5}"),
+    "float8 [1e15, 1e15]": ([1e15, 1e15], "{1e+15,1e+15}"), "PostgreSQL [1e15, 1e15]": ([1e15, 1e15], "{1000000000000000.0,1000000000000000.0}"),
+    "float8 [1e-05]": ([1e-05, 7.0], "{1e-05,7}"), "PostgreSQL [1, 2.5, Infinity]": ([1, 2.5, math.inf], "{1,2.5,Infinity}"),
+    "float8 [1.0, Infinity]": ([1.0, math.inf], "{1,Infinity}"), "PostgreSQL [1, -Infinity]": ([1, -math.inf], "{1,-Infinity}"),
+    # Half way to the next float: repr takes 4.6169873320282e+17, PostgreSQL does not.
+    "float8 not repr's digits": (4.6169873320282e17, "4.6169873320281997e+17"),
+    "SQLite -0.0": (-0.0, "0.0"), "SQLite 1e15": (1e15, "1.0e+15"), "SQLite 1e-05": (1e-05, "1.0e-05"),
+    "SQLite 1/3": (1 / 3, "0.333333333333333"), "SQLite 0.1 + 0.2": (0.1 + 0.2, "0.3"),
+    "SQLite the largest": (sys.float_info.max, "1.79769313486232e+308"), "SQLite 1e999": (math.inf, "Inf"),
+    "SQLite -1e999": (-math.inf, "-Inf"), "SQLite the smallest": (5e-324, "4.94065645841247e-324"),
 }
 
 
@@ -305,17 +349,96 @@ def test_a_chain_broken_before_the_fix_verifies_and_is_appended_to_again(client,
     assert (trail["valid"], trail["verified_entries"], trail["failed_entries"]) == (True, 4, [])
 
 
-def test_a_broken_row_holding_nan_verifies(isolated_audit_chain):
-    _write_as_before_the_fix(isolated_audit_chain, math.nan, "NaN")
+# Floats next to a rounding tie, some of which SQLite 3.45 rounds the wrong way.
+TIES = [
+    9.075190915881225e-309, 1.906931491088565e-308, 1.829572012227465e-308, -1.931044395521795e-308,
+    -8.789944466400104e+237, 1.1453448442279648e+266, 9.096985375266046e+250, 4.4025313026706254e-128,
+    7397728558447245.0, 213399436976680.5, -108150571773686.5, -4.4270954447254247e-218, 2.500000000000005, 2.5000000000000053,
+]
+
+
+@pytest.mark.parametrize("sent", TIES)
+def test_a_float_next_to_a_tie_verifies_as_sqlite_stored_it(isolated_audit_chain, sent):
+    _write_as_before_the_fix(isolated_audit_chain, sent, _sqlite_text(sent))
 
     assert _all_valid(isolated_audit_chain) == [True]
+
+
+@pytest.mark.parametrize("sent", TIES)
+def test_a_float_next_to_a_tie_is_not_read_from_the_text_on_the_other_side(sent):
+    # CodeRabbit on the 17.0.2 release PR: 2.5000000000000053 is stored as
+    # 2.50000000000001, and was read back from "2.5" for being near it; and
+    # -108150571773686.5 from the text correct rounding gives, not SQLite's.
+    for other in {_sqlite_text(_steps(sent, count)) for count in range(-12, 13)}:
+        assert (sent in stored_query_readings(other)) == _is_stored_as(sent, other)
+
+
+def _steps(value, count):
+    for _ in range(abs(count)):
+        value = math.nextafter(value, math.copysign(math.inf, count))
+    return value
+
+
+@pytest.mark.skipif(not hasattr(sys, "set_int_max_str_digits"), reason="Python 3.10.0 to 3.10.6 has no digit limit")
+def test_an_integer_over_a_lower_digit_limit_is_not_read_and_not_an_error():
+    limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        assert stored_query_readings("9" * 641) == []
+        assert stored_query_readings("9" * 640) == [int("9" * 640)]
+    finally:
+        sys.set_int_max_str_digits(limit)
+
+
+def test_a_long_list_of_the_slowest_floats_is_read_in_time():
+    started = time.perf_counter()
+
+    assert len(stored_query_readings("{" + ",".join(["4.6169873320281997e+17"] * 20_000) + "}")) == 2
+    assert time.perf_counter() - started < 20
+
+
+def test_without_sqlite_only_postgresqls_texts_are_read(monkeypatch):
+    monkeypatch.setitem(sys.modules, "sqlite3", None)
+
+    assert stored_query_readings("0.333333333333333") == [0.333333333333333]
+    assert stored_query_readings("1.0e+15") == []
+
+
+def test_a_broken_row_holding_nan_verifies(isolated_audit_chain):
+    _write_as_before_the_fix(isolated_audit_chain, math.nan, "NaN")
+    _write_as_before_the_fix(isolated_audit_chain, [2.5, math.nan], "{2.5,NaN}")
+
+    assert _all_valid(isolated_audit_chain) == [True, True]
+
+
+@pytest.mark.parametrize("digits", [309, 400, 4300, 4301, 100_000])
+def test_a_long_number_that_fails_is_a_failed_row_not_an_error(isolated_audit_chain, digits):
+    # Reading one as a float raised OverflowError out of the verification.
+    _write_as_before_the_fix(isolated_audit_chain, 7, "9" * digits)
+
+    assert _all_valid(isolated_audit_chain) == [False]
+    assert get_audit_logger().verify_audit_trail(ORG)["valid"] is False
 
 
 @pytest.mark.parametrize("sent, stored", [
     (7, "8"), (7, "07"), (7, "7.0"), (7, " 7"), (7, "7 "), (7, "+7"), (7, "\uff17"), (7, "seven"), (7, ""),
     (True, "True"), (True, "TRUE"), (True, "t"), (True, "yes"), (False, "1"), (True, "0"),
     (2.5, "2.50"), (2.5, "2,5"), (2.5, "25e-1"), ([1], "[1]"), ([1], "{2}"), ([1], "{1"), ([1], "{1}}"),
-    ([1], "{1,}"), ([1], "{ 1}"), ([1, 2], "{2,1}"), ([[1]], "{1}"), ("7", "{7}"),
+    (1 / 3, "0.33333333333333"), (1 / 3, "0.333333333333334"), (0.1 + 0.2, "0.30"), (1e15, "1e15"), (1e15, "1.00e+15"),
+    (2.5000000000000053, "2.5"),
+    # CodeRabbit: a text that only rounds to the value, and is no database's for it.
+    (1e100, "1.0000000000000001e+100"), ([1e100], "{1.0000000000000001e+100}"), (2.5, "2.5000000000000001"),
+    (1e19, "10000000000000000001"), ([1e19, 2.5], "{10000000000000000001,2.5}"), (1e100, "1" + "0" * 99 + "1"),
+    (1e15, "1.0e+015"), (-0.0, "-0.0"), (7.0, "7.00"), ([1.0, math.inf], "{1,Inf}"),
+    # CodeRabbit: a list is sent in one type, so its text is not half one spelling and half another.
+    ([1e15, 1e15], "{1e+15,1000000000000000.0}"), ([1.0, 2.5], "{1,2.50}"), ([1.0, 1.0], "{1,1.0}"), ([1e-05, 1e-05], "{1e-05,0.00001}"),
+    ([1, 1e-05], "{1,1e-05}"), ([1e100, math.inf], "{1" + "0" * 100 + ",Infinity}"), ([7.0, math.nan], "{7.0,NaN}"), ([[1e15], [1e15]], "{{1e+15},{1000000000000000.0}}"),
+    # A list's text, quoted or escaped as PostgreSQL does not.
+    (["a"], '{"a"}'), (["a"], '{"\\a"}'), (["a b"], "{a b}"), (["null"], "{null}"), (["1"], '{"1"}'), ([None], '{"NULL"}'),
+    (1e5, "1e+05"), (1e5, "1.0e+05"), (int("9" * 309), "9" * 308 + "8"), (math.inf, "inf"),
+    (sys.float_info.max, "1e+309"), (-sys.float_info.max, "-1e+400"), (sys.float_info.max, "1.8e+308"),
+    (0.0, "1e-400"), (5e-324, "1e-400"), (0.0, "5e-324"), (-5e-324, "5e-324"), (0.0, "0." + "0" * 400 + "1"), (2.5, "2.50000000000000000001"),
+    ([0.0], "{1e-400}"), ([2.5], "{2.50000000000000000001}"), ([1], "{1,}"), ([1], "{ 1}"), ([1, 2], "{2,1}"), ([[1]], "{1}"), ("7", "{7}"),
 ], ids=repr)
 def test_a_row_whose_text_was_changed_still_fails(isolated_audit_chain, sent, stored):
     # The readings are of the one text a database writes for a value, and
@@ -354,15 +477,25 @@ def test_a_row_written_as_text_cannot_be_reread_into_another_row(isolated_audit_
     ("Infinity", [math.inf]), ("-Infinity", [-math.inf]),
 ])
 def test_what_a_stored_text_can_have_been(stored, readings):
-    assert stored_query_readings(stored) == readings
+    found = stored_query_readings(stored)
+
+    assert found[:len([r for r in readings if not isinstance(r, bool)])] == [r for r in readings if not isinstance(r, bool)]
+    assert [r for r in found if isinstance(r, bool)] == [r for r in readings if isinstance(r, bool)]
+    # The rest are the floats SQLite rounds to this text.
+    extra = [r for r in found if not any(type(r) is type(known) and r == known for known in readings)]
+    assert all(isinstance(r, float) and _is_stored_as(r, stored) for r in extra)
+    assert len(found) <= 110
 
 
 @pytest.mark.parametrize("stored", [
-    "", " ", "hello", "SELECT 1", "2 + 2 = 4", "07", "+7", "-0", "7.", ".5", "7.00", "0x10", "1_000", "\uff11", "\u0667",
+    "", " ", "hello", "SELECT 1", "2 + 2 = 4", "07", "+7", "-00", "7.", ".5", "7.00", "0x10", "1_000", "\uff11", "\u0667",
     " 7", "7 ", "7\n", "\t7", "7\u200b", "7\u00a0", "True", "TRUE", "False", "t", "f", "yes", "null", "None", "nan",
-    "NAN", "inf", "infinity", "1e5", "1E+100", "1e+0100", "{", "}", "{1", "1}", "{1}}", "{{1}", "{1,}", "{,1}",
+    "NAN", "inf", "infinity", "1e5", "1E+100", "1e+0100", "1e+05", "1.0e-04", "1.00e+15", "10e+15", "INF", "+Inf", "1e+309", "-1e+400", "2e+308", "9e+999", "1.8e+308", "1e-400", "-9e-999", "1e-324",
+    "0." + "0" * 400 + "1", "2.50000000000000000001", "9" * 310 + ".5", "{", "}", "{1", "1}", "{1}}", "{{1}", "{1,}", "{,1}",
     "{1,,2}", "{ 1}", "{1 }", "{1, 2}", '{"a}', '{a"b}', "{a\\}", "{{{{{{{1}}}}}}}", "[1]", "(1)", "{1}\n", " {1}",
-    "9" * 401,
+    "9" * 4301, "-" + "9" * 4301,
+    # A digit of another script in each place a digit is read.
+    "1\uff12", "1\u0667", "1\uff12.5", "2.\uff155", "2.\u06675", "1.\uff155e+15", "1.5e+1\uff15", "1.5e+\u0661\u0665",
 ], ids=repr)
 def test_text_that_no_database_writes_for_a_value_has_no_reading(stored):
     assert stored_query_readings(stored) == []
@@ -383,12 +516,37 @@ def test_a_long_array_is_read_in_time_and_a_longer_one_is_not_read():
     st.integers(min_value=-10**40, max_value=10**40), st.booleans(),
     st.floats(allow_nan=False, allow_infinity=False),
 ))
-def test_property_what_sqlite_stores_for_a_value_reads_back_as_it(value):
+def test_property_a_value_written_exactly_reads_back_as_it(value):
     stored = str(int(value)) if isinstance(value, bool) else repr(value)
+    if stored == "-0.0":  # no database writes this one
+        stored = "-0"
 
     readings = stored_query_readings(stored)
 
     assert any(type(reading) is type(value) and reading == value for reading in readings)
+
+
+@settings(max_examples=500, deadline=None)
+@given(value=st.one_of(
+    st.integers(min_value=-2**63, max_value=2**63 - 1), st.booleans(), st.floats(allow_nan=False),
+))
+def test_property_what_sqlite_itself_stores_for_a_value_reads_back_as_it(value):
+    # SQLite's own text, not Python's: it rounds a float to 15 digits.
+    stored = _sqlite_text(value)
+
+    readings = stored_query_readings(stored)
+
+    assert repr(value) in [repr(reading) for reading in readings]
+    # And nothing it would not store so.
+    assert all(_is_stored_as(reading, stored) for reading in readings if type(reading) is float and math.isfinite(reading))
+
+
+@settings(max_examples=200, deadline=None)
+@given(value=st.integers(min_value=-10**4299, max_value=10**4299), alone=st.booleans())
+def test_property_an_integer_of_any_length_reads_back_as_it(value, alone):
+    stored = str(value) if alone else "{1," + str(value) + "}"
+
+    assert (value if alone else [1, value]) in stored_query_readings(stored)
 
 
 @settings(max_examples=300, deadline=None)
@@ -401,7 +559,7 @@ def test_property_a_reading_is_never_the_text_and_always_writes_back_to_it(store
         elif isinstance(reading, int):
             assert str(reading) == stored
         elif isinstance(reading, float) and math.isfinite(reading):
-            assert float(stored) == reading
+            assert _is_stored_as(reading, stored)
 
 
 # ---------------------------------------------------------------------------
