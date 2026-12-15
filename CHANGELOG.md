@@ -15,7 +15,7 @@ one authenticated request with a number or a boolean where the statement to
 verify belongs (on PostgreSQL also a list) broke its organisation's audit
 chain, and every later verification of that organisation was answered 500.
 Such a request is now answered 400, and a chain that was broken this way
-works again after upgrading, but for a few unusual lists on PostgreSQL.
+works again after upgrading, but for the few cases the entry below names.
 Read "Upgrading to 17.0.2" below. No verdict on a statement that is text
 changes, and no `proof_ref` changes. The soundness eval has 207
 known-answer claims, 0 accepted wrongly.
@@ -36,7 +36,7 @@ known-answer claims, 0 accepted wrongly.
   this reason:** upgrade every replica that shares the database. There is
   no repair to run. A replica still on 17.0.1 or earlier keeps refusing
   while the broken row is the newest in the chain, and can write another.
-  An organisation whose broken row holds one of the lists named at the end
+  An organisation whose broken row is one of the few cases named at the end
   of the entry below is still answered 500 after upgrading, and QWED has no
   tool that repairs it.
 - **From 16.0.0 or earlier:** "Upgrading to 17.0.0", below, applies as it

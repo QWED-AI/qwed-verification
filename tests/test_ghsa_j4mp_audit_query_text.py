@@ -12,6 +12,7 @@ import math
 import re
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -322,6 +323,8 @@ BROKEN = {
     # psycopg 3 sends a float as float8, psycopg2 as a decimal.
     "float8 1e15": (1e15, "1e+15"), "float8 -0.0": (-0.0, "-0"), "float8 [1e15, 2.5]": ([1e15, 2.5], "{1e+15,2.5}"),
     "float8 [1.0, Infinity]": ([1.0, math.inf], "{1,Infinity}"), "PostgreSQL [1, -Infinity]": ([1, -math.inf], "{1,-Infinity}"),
+    # Half way to the next float: repr takes 4.6169873320282e+17, PostgreSQL does not.
+    "float8 not repr's digits": (4.6169873320282e17, "4.6169873320281997e+17"),
     "SQLite -0.0": (-0.0, "0.0"), "SQLite 1e15": (1e15, "1.0e+15"), "SQLite 1e-05": (1e-05, "1.0e-05"),
     "SQLite 1/3": (1 / 3, "0.333333333333333"), "SQLite 0.1 + 0.2": (0.1 + 0.2, "0.3"),
     "SQLite the largest": (sys.float_info.max, "1.79769313486232e+308"), "SQLite 1e999": (math.inf, "Inf"),
@@ -372,6 +375,23 @@ def _steps(value, count):
     for _ in range(abs(count)):
         value = math.nextafter(value, math.copysign(math.inf, count))
     return value
+
+
+def test_an_integer_over_a_lower_digit_limit_is_not_read_and_not_an_error():
+    limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        assert stored_query_readings("9" * 641) == []
+        assert stored_query_readings("9" * 640) == [int("9" * 640)]
+    finally:
+        sys.set_int_max_str_digits(limit)
+
+
+def test_a_long_list_of_the_slowest_floats_is_read_in_time():
+    started = time.perf_counter()
+
+    assert len(stored_query_readings("{" + ",".join(["4.6169873320281997e+17"] * 20_000) + "}")) == 2
+    assert time.perf_counter() - started < 20
 
 
 def test_without_sqlite_only_postgresqls_texts_are_read(monkeypatch):

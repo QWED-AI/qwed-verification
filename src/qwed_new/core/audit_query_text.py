@@ -141,17 +141,19 @@ def _float8_text(digits: Decimal) -> str:
 def _float8_digits(value: float) -> Decimal:
     """The fewest digits that are nearer to ``value`` than to any other float.
     ``repr`` also takes digits half way to the next float; PostgreSQL does
-    not."""
+    not, so it never writes fewer digits than ``repr``, and at most 17."""
+    shortest = Decimal(repr(value))
     if value == 0:
-        return Decimal(repr(value))
+        return shortest
     exact = Fraction(value)
     gaps = [abs(Fraction(near) - exact) for near in (math.nextafter(value, -math.inf), math.nextafter(value, math.inf))
             if math.isfinite(near)]
-    for count in range(17):
+    count = len(shortest.normalize().as_tuple().digits) - 1
+    digits = Decimal(f"{value:.{count}e}")
+    while count < 16 and abs(Fraction(digits) - exact) >= min(gaps) / 2:
+        count += 1
         digits = Decimal(f"{value:.{count}e}")
-        if abs(Fraction(digits) - exact) < min(gaps) / 2:
-            return digits
-    return Decimal(repr(value))
+    return digits
 
 
 def _sqlite_floats(text: str) -> List[float]:
