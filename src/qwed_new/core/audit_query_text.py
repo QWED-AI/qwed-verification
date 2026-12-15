@@ -32,11 +32,12 @@ import sys
 from typing import Any, Callable, List, Optional
 
 # One value: an integer and a finite decimal, with no sign but "-" and no
-# leading zero.
-_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)")
-_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)\.(?:[0-9]*[1-9]|0)")
+# leading zero. ASCII digits only: without the flag \d is also a digit of any
+# other script, which no database writes.
+_INTEGER = re.compile(r"-?(?:0|[1-9]\d*)", re.ASCII)
+_DECIMAL = re.compile(r"-?(?:0|[1-9]\d*)\.(?:\d*[1-9]|0)", re.ASCII)
 # A float that needs an exponent: SQLite writes 1.0e+15, PostgreSQL 1e+15.
-_EXPONENT = re.compile(r"-?[1-9](?:\.(?:[0-9]{0,15}[1-9]|0))?e([+-][0-9]{2,3})")
+_EXPONENT = re.compile(r"-?[1-9](?:\.(?:\d{0,15}[1-9]|0))?e([+-]\d{2,3})", re.ASCII)
 # SQLite writes a float rounded to this many digits, PostgreSQL with at most
 # this many.
 _SQLITE_DIGITS = 15

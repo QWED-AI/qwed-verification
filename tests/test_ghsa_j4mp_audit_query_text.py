@@ -404,6 +404,8 @@ def test_what_a_stored_text_can_have_been(stored, readings):
     "0." + "0" * 400 + "1", "2.50000000000000000001", "9" * 310 + ".5", "{", "}", "{1", "1}", "{1}}", "{{1}", "{1,}", "{,1}",
     "{1,,2}", "{ 1}", "{1 }", "{1, 2}", '{"a}', '{a"b}', "{a\\}", "{{{{{{{1}}}}}}}", "[1]", "(1)", "{1}\n", " {1}",
     "9" * 4301, "-" + "9" * 4301,
+    # A digit of another script in each place a digit is read.
+    "1\uff12", "1\u0667", "1\uff12.5", "2.\uff155", "2.\u06675", "1.\uff155e+15", "1.5e+1\uff15", "1.5e+\u0661\u0665",
 ], ids=repr)
 def test_text_that_no_database_writes_for_a_value_has_no_reading(stored):
     assert stored_query_readings(stored) == []
