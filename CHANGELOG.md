@@ -8,12 +8,47 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [17.0.2] - 2026-12-15
+
+A patch release. It fixes one advisory found in the project's own review:
+one authenticated request with a number or a boolean where the statement to
+verify belongs (on PostgreSQL also a list) broke its organisation's audit
+chain, and every later verification of that organisation was answered 500.
+Such a request is now answered 400, and a chain that was broken this way
+works again after upgrading. Read "Upgrading to 17.0.2" below. No verdict
+on a statement that is text changes, and no `proof_ref` changes. The
+soundness eval has 207 known-answer claims, 0 accepted wrongly.
+
+### Upgrading to 17.0.2
+
+- **From 17.0.1:** nothing to change if you send statements as text. There
+  is no database change and no token format change.
+- **Send the statement as text.** A number, a boolean, a list or an object
+  as `expression`, `code`, `query`, `schema_ddl`, `claim` or `context` is
+  answered 400 on the five routes named below. A number or `true` as the
+  statement was answered 200 with `BLOCKED` before. One batch item whose
+  `query` is not text, or of an unknown `type`, refuses the whole batch.
+- **If an organisation is answered 500, "audit persistence failed", for
+  this reason:** upgrade every replica that shares the database. There is
+  no repair to run, but for the one case named at the end of the entry
+  below. A replica still on 17.0.1 or earlier keeps refusing while the
+  broken row is the newest in the chain, and can write another.
+- **From 16.0.0 or earlier:** "Upgrading to 17.0.0", below, applies as it
+  is written. Install 17.0.2 where it says 17.0.0.
+- **Go:** `go get github.com/QWED-AI/qwed-verification/sdk-go/v17@v17.0.2`.
+- **GitHub Action:** pin `QWED-AI/qwed-verification@v17.0.2`.
+
 ### Security fixes (advisories)
 
+One advisory, found in the project's own review. It is published on the
+repository Security tab once 17.0.2 is on PyPI, so its link opens from
+then. It affects the server from 8.0.0 to 17.0.1; upgrading is recommended.
+
 - **A statement that is not text no longer breaks an organisation's audit
-  chain (GHSA-j4mp-cg2p-3fpf, medium).** `/verify/math`, `/verify/code`,
-  `/verify/sql`, `/verify/fact` and `/verify/batch` took the statement to
-  verify from a plain object, so a number or a boolean could be sent there
+  chain
+  ([GHSA-j4mp-cg2p-3fpf](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-j4mp-cg2p-3fpf),
+  medium).** `/verify/math`, `/verify/code`, `/verify/sql`, `/verify/fact`
+  and `/verify/batch` took the statement to verify from a plain object, so a number or a boolean could be sent there
   (on PostgreSQL also a list). The audit entry's hash covered that value;
   the text column stored its text. The row never verified again, and as
   the logger checks the chain's newest entry before each append, every
@@ -38,6 +73,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     under the HMAC; an edited row still fails. One case is not recovered:
     a list that held both an integer and a float PostgreSQL wrote without
     its exponent.
+  - Regression tests: `tests/test_ghsa_j4mp_audit_query_text.py`.
 
 ## [17.0.1] - 2026-12-15
 
