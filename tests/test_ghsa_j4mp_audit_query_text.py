@@ -9,10 +9,12 @@ verification was answered 500.
 
 import json
 import math
+import re
 import sqlite3
 import sys
 from contextlib import closing
 from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -260,9 +262,14 @@ def _sqlite_text(value):
 
 
 def _is_stored_as(value, stored):
-    """A float is stored as this text: it is the float written, it rounds to
-    it correctly, or SQLite rounds it so."""
-    return float(stored) == value or float(f"{value:.15g}") == float(stored) or _sqlite_text(value) == stored
+    """A database stores a float as exactly this text: SQLite when asked,
+    PostgreSQL as a numeric of its repr, or as a float8."""
+    numeric = "0.0" if value == 0 else format(Decimal(repr(value)), "f")
+    mantissa, _, exponent = repr(value).partition("e")
+    float8 = {f"{mantissa}e{exponent}", mantissa.removesuffix(".0") if not exponent else None}
+    if 1e15 <= abs(value) < 1e16:
+        float8 = {f"{value:.16e}", re.sub(r"\.?0+e", "e", f"{value:.15e}")}
+    return stored in {_sqlite_text(value), numeric} | float8
 
 
 def _write_as_before_the_fix(engine, sent, stored):
@@ -341,7 +348,7 @@ def test_a_chain_broken_before_the_fix_verifies_and_is_appended_to_again(client,
 TIES = [
     9.075190915881225e-309, 1.906931491088565e-308, 1.829572012227465e-308, -1.931044395521795e-308,
     -8.789944466400104e+237, 1.1453448442279648e+266, 9.096985375266046e+250, 4.4025313026706254e-128,
-    7397728558447245.0, 213399436976680.5, -4.4270954447254247e-218, 2.500000000000005, 2.5000000000000053,
+    7397728558447245.0, 213399436976680.5, -108150571773686.5, -4.4270954447254247e-218, 2.500000000000005, 2.5000000000000053,
 ]
 
 
@@ -353,9 +360,10 @@ def test_a_float_next_to_a_tie_verifies_as_sqlite_stored_it(isolated_audit_chain
 
 
 @pytest.mark.parametrize("sent", TIES)
-def test_a_float_next_to_a_tie_is_not_read_from_the_text_on_the_other_side(isolated_audit_chain, sent):
+def test_a_float_next_to_a_tie_is_not_read_from_the_text_on_the_other_side(sent):
     # CodeRabbit on the 17.0.2 release PR: 2.5000000000000053 is stored as
-    # 2.50000000000001, and was read back from "2.5" for being near it.
+    # 2.50000000000001, and was read back from "2.5" for being near it; and
+    # -108150571773686.5 from the text correct rounding gives, not SQLite's.
     for other in {_sqlite_text(_steps(sent, count)) for count in range(-12, 13)}:
         assert (sent in stored_query_readings(other)) == _is_stored_as(sent, other)
 
@@ -366,13 +374,11 @@ def _steps(value, count):
     return value
 
 
-def test_without_sqlite_only_correct_rounding_is_read(monkeypatch):
+def test_without_sqlite_only_postgresqls_texts_are_read(monkeypatch):
     monkeypatch.setitem(sys.modules, "sqlite3", None)
 
-    found = stored_query_readings("0.333333333333333")
-
-    assert 1 / 3 in found
-    assert all(float(f"{each:.15g}") == 0.333333333333333 for each in found)
+    assert stored_query_readings("0.333333333333333") == [0.333333333333333]
+    assert stored_query_readings("1.0e+15") == []
 
 
 def test_a_broken_row_holding_nan_verifies(isolated_audit_chain):
@@ -396,7 +402,13 @@ def test_a_long_number_that_fails_is_a_failed_row_not_an_error(isolated_audit_ch
     (True, "True"), (True, "TRUE"), (True, "t"), (True, "yes"), (False, "1"), (True, "0"),
     (2.5, "2.50"), (2.5, "2,5"), (2.5, "25e-1"), ([1], "[1]"), ([1], "{2}"), ([1], "{1"), ([1], "{1}}"),
     (1 / 3, "0.33333333333333"), (1 / 3, "0.333333333333334"), (0.1 + 0.2, "0.30"), (1e15, "1e15"), (1e15, "1.00e+15"),
-    (2.5000000000000053, "2.5"), (1e5, "1e+05"), (1e5, "1.0e+05"), (int("9" * 309), "9" * 308 + "8"), (math.inf, "inf"),
+    (2.5000000000000053, "2.5"),
+    # CodeRabbit: a text that only rounds to the value, and is no database's for it.
+    (1e100, "1.0000000000000001e+100"), ([1e100], "{1.0000000000000001e+100}"), (2.5, "2.5000000000000001"),
+    (1e19, "10000000000000000001"), ([1e19, 2.5], "{10000000000000000001,2.5}"), (1e100, "1" + "0" * 99 + "1"),
+    (1e15, "1.0e+015"), (-0.0, "-0.0"), (7.0, "7.00"), ([1.0, math.inf], "{1,Inf}"),
+    # A list's text, quoted or escaped as PostgreSQL does not.
+    (["a"], '{"a"}'), (["a"], '{"\\a"}'), (["a b"], "{a b}"), (["null"], "{null}"), (["1"], '{"1"}'), ([None], '{"NULL"}'), (1e5, "1e+05"), (1e5, "1.0e+05"), (int("9" * 309), "9" * 308 + "8"), (math.inf, "inf"),
     (sys.float_info.max, "1e+309"), (-sys.float_info.max, "-1e+400"), (sys.float_info.max, "1.8e+308"),
     (0.0, "1e-400"), (5e-324, "1e-400"), (0.0, "5e-324"), (-5e-324, "5e-324"), (0.0, "0." + "0" * 400 + "1"), (2.5, "2.50000000000000000001"),
     ([0.0], "{1e-400}"), ([2.5], "{2.50000000000000000001}"), ([1], "{1,}"), ([1], "{ 1}"), ([1, 2], "{2,1}"), ([[1]], "{1}"), ("7", "{7}"),
@@ -479,6 +491,8 @@ def test_a_long_array_is_read_in_time_and_a_longer_one_is_not_read():
 ))
 def test_property_a_value_written_exactly_reads_back_as_it(value):
     stored = str(int(value)) if isinstance(value, bool) else repr(value)
+    if stored == "-0.0":  # no database writes this one
+        stored = "-0"
 
     readings = stored_query_readings(stored)
 

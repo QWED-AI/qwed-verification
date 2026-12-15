@@ -83,7 +83,8 @@ then. It affects the server from 8.0.0 to 17.0.1; upgrading is recommended.
   - **Edits this cannot detect.** In a row that was broken this way, a
     change from one database's spelling of the hashed value to another's
     still verifies: `0.333333333333333` to `0.3333333333333333` for `1/3`,
-    or `1` to `true`. A change to the text of another value fails. A row
+    or `1` to `true`. Any other change fails: the text must be, character
+    for character, what SQLite or PostgreSQL writes for that value. A row
     whose `query` was text when it was written is not affected: any edit of
     it fails.
   - **Not recovered**, all on PostgreSQL through `psycopg2`: a list that
@@ -91,6 +92,11 @@ then. It affects the server from 8.0.0 to 17.0.1; upgrading is recommended.
     written without its exponent (`[1, 1e100]`) or beside an infinity
     (`[1, 2.0, Infinity]`), and a list that held `-0.0`. Their text does
     not say which value was sent.
+  - **Two conditions.** An integer with more digits than
+    `PYTHONINTMAXSTRDIGITS` allows is not read: if you set it below 4300,
+    raise it. And SQLite's versions do not all round alike: a float next to
+    a rounding tie (about one in 200) may not verify if SQLite was upgraded
+    after the row was written.
   - Regression tests: `tests/test_ghsa_j4mp_audit_query_text.py`.
 
 ## [17.0.1] - 2026-12-15
