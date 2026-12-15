@@ -72,7 +72,9 @@ def stored_query_readings(stored: Any) -> List[Any]:
     number = _integer(stored)
     if number is not None:
         readings.append(number)
-    real = _postgresql_float(stored)
+    real = _numeric(stored)
+    if real is None:
+        real = _float8(stored)
     if real is not None:
         readings.append(real)
     readings.extend(value for value in _sqlite_floats(stored) if repr(value) != repr(real))
@@ -106,12 +108,23 @@ def _float(text: str) -> Optional[float]:
     return float(text)
 
 
-def _postgresql_float(text: str) -> Optional[float]:
-    """The finite float PostgreSQL stores as exactly ``text``, or None."""
+def _finite(text: str) -> Optional[float]:
     value = _float(text)
-    if value is None or not math.isfinite(value):
-        return None
-    if text in (_numeric_text(value), _float8_text(Decimal(repr(value)))):
+    return value if value is not None and math.isfinite(value) else None
+
+
+def _numeric(text: str) -> Optional[float]:
+    """The finite float PostgreSQL stores as exactly ``text`` when it is sent
+    as a numeric, or None."""
+    value = _finite(text)
+    return value if value is not None and text == _numeric_text(value) else None
+
+
+def _float8(text: str) -> Optional[float]:
+    """The finite float PostgreSQL stores as exactly ``text`` when it is sent
+    as a float8, or None."""
+    value = _finite(text)
+    if value is None or text == _float8_text(Decimal(repr(value))):
         return value
     # The digits PostgreSQL writes are not always repr's. Looked at last, as
     # it is the slowest and almost never needed.
@@ -212,11 +225,14 @@ def _array_readings(stored: str) -> List[Any]:
     if end != len(stored):
         return []
     readings = []
-    # An array holds one type. Which one cannot be read from the text
-    # ("{1}" is the list [1] and the list ["1"]), so each is a reading:
-    # numbers as they are written (1 an integer, 2.5 a float, as in a list
-    # that held both), numbers all as floats, booleans, and text.
-    for convert in (_as_number, _as_decimal, _as_boolean, _as_text):
+    # An array holds one type, so all of it is read as one: numerics, float8,
+    # booleans or text. Which one cannot be told from the text ("{1}" is the
+    # list [1] and the list ["1"]), so each that fits is a reading, and of
+    # numbers also the list that held integers beside floats.
+    converters = [_as_number, _as_numeric, _as_float8, _as_boolean, _as_text]
+    if "NaN" in stored or "Infinity" in stored:
+        converters.insert(2, _as_number_beside_not_finite)
+    for convert in converters:
         try:
             reading = _convert(parsed, convert)
         except _NotAnArray:
@@ -307,16 +323,32 @@ def _convert(parsed: Any, convert: Callable[[str, bool], Any]) -> Any:
 
 
 def _as_number(token: str, quoted: bool) -> Any:
+    """In an array of numerics, with each integer an integer."""
     value = None if quoted else _integer(token)
-    return _as_decimal(token, quoted) if value is None else value
+    return _as_numeric(token, quoted) if value is None else value
 
 
-def _as_decimal(token: str, quoted: bool) -> float:
-    if quoted:
-        raise _NotAnArray
-    value = _POSTGRESQL_NOT_FINITE.get(token)
-    if value is None:
-        value = _postgresql_float(token)
+def _as_numeric(token: str, quoted: bool) -> float:
+    """In an array of numerics, with each element a float."""
+    return _element(None if quoted else _numeric(token))
+
+
+def _as_float8(token: str, quoted: bool) -> float:
+    """In an array of float8, with each element a float."""
+    if not quoted and token in _POSTGRESQL_NOT_FINITE:
+        return _POSTGRESQL_NOT_FINITE[token]
+    return _element(None if quoted else _float8(token))
+
+
+def _as_number_beside_not_finite(token: str, quoted: bool) -> Any:
+    """In an array of float8, with each integer an integer: psycopg2 sends
+    such a list as float8 when it holds a NaN or an infinity."""
+    value = _as_float8(token, quoted)
+    number = _integer(token)
+    return value if number is None else number
+
+
+def _element(value: Optional[float]) -> float:
     if value is None:
         raise _NotAnArray
     return value

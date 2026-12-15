@@ -322,6 +322,8 @@ BROKEN = {
     "PostgreSQL [4300 digits]": ([int("9" * 4300)], "{" + "9" * 4300 + "}"),
     # psycopg 3 sends a float as float8, psycopg2 as a decimal.
     "float8 1e15": (1e15, "1e+15"), "float8 -0.0": (-0.0, "-0"), "float8 [1e15, 2.5]": ([1e15, 2.5], "{1e+15,2.5}"),
+    "float8 [1e15, 1e15]": ([1e15, 1e15], "{1e+15,1e+15}"), "PostgreSQL [1e15, 1e15]": ([1e15, 1e15], "{1000000000000000.0,1000000000000000.0}"),
+    "float8 [1e-05]": ([1e-05, 7.0], "{1e-05,7}"), "PostgreSQL [1, 2.5, Infinity]": ([1, 2.5, math.inf], "{1,2.5,Infinity}"),
     "float8 [1.0, Infinity]": ([1.0, math.inf], "{1,Infinity}"), "PostgreSQL [1, -Infinity]": ([1, -math.inf], "{1,-Infinity}"),
     # Half way to the next float: repr takes 4.6169873320282e+17, PostgreSQL does not.
     "float8 not repr's digits": (4.6169873320282e17, "4.6169873320281997e+17"),
@@ -377,6 +379,7 @@ def _steps(value, count):
     return value
 
 
+@pytest.mark.skipif(not hasattr(sys, "set_int_max_str_digits"), reason="Python 3.10.0 to 3.10.6 has no digit limit")
 def test_an_integer_over_a_lower_digit_limit_is_not_read_and_not_an_error():
     limit = sys.get_int_max_str_digits()
     sys.set_int_max_str_digits(640)
@@ -427,8 +430,12 @@ def test_a_long_number_that_fails_is_a_failed_row_not_an_error(isolated_audit_ch
     (1e100, "1.0000000000000001e+100"), ([1e100], "{1.0000000000000001e+100}"), (2.5, "2.5000000000000001"),
     (1e19, "10000000000000000001"), ([1e19, 2.5], "{10000000000000000001,2.5}"), (1e100, "1" + "0" * 99 + "1"),
     (1e15, "1.0e+015"), (-0.0, "-0.0"), (7.0, "7.00"), ([1.0, math.inf], "{1,Inf}"),
+    # CodeRabbit: a list is sent in one type, so its text is not half one spelling and half another.
+    ([1e15, 1e15], "{1e+15,1000000000000000.0}"), ([1.0, 2.5], "{1,2.50}"), ([1.0, 1.0], "{1,1.0}"), ([1e-05, 1e-05], "{1e-05,0.00001}"),
+    ([1, 1e-05], "{1,1e-05}"), ([1e100, math.inf], "{1" + "0" * 100 + ",Infinity}"), ([7.0, math.nan], "{7.0,NaN}"), ([[1e15], [1e15]], "{{1e+15},{1000000000000000.0}}"),
     # A list's text, quoted or escaped as PostgreSQL does not.
-    (["a"], '{"a"}'), (["a"], '{"\\a"}'), (["a b"], "{a b}"), (["null"], "{null}"), (["1"], '{"1"}'), ([None], '{"NULL"}'), (1e5, "1e+05"), (1e5, "1.0e+05"), (int("9" * 309), "9" * 308 + "8"), (math.inf, "inf"),
+    (["a"], '{"a"}'), (["a"], '{"\\a"}'), (["a b"], "{a b}"), (["null"], "{null}"), (["1"], '{"1"}'), ([None], '{"NULL"}'),
+    (1e5, "1e+05"), (1e5, "1.0e+05"), (int("9" * 309), "9" * 308 + "8"), (math.inf, "inf"),
     (sys.float_info.max, "1e+309"), (-sys.float_info.max, "-1e+400"), (sys.float_info.max, "1.8e+308"),
     (0.0, "1e-400"), (5e-324, "1e-400"), (0.0, "5e-324"), (-5e-324, "5e-324"), (0.0, "0." + "0" * 400 + "1"), (2.5, "2.50000000000000000001"),
     ([0.0], "{1e-400}"), ([2.5], "{2.50000000000000000001}"), ([1], "{1,}"), ([1], "{ 1}"), ([1, 2], "{2,1}"), ([[1]], "{1}"), ("7", "{7}"),
