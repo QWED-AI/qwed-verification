@@ -149,19 +149,23 @@ def _rounded_away(text: str) -> List[float]:
     # No float is rounded to zero, and only the largest past the last one.
     if rounded == 0 or (math.isinf(rounded) and text.lstrip("-") != _SQLITE_LARGEST):
         return []
+    return _rounded_from(rounded, -math.inf) + _rounded_from(rounded, math.inf)
+
+
+def _rounded_from(rounded: float, direction: float) -> List[float]:
+    """The floats on one side of ``rounded`` that SQLite rounds to it."""
     found: List[float] = []
-    for direction in (-math.inf, math.inf):
-        value = math.nextafter(rounded, direction)
-        while math.isfinite(value) and float(f"{value:.{_SQLITE_DIGITS}g}") == rounded:
+    value = math.nextafter(rounded, direction)
+    while math.isfinite(value) and float(f"{value:.{_SQLITE_DIGITS}g}") == rounded:
+        found.append(value)
+        value = math.nextafter(value, direction)
+    # And the next few: near a tie SQLite does not always round as Python
+    # does. Not next to zero, where floats are further apart than 15 digits
+    # tell.
+    for _ in range(_SQLITE_SLACK):
+        if math.isfinite(value) and abs(value) >= _SQLITE_SLACK_FROM:
             found.append(value)
             value = math.nextafter(value, direction)
-        # And the next few: near a tie SQLite does not always round as
-        # Python does. Not next to zero, where floats are further apart than
-        # 15 digits tell.
-        for _ in range(_SQLITE_SLACK):
-            if math.isfinite(value) and abs(value) >= _SQLITE_SLACK_FROM:
-                found.append(value)
-                value = math.nextafter(value, direction)
     return found
 
 
