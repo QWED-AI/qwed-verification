@@ -8,6 +8,30 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [17.0.1] - 2026-12-15
+
+A patch release with no code change. It is the first release of the 17 line
+that has packages. 17.0.0 was published as a GitHub release before its
+soundness eval report was attached, so the publishing workflows refused it
+(the eval gate, #705), as they are meant to, and a published release cannot
+be changed. No PyPI, npm or crates.io package, no image and no Go tag of
+17.0.0 exists. 17.0.1 is the same code, released with its report.
+Everything under 17.0.0 below applies to it, the fixes for the two
+advisories included: **read "Upgrading to 17.0.0" before upgrading.** The
+soundness eval has 207 known-answer claims, 0 accepted wrongly.
+
+### Upgrading to 17.0.1
+
+- **From 16.0.0 or earlier:** "Upgrading to 17.0.0", below, applies as it
+  is written. Install 17.0.1 where it says 17.0.0.
+- **The advisories** GHSA-w56v-wqrj-8rxc and GHSA-crm4-94g6-xcxx are fixed
+  in 17.0.1, the first version with the fixes that can be installed. They
+  are published once 17.0.1 is on PyPI.
+- **Go:** `go get github.com/QWED-AI/qwed-verification/sdk-go/v17@v17.0.1`.
+  There is no `v17.0.0` of the module.
+- **GitHub Action:** pin `QWED-AI/qwed-verification@v17.0.1`. The tag
+  `v17.0.0` exists and has no image behind it.
+
 ## [17.0.0] - 2026-12-15
 
 A major release. It fixes two advisories found in the project's own review:
@@ -77,8 +101,8 @@ known-answer claims, 0 accepted wrongly.
 ### Security fixes (advisories)
 
 Two advisories, found in the project's own review. They are published on the
-repository Security tab once 17.0.0 is on PyPI, so their links open from
-then. GHSA-w56v-wqrj-8rxc affects the server from 7.1.0 to 16.0.0, and
+repository Security tab once 17.0.1 is on PyPI (17.0.0 has no packages), so
+their links open from then. GHSA-w56v-wqrj-8rxc affects the server from 7.1.0 to 16.0.0, and
 GHSA-crm4-94g6-xcxx the Python SDK from 8.0.0 to 16.0.0; upgrading is
 recommended.
 
