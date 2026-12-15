@@ -34,7 +34,7 @@ QWED does **not** promise:
 
 | Component | Repository | Version read | Runs where |
 |---|---|---|---|
-| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | 17.0.0 | Operator's server; integrator's process |
+| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | 17.0.1 | Operator's server; integrator's process |
 | MCP server | `qwed-mcp` | 0.3.0 | User's machine, beside an MCP client |
 | Agent-to-agent gateway | `qwed-a2a` | 0.3.0 | Operator's server or in-process |
 | Commerce checkout guards | `qwed-ucp` | 0.5.0 (PyPI; Express middleware on npm) | Merchant's web server |
