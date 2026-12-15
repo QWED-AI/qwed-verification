@@ -371,7 +371,8 @@ def test_without_sqlite_only_correct_rounding_is_read(monkeypatch):
 
     found = stored_query_readings("0.333333333333333")
 
-    assert 1 / 3 in found and all(float(f"{each:.15g}") == 0.333333333333333 for each in found)
+    assert 1 / 3 in found
+    assert all(float(f"{each:.15g}") == 0.333333333333333 for each in found)
 
 
 def test_a_broken_row_holding_nan_verifies(isolated_audit_chain):
