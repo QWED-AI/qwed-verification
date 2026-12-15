@@ -8,6 +8,37 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security fixes (advisories)
+
+- **A statement that is not text no longer breaks an organisation's audit
+  chain (GHSA-j4mp-cg2p-3fpf, medium).** `/verify/math`, `/verify/code`,
+  `/verify/sql`, `/verify/fact` and `/verify/batch` took the statement to
+  verify from a plain object, so a number or a boolean could be sent there
+  (on PostgreSQL also a list). The audit entry's hash covered that value;
+  the text column stored its text. The row never verified again, and as
+  the logger checks the chain's newest entry before each append, every
+  later verification of that organisation was answered 500, "audit
+  persistence failed", also after a restart. It needed one request with a
+  valid API key. No verdict was forged; other organisations were not
+  affected.
+  - These routes answer 400, "'<field>' must be text", for a statement
+    that is not text (`expression`, `code`, `query`, `schema_ddl`, `claim`,
+    `context`), and `/verify/batch` answers 400 for an item whose `query`
+    is not text. A missing, null or empty one is answered as before.
+  - `/verify/batch` also answers 400 for an item of no known `type`; it
+    was a 500.
+  - The audit logger refuses a `query` or model output that is not text,
+    whoever calls it, and reads each row back from the database and
+    checks it before committing it: a row that does not give its own hash
+    never becomes the head of a chain.
+  - **A chain that was broken this way works again after upgrading, with
+    no repair to run.** Such a row is verified as the value its stored
+    text came from (`7` as the number, `true` or `1` as the boolean,
+    `{1,2}` as the list), against the hash it already holds, which is
+    under the HMAC; an edited row still fails. One case is not recovered:
+    a list that held both an integer and a float PostgreSQL wrote without
+    its exponent.
+
 ## [17.0.1] - 2026-12-15
 
 A patch release with no code change. It is the first release of the 17 line

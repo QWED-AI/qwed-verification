@@ -39,6 +39,7 @@ from qwed_new.core.sql_dialects import (
 from qwed_new.core.safe_parser import SafeParserError
 from qwed_new.api.verification_context_routes import router as verification_context_router
 from qwed_new.api.json_body import UniqueJsonKeysMiddleware
+from qwed_new.api.request_text import batch_items_refusal, required_text
 from qwed_new.core.reverification import CODE_VERIFY_TIMEOUT_SECONDS
 
 # Configure logging
@@ -907,10 +908,7 @@ async def verify_fact(
     }
     """
     check_rate_limit(tenant.api_key)
-    claim = request.get("claim")
-    context = request.get("context")
-    if not claim or not context:
-        raise HTTPException(status_code=400, detail="Missing 'claim' or 'context'")
+    claim, context = (required_text(request, name, "Missing 'claim' or 'context'") for name in ("claim", "context"))
 
     try:
         from qwed_new.core.fact_verifier import FactVerifier
@@ -993,7 +991,7 @@ async def verify_code(
     session: Session = Depends(get_session)
 ):
     check_rate_limit(tenant.api_key)
-    code = request.get("code")
+    code = required_text(request, "code")
 
     try:
         from qwed_new.core.code_verifier import CodeVerifier
@@ -1074,9 +1072,7 @@ async def verify_math(
     session: Session = Depends(get_session)
 ):
     check_rate_limit(tenant.api_key)
-    expression = request.get("expression")
-    if not expression:
-        raise HTTPException(status_code=400, detail="Missing 'expression'")
+    expression = required_text(request, "expression")
     # A context is applied or refused, never ignored (#783).
     refusal = math_context_refusal(expression, request.get("context"))
     if refusal:
@@ -1167,12 +1163,8 @@ async def verify_sql(
     session: Session = Depends(get_session)
 ):
     check_rate_limit(tenant.api_key)
-    query = request.get("query")
-    if not query:
-        raise HTTPException(status_code=400, detail="Missing 'query'")
-    schema_ddl = request.get("schema_ddl")
-    if not schema_ddl:
-        raise HTTPException(status_code=400, detail="Missing 'schema_ddl'")
+    query = required_text(request, "query")
+    schema_ddl = required_text(request, "schema_ddl")
     # The dialect is part of what is verified (#556). Named, it must be a
     # dialect's name: null, "" and unknown names are refused, never read as
     # another dialect. Not named, the query is verified as SQLite, and the
@@ -2410,6 +2402,10 @@ async def batch_verify(
             detail="At least one item required"
         )
     
+    refusal = batch_items_refusal(request.items)
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
+
     # Create and process job
     try:
         job = batch_service.create_job(

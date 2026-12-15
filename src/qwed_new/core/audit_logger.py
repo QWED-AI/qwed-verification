@@ -41,6 +41,7 @@ from sqlmodel import Session, create_engine, select
 
 from qwed_new import __version__ as _QWED_VERSION
 from qwed_new.core import database as _database
+from qwed_new.core.audit_query_text import stored_query_readings
 from qwed_new.core.audit_result import MAX_LOG_RESULT_CHARS
 from qwed_new.core.engine_versions import engine_versions as _engine_versions
 from qwed_new.core.models import Organization, VerificationLog
@@ -218,6 +219,13 @@ class AuditLogger:
     ) -> str:
         """Append one entry under the chain lock (see log_verification)."""
         timestamp = datetime.now(timezone.utc)
+        # The hash covers these as given and the columns are text: a number
+        # or a list would be hashed as itself and stored as its text, and
+        # the row could never be verified (GHSA-j4mp-cg2p-3fpf).
+        if not isinstance(query, str):
+            raise SecurityError("Audit entry query must be text")
+        if raw_llm_output is not None and not isinstance(raw_llm_output, str):
+            raise SecurityError("Audit entry model output must be text")
         if proof_evidence is not None and not isinstance(proof_evidence, str):
             raise SecurityError("Audit entry proof evidence must be text")
         evidence_chars = None if proof_evidence is None else len(proof_evidence)
@@ -299,6 +307,14 @@ class AuditLogger:
                 proof_evidence_chars=evidence_chars,
             )
             session.add(log_entry)
+            # Read the row back as the database holds it, and check it,
+            # before it becomes the chain's head: a row that does not give
+            # its own hash is never committed (GHSA-j4mp-cg2p-3fpf).
+            session.flush()
+            session.refresh(log_entry)
+            if entry_hash not in self._expected_hashes(log_entry, as_written=True):
+                session.rollback()
+                raise SecurityError("Audit entry does not verify as stored; refusing to append it")
             session.commit()
             session.refresh(log_entry)
 
@@ -629,8 +645,12 @@ class AuditLogger:
     ) -> tuple[bool, bool]:
         """Verify the stored hash and HMAC for one audit row."""
         hash_present = bool(log_entry.entry_hash)
-        expected_hashes = self._expected_hashes(log_entry) if hash_present else []
-        hash_valid = hash_present and log_entry.entry_hash in expected_hashes
+        hash_valid = hash_present and (
+            log_entry.entry_hash in self._expected_hashes(log_entry)
+            # Only for a row that fails as the text it holds, so a row that
+            # verifies costs what it always did.
+            or log_entry.entry_hash in self._hashes_of_query_readings(log_entry)
+        )
 
         if not hash_valid:
             if not hash_present:
@@ -654,7 +674,23 @@ class AuditLogger:
 
         return hash_valid, signature_valid
 
-    def _expected_hashes(self, log_entry: VerificationLog) -> list[str]:
+    def _hashes_of_query_readings(self, log_entry: VerificationLog) -> list[str]:
+        """The hashes of a row whose ``query`` was not text when it was
+        hashed (GHSA-j4mp-cg2p-3fpf). Until that fix a route could hand the
+        logger a number, a boolean or a list: hashed as given, stored as
+        its text. Such a row is read as each value its text can have come
+        from (core/audit_query_text.py), so that the chain it heads can be
+        appended to again. Empty for text that is only ever text."""
+        candidates: list[str] = []
+        for reading in stored_query_readings(log_entry.query):
+            candidates += self._expected_hashes(log_entry, query=reading)
+        return candidates
+
+    _AS_STORED = object()
+
+    def _expected_hashes(
+        self, log_entry: VerificationLog, *, as_written: bool = False, query: Any = _AS_STORED
+    ) -> list[str]:
         """Return the acceptable canonical hashes for this entry.
 
         Four candidates: current/legacy payload shape × aware/naive
@@ -687,10 +723,16 @@ class AuditLogger:
         And for ``engine_versions`` (#578), the same way: the shapes before
         it are candidates only while it is null; and for ``proof_evidence``
         and ``proof_evidence_chars`` (#578), only while both are.
+
+        ``as_written`` is for a row being appended: it must give its hash
+        in the current shape, so no older shape is a candidate. ``query``
+        stands in for the stored one (see ``_hashes_of_query_readings``).
         """
         payloads = [self._reconstruct_log_data(log_entry)]
-        if log_entry.proof_evidence is None and log_entry.proof_evidence_chars is None:
+        if not as_written and log_entry.proof_evidence is None and log_entry.proof_evidence_chars is None:
             payloads += self._older_payloads(log_entry)
+        if query is not self._AS_STORED:
+            payloads = [{**payload, "query": query} for payload in payloads]
         candidates = []
         for payload in payloads:
             candidates.append(self._compute_hash(payload))

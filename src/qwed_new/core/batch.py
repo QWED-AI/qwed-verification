@@ -171,6 +171,10 @@ class BatchVerificationService:
         
         batch_items = []
         for idx, item in enumerate(items):
+            # Text only: an item's query is what its audit row and its
+            # token are made from (GHSA-j4mp-cg2p-3fpf).
+            if not isinstance(item.get("query", ""), str):
+                raise ValueError(f"Batch item {idx}: 'query' must be text")
             batch_items.append(BatchItem(
                 id=f"{job_id}-{idx}",
                 query=item.get("query", ""),
