@@ -8,7 +8,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
-## [17.0.0] - 2026-12-14
+## [17.0.0] - 2026-12-15
 
 A major release. It fixes two advisories found in the project's own review:
 the server confirmed a Verification Context document whose JSON text names a
