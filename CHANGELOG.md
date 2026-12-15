@@ -15,24 +15,30 @@ one authenticated request with a number or a boolean where the statement to
 verify belongs (on PostgreSQL also a list) broke its organisation's audit
 chain, and every later verification of that organisation was answered 500.
 Such a request is now answered 400, and a chain that was broken this way
-works again after upgrading. Read "Upgrading to 17.0.2" below. No verdict
-on a statement that is text changes, and no `proof_ref` changes. The
-soundness eval has 207 known-answer claims, 0 accepted wrongly.
+works again after upgrading, but for a few unusual lists on PostgreSQL.
+Read "Upgrading to 17.0.2" below. No verdict on a statement that is text
+changes, and no `proof_ref` changes. The soundness eval has 207
+known-answer claims, 0 accepted wrongly.
 
 ### Upgrading to 17.0.2
 
 - **From 17.0.1:** nothing to change if you send statements as text. There
   is no database change and no token format change.
 - **Send the statement as text.** A number, a boolean, a list or an object
-  as `expression`, `code`, `query`, `schema_ddl`, `claim` or `context` is
-  answered 400 on the five routes named below. A number or `true` as the
-  statement was answered 200 with `BLOCKED` before. One batch item whose
-  `query` is not text, or of an unknown `type`, refuses the whole batch.
+  as the `expression` of `/verify/math`, the `code` of `/verify/code`, the
+  `query` or `schema_ddl` of `/verify/sql`, or the `claim` or `context` of
+  `/verify/fact` is answered 400. A number or `true` as the statement was
+  answered 200 with `BLOCKED` before. One `/verify/batch` item whose `query`
+  is not text, or of an unknown `type`, refuses the whole batch. The
+  `context` of `/verify/math` is still an object, under the rule of 17.0.0
+  (#783).
 - **If an organisation is answered 500, "audit persistence failed", for
   this reason:** upgrade every replica that shares the database. There is
-  no repair to run, but for the one case named at the end of the entry
-  below. A replica still on 17.0.1 or earlier keeps refusing while the
-  broken row is the newest in the chain, and can write another.
+  no repair to run. A replica still on 17.0.1 or earlier keeps refusing
+  while the broken row is the newest in the chain, and can write another.
+  An organisation whose broken row holds one of the lists named at the end
+  of the entry below is still answered 500 after upgrading, and QWED has no
+  tool that repairs it.
 - **From 16.0.0 or earlier:** "Upgrading to 17.0.0", below, applies as it
   is written. Install 17.0.2 where it says 17.0.0.
 - **Go:** `go get github.com/QWED-AI/qwed-verification/sdk-go/v17@v17.0.2`.
@@ -48,18 +54,19 @@ then. It affects the server from 8.0.0 to 17.0.1; upgrading is recommended.
   chain
   ([GHSA-j4mp-cg2p-3fpf](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-j4mp-cg2p-3fpf),
   medium).** `/verify/math`, `/verify/code`, `/verify/sql`, `/verify/fact`
-  and `/verify/batch` took the statement to verify from a plain object, so a number or a boolean could be sent there
-  (on PostgreSQL also a list). The audit entry's hash covered that value;
-  the text column stored its text. The row never verified again, and as
-  the logger checks the chain's newest entry before each append, every
-  later verification of that organisation was answered 500, "audit
-  persistence failed", also after a restart. It needed one request with a
-  valid API key. No verdict was forged; other organisations were not
-  affected.
+  and `/verify/batch` took the statement to verify from a plain object, so
+  a number or a boolean could be sent there (on PostgreSQL also a list). The
+  audit entry's hash covered that value; the text column stored its text.
+  The row never verified again, and as the logger checks the chain's newest
+  entry before each append, every later verification of that organisation
+  was answered 500, "audit persistence failed", also after a restart. It
+  needed one request with a valid API key. No verdict was forged; other
+  organisations were not affected.
   - These routes answer 400, "'<field>' must be text", for a statement
-    that is not text (`expression`, `code`, `query`, `schema_ddl`, `claim`,
-    `context`), and `/verify/batch` answers 400 for an item whose `query`
-    is not text. A missing, null or empty one is answered as before.
+    that is not text (`expression`, `code`, `query`, `schema_ddl`, and the
+    `claim` and `context` of `/verify/fact`), and `/verify/batch` answers
+    400 for an item whose `query` is not text. A missing, null or empty one
+    is answered as before.
   - `/verify/batch` also answers 400 for an item of no known `type`; it
     was a 500.
   - The audit logger refuses a `query` or model output that is not text,
@@ -70,9 +77,15 @@ then. It affects the server from 8.0.0 to 17.0.1; upgrading is recommended.
     no repair to run.** Such a row is verified as the value its stored
     text came from (`7` as the number, `true` or `1` as the boolean,
     `{1,2}` as the list), against the hash it already holds, which is
-    under the HMAC; an edited row still fails. One case is not recovered:
-    a list that held both an integer and a float PostgreSQL wrote without
-    its exponent.
+    under the HMAC; an edited row still fails. This covers every number and
+    boolean either database stored, with each one's own spelling: integers
+    of up to 4300 digits, and floats SQLite rounded to 15 digits (`1/3` as
+    `0.333333333333333`).
+  - **Not recovered**, all on PostgreSQL through `psycopg2`: a list that
+    mixed text with numbers, a list that mixed an integer with a float
+    written without its exponent (`[1, 1e100]`) or beside an infinity
+    (`[1, 2.0, Infinity]`), and a list that held `-0.0`. Their text does
+    not say which value was sent.
   - Regression tests: `tests/test_ghsa_j4mp_audit_query_text.py`.
 
 ## [17.0.1] - 2026-12-15

@@ -18,26 +18,42 @@ carried a time zone (#380).
 This admits no forgery. A reading is tried only against the hash the row
 already holds, and that hash is under the HMAC: nobody without the key can
 make a row whose hash matches any reading. Each reading is also strict:
-only the one text a database writes for a value is read back as that value
+only a text a database writes for a value is read back as that value
 (``7`` is the number 7; ``07`` and ``7.00`` are not).
+
+What each database writes was read from SQLite 3.45 and from PostgreSQL 17
+with both drivers. They differ: 1e15 is ``1.0e+15``, ``1000000000000000.0``
+and ``1e+15``.
 """
 
 import math
 import re
 from typing import Any, Callable, List, Optional
 
-# One value: SQLite and PostgreSQL write an integer and a finite decimal
-# this way, with no sign but "-", no leading zero and no exponent.
+# One value: an integer and a finite decimal, with no sign but "-" and no
+# leading zero.
 _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)")
 _DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)\.(?:[0-9]*[1-9]|0)")
-# Longer text is not a number anyone sent: an integer literal over this
-# many digits is refused by Python's own conversion.
-_MAX_NUMBER_CHARS = 400
+# A float that needs an exponent: SQLite writes 1.0e+15, PostgreSQL 1e+15.
+_EXPONENT = re.compile(r"-?[1-9](?:\.(?:[0-9]{0,15}[1-9]|0))?e([+-][0-9]{2,3})")
+# SQLite writes a float rounded to this many digits.
+_SQLITE_DIGITS = 15
+# How many floats past a rounding tie SQLite was seen to round the other way
+# (over a million floats). More would read an edited last digit as genuine.
+_SQLITE_SLACK = 2
+# Longer text is not a number anyone sent: Python's own conversion, which
+# read the request, refuses an integer of more than 4300 digits. One more
+# character is for the sign.
+_MAX_NUMBER_CHARS = 4301
 # PostgreSQL arrays have at most six dimensions.
 _MAX_ARRAY_DEPTH = 6
 _MAX_ARRAY_CHARS = 1_000_000
 
-_NOT_FINITE = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")}
+# PostgreSQL's names, and SQLite's two.
+_NOT_FINITE = {
+    "NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf"),
+    "Inf": float("inf"), "-Inf": float("-inf"),
+}
 
 
 def stored_query_readings(stored: Any) -> List[Any]:
@@ -51,15 +67,18 @@ def stored_query_readings(stored: Any) -> List[Any]:
         readings.append(number)
         # A whole float is written without its fraction by PostgreSQL's
         # numeric type when it was sent with an exponent.
-        readings.append(float(number))
+        whole = _whole_float(number)
+        if whole is not None:
+            readings.append(whole)
     fraction = _decimal(stored)
     if fraction is not None:
         readings.append(fraction)
+    readings.extend(_rounded_away(stored))
     if stored in ("0", "1"):  # SQLite's booleans
         readings.append(stored == "1")
     if stored in ("true", "false"):  # PostgreSQL's
         readings.append(stored == "true")
-    if stored in _NOT_FINITE:  # PostgreSQL's; json.loads reads these names
+    if stored in _NOT_FINITE:  # json.loads reads NaN, Infinity and 1e999
         readings.append(_NOT_FINITE[stored])
     readings.extend(_array_readings(stored))
     return readings
@@ -68,23 +87,64 @@ def stored_query_readings(stored: Any) -> List[Any]:
 def _integer(text: str) -> Optional[int]:
     if len(text) > _MAX_NUMBER_CHARS or not _INTEGER.fullmatch(text) or text == "-0":
         return None
-    return int(text)
+    try:
+        return int(text)
+    except ValueError:  # over the digit limit this process runs with
+        return None
+
+
+def _whole_float(number: int) -> Optional[float]:
+    """``number`` as a float, or None when it is larger than any float: such
+    a text can only have been the integer."""
+    try:
+        return float(number)
+    except OverflowError:
+        return None
 
 
 def _decimal(text: str) -> Optional[float]:
     if len(text) > _MAX_NUMBER_CHARS:
         return None
-    if _DECIMAL.fullmatch(text):
-        value = float(text)
-    else:
-        # The form Python and SQLite give a float that needs an exponent.
-        try:
-            value = float(text)
-        except ValueError:
-            return None
-        if repr(value) != text:
-            return None
+    # "-0" is what PostgreSQL writes for a float8 of -0.0.
+    if text != "-0" and not _DECIMAL.fullmatch(text) and not _has_exponent(text):
+        return None
+    value = float(text)
     return value if math.isfinite(value) else None
+
+
+def _has_exponent(text: str) -> bool:
+    """A float as a database writes it with an exponent, which both do only
+    for one below 1e-4 or from 1e15 up."""
+    match = _EXPONENT.fullmatch(text)
+    return match is not None and not -4 <= int(match.group(1)) < 15
+
+
+def _rounded_away(text: str) -> List[float]:
+    """The other floats SQLite stores as ``text``: it rounds a float to 15
+    digits, so 1/3 is stored as 0.333333333333333, which is another float.
+    There are at most about a hundred. And -0.0, which is stored as 0.0."""
+    if text == "0.0":
+        return [-0.0]
+    if len(text) > _MAX_NUMBER_CHARS or not (_DECIMAL.fullmatch(text) or _has_exponent(text)):
+        return []
+    digits = text.lstrip("-").split("e")[0].replace(".", "").lstrip("0")
+    if len(digits.removesuffix("0")) > _SQLITE_DIGITS:
+        return []
+    # Infinite for the largest floats, which are rounded up past the last one.
+    rounded = float(text)
+    found: List[float] = []
+    for direction in (-math.inf, math.inf):
+        value = math.nextafter(rounded, direction)
+        while math.isfinite(value) and float(f"{value:.{_SQLITE_DIGITS}g}") == rounded:
+            found.append(value)
+            value = math.nextafter(value, direction)
+        # And the next few: near a tie SQLite does not always round as
+        # Python does.
+        for _ in range(_SQLITE_SLACK):
+            if math.isfinite(value):
+                found.append(value)
+                value = math.nextafter(value, direction)
+    return found
 
 
 # --------------------------------------------------------------------------
@@ -202,6 +262,8 @@ def _as_number(token: str, quoted: bool) -> Any:
     if value is None:
         value = _decimal(token)
     if value is None:
+        value = _NOT_FINITE.get(token)
+    if value is None:
         raise _NotAnArray
     return value
 
@@ -209,12 +271,14 @@ def _as_number(token: str, quoted: bool) -> Any:
 def _as_decimal(token: str, quoted: bool) -> float:
     if quoted:
         raise _NotAnArray
+    if token in _NOT_FINITE:
+        return _NOT_FINITE[token]
     value = _decimal(token)
     if value is None:
         whole = _integer(token)
-        if whole is None:
-            raise _NotAnArray
-        value = float(whole)
+        value = None if whole is None else _whole_float(whole)
+    if value is None:
+        raise _NotAnArray
     return value
 
 
