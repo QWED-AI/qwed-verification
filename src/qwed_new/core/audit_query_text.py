@@ -28,6 +28,7 @@ and ``1e+15``.
 
 import math
 import re
+import sys
 from typing import Any, Callable, List, Optional
 
 # One value: an integer and a finite decimal, with no sign but "-" and no
@@ -36,11 +37,16 @@ _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)")
 _DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)\.(?:[0-9]*[1-9]|0)")
 # A float that needs an exponent: SQLite writes 1.0e+15, PostgreSQL 1e+15.
 _EXPONENT = re.compile(r"-?[1-9](?:\.(?:[0-9]{0,15}[1-9]|0))?e([+-][0-9]{2,3})")
-# SQLite writes a float rounded to this many digits.
+# SQLite writes a float rounded to this many digits, PostgreSQL with at most
+# this many.
 _SQLITE_DIGITS = 15
+_FLOAT_DIGITS = 17
+# The largest floats, rounded by SQLite to a text past the last one.
+_SQLITE_LARGEST = f"{sys.float_info.max:.{_SQLITE_DIGITS}g}"
 # How many floats past a rounding tie SQLite was seen to round the other way
 # (over a million floats). More would read an edited last digit as genuine.
 _SQLITE_SLACK = 2
+_SQLITE_SLACK_FROM = 1e-310
 # Longer text is not a number anyone sent: Python's own conversion, which
 # read the request, refuses an integer of more than 4300 digits. One more
 # character is for the sign.
@@ -105,11 +111,22 @@ def _whole_float(number: int) -> Optional[float]:
 def _decimal(text: str) -> Optional[float]:
     if len(text) > _MAX_NUMBER_CHARS:
         return None
-    # "-0" is what PostgreSQL writes for a float8 of -0.0.
-    if text != "-0" and not _DECIMAL.fullmatch(text) and not _has_exponent(text):
+    if text in ("0.0", "-0.0", "-0"):  # "-0" is PostgreSQL's float8 of -0.0
+        return float(text)
+    if _digits(text) > _FLOAT_DIGITS:
         return None
     value = float(text)
-    return value if math.isfinite(value) else None
+    # Text past either end of the floats (1e+309, 1e-400) is no float's.
+    return value if math.isfinite(value) and value != 0 else None
+
+
+def _digits(text: str) -> float:
+    """How many significant digits a float's text has, as a database writes
+    one; infinite for any other text."""
+    if not _DECIMAL.fullmatch(text) and not _has_exponent(text):
+        return math.inf
+    digits = text.lstrip("-").split("e")[0].replace(".", "").lstrip("0")
+    return len(digits.removesuffix("0"))
 
 
 def _has_exponent(text: str) -> bool:
@@ -125,13 +142,12 @@ def _rounded_away(text: str) -> List[float]:
     There are at most about a hundred. And -0.0, which is stored as 0.0."""
     if text == "0.0":
         return [-0.0]
-    if len(text) > _MAX_NUMBER_CHARS or not (_DECIMAL.fullmatch(text) or _has_exponent(text)):
+    if len(text) > _MAX_NUMBER_CHARS or _digits(text) > _SQLITE_DIGITS:
         return []
-    digits = text.lstrip("-").split("e")[0].replace(".", "").lstrip("0")
-    if len(digits.removesuffix("0")) > _SQLITE_DIGITS:
-        return []
-    # Infinite for the largest floats, which are rounded up past the last one.
     rounded = float(text)
+    # No float is rounded to zero, and only the largest past the last one.
+    if rounded == 0 or (math.isinf(rounded) and text.lstrip("-") != _SQLITE_LARGEST):
+        return []
     found: List[float] = []
     for direction in (-math.inf, math.inf):
         value = math.nextafter(rounded, direction)
@@ -139,9 +155,10 @@ def _rounded_away(text: str) -> List[float]:
             found.append(value)
             value = math.nextafter(value, direction)
         # And the next few: near a tie SQLite does not always round as
-        # Python does.
+        # Python does. Not next to zero, where floats are further apart than
+        # 15 digits tell.
         for _ in range(_SQLITE_SLACK):
-            if math.isfinite(value):
+            if math.isfinite(value) and abs(value) >= _SQLITE_SLACK_FROM:
                 found.append(value)
                 value = math.nextafter(value, direction)
     return found
