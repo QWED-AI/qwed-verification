@@ -32,6 +32,10 @@ verdict changes, no `proof_ref` changes, and there is no new setting.
     `pending` until its audit row is written.
 - **From 16.0.0 or earlier:** "Upgrading to 17.0.0", below, applies as it
   is written. Install 17.0.3 where it says 17.0.0.
+- **From before 16.0.0:** also read "Upgrading to 16.0.0", below. Upgrade
+  every process that shares the database together, as an earlier server
+  cannot verify an audit row a later one wrote; and if you keep `proof_ref`s
+  as identifiers, follow its rules for them.
 - **Go:** `go get github.com/QWED-AI/qwed-verification/sdk-go/v17@v17.0.3`.
 - **GitHub Action:** pin `QWED-AI/qwed-verification@v17.0.3`.
 
