@@ -6,11 +6,11 @@ the deterministic security scan; main passes in its append and cap helpers,
 so this module does not import it.
 """
 
-import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from qwed_new.core.audit_queue import append_off_the_loop
 from qwed_new.core.batch import BatchItem, BatchJob
 from qwed_new.core.diagnostics import AdmissionDecision, claim_verified_item
 from qwed_new.core.models import VerificationLog
@@ -125,6 +125,6 @@ def batch_audit_hook(
             # or one whose result was withheld, has none.
             proof_evidence=item.proof_evidence if item.result is not None else None,
         )
-        await asyncio.to_thread(commit_log, log)
+        await append_off_the_loop(commit_log, log)
 
     return append

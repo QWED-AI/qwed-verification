@@ -7,9 +7,10 @@ from fastapi import APIRouter, HTTPException, Depends, Header, Request
 from fastapi.concurrency import run_in_threadpool
 from typing import Optional, List
 from datetime import datetime, timezone
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from qwed_new.core.database import get_session, release_connection
+from qwed_new.core.database import get_session, gives_connection_back, release_connection
 from qwed_new.core.models import User, Organization, ApiKey
 from qwed_new.core.rate_limiter import check_auth_rate_limit
 from .models import (
@@ -137,11 +138,10 @@ def _create_account(request: SignUpRequest, password_hash: str, session: Session
         display_name=request.organization_name,
         tier="free"
     )
-    session.add(org)
-    session.flush()
-
     # Create user (first user is owner)
     try:
+        session.add(org)
+        session.flush()
         user = User(
             email=request.email,
             password_hash=password_hash,
@@ -154,6 +154,10 @@ def _create_account(request: SignUpRequest, password_hash: str, session: Session
         session.refresh(user)
     except Exception as e:
         session.rollback()
+        # Another sign-up can take a name while this one hashes its password:
+        # that is a 400, as it is when the name was taken before.
+        if isinstance(e, IntegrityError):
+            _refuse_taken_names(request, session)
         # The type only: a database error's message and parameters can hold
         # the email and the password hash.
         logger.error("User creation failed during signup: %s", type(e).__name__)
@@ -248,7 +252,10 @@ def get_current_user(
     
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
-    
+
+    # The role check runs in a thread of its own: holding a connection until
+    # it gets one could leave every thread waiting for a connection.
+    release_connection(session, user)
     return user
 
 
@@ -282,6 +289,7 @@ ROLE_REFUSED = {403: {"description": "User or organisation inactive, or role not
 _MAX_KEY_ID = 2**63 - 1
 
 @router.get("/me", responses=ROLE_REFUSED)
+@gives_connection_back
 def get_me(
     current_user: User = _READER,
     session: Session = _SESSION,
@@ -294,6 +302,7 @@ def get_me(
     return _user_body(current_user, session.get(Organization, current_user.organization_id))
 
 @router.post("/api-keys", response_model=APIKeyResponse, responses=ROLE_REFUSED)
+@gives_connection_back
 def create_api_key_endpoint(
     request: APIKeyCreateRequest,
     current_user: User = _WRITER,
@@ -323,6 +332,7 @@ def create_api_key_endpoint(
     }
 
 @router.get("/api-keys", response_model=List[APIKeyListItem], responses=ROLE_REFUSED)
+@gives_connection_back
 def list_api_keys(
     current_user: User = _READER,
     session: Session = Depends(get_session)
@@ -381,6 +391,7 @@ def list_api_keys(
                              "or another user's key for a member or viewer"},
     },
 )
+@gives_connection_back
 def revoke_api_key_endpoint(
     key_id: str,
     current_user: User = _READER,

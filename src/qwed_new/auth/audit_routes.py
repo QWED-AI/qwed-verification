@@ -13,7 +13,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, gives_connection_back
 from qwed_new.core.audit_export import (
     EXPORT_MAX_ROWS,
     TRUNCATED_HEADER,
@@ -69,6 +69,7 @@ def _org_log(session: Session, log_id: int, organization_id: int) -> Verificatio
     "/logs",
     responses={**ROLE_REFUSED, 404: {"description": "The before cursor is not a log in the organisation"}},
 )
+@gives_connection_back
 def get_logs(
     limit: int = Query(50, le=200),
     status: Optional[str] = Query(None),
@@ -156,6 +157,7 @@ def get_logs(
     "/logs/{log_id}",
     responses={**ROLE_REFUSED, 404: {"description": "No such log in the organisation"}},
 )
+@gives_connection_back
 def get_log_detail(
     log_id: int,
     current_user: User = _READER,
@@ -207,6 +209,7 @@ _EXPORT_MAX_ROWS = EXPORT_MAX_ROWS
     "/export",
     responses={**ROLE_REFUSED, 400: {"description": "start is after end"}},
 )
+@gives_connection_back
 def export_logs(
     start: datetime | None = _EXPORT_START,
     end: datetime | None = _EXPORT_END,

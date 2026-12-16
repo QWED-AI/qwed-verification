@@ -24,11 +24,18 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     a model or a password hash runs (`release_connection` in
     `core/database.py`).
   - No route waits for the database on the event loop: the key and session
-    checks, the audit append and the routes that only read or write the
-    database run in worker threads.
+    checks and the routes that only read or write the database run in worker
+    threads, and none holds a connection while it waits for a thread. Audit
+    entries are appended in a thread of their own, so a slow append does not
+    keep other requests from being authenticated.
   - An agent's daily cost is added by the database. It was read and written
     back, so calls that end together, which now can, would have counted once.
-  - No answer changes, and there is no new setting.
+  - Two sign-ups for one email or organisation name at the same time: the
+    second is answered 400, as when the name was taken before. It was a 500.
+  - Two re-issues of one agent's token at the same time: the one that lost is
+    answered 409. Both were answered 200, and one of the tokens did not work.
+    `AgentRegistry.reissue_agent_token` returns None for it.
+  - No other answer changes, and there is no new setting.
   - Tests: `tests/test_db_connections_released.py` holds every route that
     uses the database to both rules, and a new route has to be added to it.
 

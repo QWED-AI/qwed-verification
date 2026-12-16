@@ -17,12 +17,13 @@ import traceback
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import anyio.to_thread
 import httpx
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import event
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from qwed_new.api import main
 from qwed_new.auth import routes as auth_routes
@@ -32,7 +33,7 @@ from qwed_new.core.agent_models import Agent
 from qwed_new.core.agent_registry import agent_registry
 from qwed_new.core.database import get_session, release_connection
 from qwed_new.core.fact_verifier import FactVerifier
-from qwed_new.core.models import ApiKey, Organization, User
+from qwed_new.core.models import ApiKey, Organization, User, VerificationLog
 
 PASSWORD = "correct horse battery staple"
 
@@ -73,7 +74,7 @@ def env(tmp_path, monkeypatch):
         # Used within the minute: the first use writes last_used_at, and that
         # commit gave the connection back, which hid the defect.
         key = ApiKey(
-            key_hash=digest, key_preview="k", organization_id=org.id, user_id=owner.id, last_used_at=datetime.now(timezone.utc),
+            name="k", key_hash=digest, key_preview="k", organization_id=org.id, user_id=owner.id, last_used_at=datetime.now(timezone.utc),
         )
         session.add(key)
         session.commit()
@@ -180,6 +181,18 @@ def test_every_route_that_uses_the_database_is_tried():
     assert _database_routes() == set(NAMES)
 
 
+# Every other route answers its request 200.
+ANSWERS = {
+    "get_checkpoint": 409,  # no chained entry yet
+    "get_log_detail": 404,
+    "verify_audit_log_entry": 404,
+    "get_batch_status": 404,
+    "revoke_api_key_endpoint": 404,
+    "get_global_metrics": 403,  # not a platform operator
+    "prometheus_metrics": 403,
+}
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_no_route_takes_a_connection_on_the_event_loop(env, name):
     method, path, sent = _requests(env)[name]
@@ -187,10 +200,42 @@ def test_no_route_takes_a_connection_on_the_event_loop(env, name):
     with_errors = TestClient(main.app, raise_server_exceptions=False)
     answer = with_errors.request(method, path, **sent)
 
-    # Past authentication, or the route was not really tried.
-    assert answer.status_code not in (401, 422), answer.text
+    # What the route answers for this request: a 500, or a request refused
+    # before the database work, would not have tried it.
+    assert answer.status_code == ANSWERS.get(name, 200), answer.text
     assert env.on_loop == []
     assert env.engine.pool.checkedout() == 0
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_no_route_holds_a_connection_while_it_waits_for_a_thread(env, monkeypatch, name):
+    # With every thread waiting for a connection, a request that holds one and
+    # needs a thread to go on never gets it. FastAPI also takes a thread after
+    # a plain ``def`` route returns, to build its response.
+    held, run_sync, to_thread = [], anyio.to_thread.run_sync, asyncio.to_thread
+
+    def note(func):
+        if env.engine.pool.checkedout():
+            held.append(getattr(func, "__qualname__", repr(func)))
+
+    async def run_sync_noted(func, *args, limiter=None, **kwargs):
+        # A dependency's exit, which gives the connection back, has a limiter
+        # of its own and so never waits for these threads.
+        if limiter is None:
+            note(func)
+        return await run_sync(func, *args, limiter=limiter, **kwargs)
+
+    async def to_thread_noted(func, *args, **kwargs):
+        note(func)
+        return await to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", run_sync_noted)
+    monkeypatch.setattr(asyncio, "to_thread", to_thread_noted)
+    method, path, sent = _requests(env)[name]
+
+    TestClient(main.app, raise_server_exceptions=False).request(method, path, **sent)
+
+    assert held == []
 
 
 # ---------------------------------------------------------------------------
@@ -322,3 +367,123 @@ def test_every_call_of_an_agent_counts_against_its_budget(env):
 
     with Session(env.engine) as session:
         assert session.get(Agent, env.agent).current_cost_today == 4.0
+
+
+def test_two_sign_ups_for_one_name_at_once_make_one_account(env, monkeypatch):
+    # Both pass the check before the password is hashed. The second was
+    # answered 500 by the database's unique index.
+    together, real = threading.Barrier(2), auth_routes.hash_password
+
+    def hash_together(password):
+        together.wait(timeout=20)
+        return real(password)
+
+    monkeypatch.setattr(auth_routes, "hash_password", hash_together)
+    _, path, sent = _requests(env)["signup"]
+    client = TestClient(main.app, raise_server_exceptions=False)
+
+    answers = _at_once(2, lambda: client.post(path, **sent))
+
+    assert sorted(answer.status_code for answer in answers) == [200, 400]
+    assert [a.json()["detail"] for a in answers if a.status_code == 400] == ["Email already registered"]
+
+
+def test_only_one_of_two_reissues_is_told_its_token_works(env):
+    with Session(env.engine) as first, Session(env.engine) as second:
+        seen_first, seen_second = first.get(Agent, env.agent), second.get(Agent, env.agent)
+        for session in (first, second):
+            session.expunge_all()
+            session.rollback()
+        first.add(seen_first)
+        second.add(seen_second)
+
+        token = agent_registry.reissue_agent_token(first, seen_first)
+        refused = agent_registry.reissue_agent_token(second, seen_second)
+
+        assert refused is None
+        assert agent_registry.authenticate_agent(first, token).id == env.agent
+
+
+def test_a_reissue_that_lost_is_answered_409(env, monkeypatch):
+    monkeypatch.setattr(agent_registry, "reissue_agent_token", lambda *_: None)
+    method, path, sent = _requests(env)["reissue_agent_token"]
+
+    answer = TestClient(main.app).request(method, path, **sent)
+
+    assert answer.status_code == 409
+    assert "agent_token" not in answer.json()
+
+
+# ---------------------------------------------------------------------------
+# Threads: none is kept waiting for what another thread has to give
+# ---------------------------------------------------------------------------
+
+async def _all_at_once(count, env, name):
+    method, path, sent = _requests(env)[name]
+    transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=60) as client:
+        answers = await asyncio.gather(*(client.request(method, path, **sent) for _ in range(count)))
+    return {answer.status_code for answer in answers}
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("name", ["get_me", "list_api_keys", "list_org_users", "list_agents", "get_tenant_logs"])
+def test_more_requests_than_threads_are_all_answered(env, name):
+    # Greptile on PR #812: a dependency that returned with its connection left
+    # the next one, in a thread of its own, to give it back. With every thread
+    # waiting for a connection, it never ran.
+    started = time.perf_counter()
+
+    assert asyncio.run(_all_at_once(120, env, name)) == {200}
+    assert time.perf_counter() - started < 10
+
+
+@pytest.mark.serial
+def test_a_slow_audit_append_does_not_keep_the_other_requests_waiting(env, monkeypatch):
+    # CodeAnt and CodeRabbit on PR #812: appends wait for one lock, and
+    # waited for it in the threads that authenticate requests.
+    stuck, real = threading.Event(), main._safe_commit_log
+
+    def slow(log):
+        stuck.wait(timeout=30)
+        real(log)
+
+    monkeypatch.setattr(main, "_safe_commit_log", slow)
+
+    async def run():
+        waiting = asyncio.create_task(_all_at_once(60, env, "verify_process"))
+        await asyncio.sleep(1)
+        started = time.perf_counter()
+        others = await _all_at_once(5, env, "get_tenant_logs")
+        took = time.perf_counter() - started
+        assert not waiting.done()
+        stuck.set()
+        return others, took, await waiting
+
+    others, took, waited = asyncio.run(run())
+
+    assert (others, waited) == ({200}, {200})
+    assert took < 5
+
+
+def test_an_audit_row_keeps_the_caller_and_the_routes_own_time(env):
+    _, path, sent = _requests(env)["verify_math"]
+    release, client = threading.Event(), TestClient(main.app)
+    # The first one starts the math worker, which takes its time.
+    assert client.post(path, **sent).status_code == 200
+    from qwed_new.core import audit_queue
+
+    audit_queue._APPENDS.submit(release.wait, 30)
+    answers = []
+    request = threading.Thread(target=lambda: answers.append(client.post(path, **sent)))
+    request.start()
+    time.sleep(1.5)
+    release.set()
+    request.join()
+
+    assert answers[0].status_code == 200
+    with Session(audit_logger.engine) as session:
+        row = session.exec(select(VerificationLog).order_by(VerificationLog.id.desc())).first()
+    assert row.api_key_id == env.key_id
+    # Not the 1.5 seconds it waited behind another append (#528).
+    assert row.latency_ms < 1400

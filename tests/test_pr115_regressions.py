@@ -8,8 +8,8 @@ from qwed_new.api.main import (
     app,
     get_current_tenant,
     get_session,
-    _run_agent_security_checks,
 )
+from qwed_new.api.agent_checks import _run_agent_security_checks
 from qwed_new.core.consensus_verifier import ConsensusVerifier, VerificationMode
 from qwed_new.core.diagnostics import DiagnosticResult
 from qwed_new.core.logic_verifier import LogicVerifier
@@ -42,8 +42,8 @@ def test_agent_security_checks_are_server_enforced():
     request = AgentVerifyRequest(query="Fetch recent issues", tool_schema={"name": "agent_query"})
 
     with (
-        patch("qwed_new.api.main._run_exfiltration_check") as mock_exfiltration,
-        patch("qwed_new.api.main._run_mcp_poison_check") as mock_mcp,
+        patch("qwed_new.api.agent_checks._run_exfiltration_check") as mock_exfiltration,
+        patch("qwed_new.api.agent_checks._run_mcp_poison_check") as mock_mcp,
     ):
         _run_agent_security_checks(session, 99, agent, request)
 

@@ -160,7 +160,7 @@ def test_verify_rag_endpoint_exception_no_leak(mock_rag_init, client):
 
 @patch("qwed_sdk.guards.mcp_poison_guard.MCPPoisonGuard.verify_tool_definition")
 @patch("qwed_sdk.guards.exfiltration_guard.ExfiltrationGuard.scan_payload")
-@patch("qwed_new.api.main.agent_registry")
+@patch("qwed_new.api.agent_checks.agent_registry")
 def test_agent_verify_security_checks(mock_registry, mock_scan_payload, mock_verify_tool_definition, client):
     mock_agent = MagicMock(id=99, organization_id=1)
     mock_registry.authenticate_agent.return_value = mock_agent
@@ -220,13 +220,14 @@ def test_agent_verify_without_tool_schema_skips_mcp_check(mock_registry, mock_sc
     mock_scan_payload.return_value = {"verified": True}
     mock_process_agent_verification.return_value = {"status": "VERIFIED"}
 
-    response = client.post(
-        "/agents/99/verify",
-        json={
-            "query": "Fetch recent issues"
-        },
-        headers={"x-agent-token": "test-token"}
-    )
+    with patch("qwed_new.api.agent_checks.agent_registry", mock_registry):
+        response = client.post(
+            "/agents/99/verify",
+            json={
+                "query": "Fetch recent issues"
+            },
+            headers={"x-agent-token": "test-token"}
+        )
 
     assert response.status_code == 200
     mock_process_agent_verification.assert_awaited_once()

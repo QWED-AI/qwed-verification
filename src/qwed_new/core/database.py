@@ -1,6 +1,9 @@
+import functools
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.engine.url import make_url
@@ -58,3 +61,22 @@ def release_connection(session: Session, *keep: SQLModel) -> None:
         if row in session:
             session.expunge(row)
     session.rollback()
+
+
+def gives_connection_back(route: Callable[..., Any]) -> Callable[..., Any]:
+    """For a plain ``def`` route that uses ``session``: give its connection
+    back when it returns.
+
+    FastAPI takes another worker thread to build such a route's response. If
+    the connection were still held, and every thread waited for one, neither
+    would ever come. Return plain values, not rows: a row would be read again.
+    """
+
+    @functools.wraps(route)
+    def run(*args: Any, session: Session, **kwargs: Any) -> Any:
+        try:
+            return route(*args, session=session, **kwargs)
+        finally:
+            release_connection(session)
+
+    return run

@@ -58,8 +58,9 @@ from qwed_new.core.route_diagnostics import (
 )
 from qwed_new.core.trust import AdmissionRule, attest_and_enforce
 from qwed_new.core.tenant_context import get_current_tenant, TenantContext
-from qwed_new.core.database import create_db_and_tables, get_session, release_connection
+from qwed_new.core.database import create_db_and_tables, get_session, gives_connection_back, release_connection
 from qwed_new.core.audit_logger import get_audit_logger
+from qwed_new.core.audit_queue import append_off_the_loop
 from qwed_new.core.attestation import get_attestation_service
 from qwed_new.core.models import VerificationLog, ApiKey, User, Organization
 from qwed_new.core.rate_limiter import check_rate_limit
@@ -478,10 +479,8 @@ def _safe_commit_log(log):
 
 
 async def _commit_log(log) -> None:
-    """``_safe_commit_log`` in a worker thread. It takes a connection of its
-    own and waits for the organisation's chain lock, and waiting on the event
-    loop would stop every other request."""
-    await run_in_threadpool(_safe_commit_log, log)
+    """``_safe_commit_log`` off the event loop (see core/audit_queue.py)."""
+    await append_off_the_loop(_safe_commit_log, log)
 
 
 class VerifyRequest(BaseModel):
@@ -516,6 +515,7 @@ def get_optional_current_user(
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
 
+    release_connection(session, user)
     return user
 
 
@@ -537,6 +537,7 @@ def get_optional_api_key_record(
     hashed_key = hash_api_key(x_api_key)
     statement = select(ApiKey).where(ApiKey.key_hash == hashed_key, ApiKey.is_active)
     api_key = session.execute(statement).scalars().first()
+    release_connection(session, *([api_key] if api_key else []))
 
     # Any x-api-key that is not a usable credential resolves to None, never a
     # raise, so a request that also carries a valid operator JWT is not
@@ -672,7 +673,7 @@ async def verify_natural_language(
 _natural_language_diagnostic = natural_language_diagnostic
 
 
-def _logic_route_response(dr: DiagnosticResult, query: str, organization_id) -> dict:
+async def _logic_route_response(dr: DiagnosticResult, query: str, organization_id) -> dict:
     """Enforce, log and return a /verify/logic verdict.
 
     The verdict covers the constraints an LLM wrote from the question, not the
@@ -694,7 +695,7 @@ def _logic_route_response(dr: DiagnosticResult, query: str, organization_id) -> 
         admission=admission.value,
         raw_llm_output=raw_llm_output,
     )
-    _safe_commit_log(log)
+    await _commit_log(log)
     response = _merge_response(dr)
     response["admission"] = admission.value
     return response
@@ -720,7 +721,7 @@ async def verify_logic(
         )
 
         # Shared with /verify/batch (#494).
-        return await run_in_threadpool(_logic_route_response, logic_diagnostic(result), request.query, tenant.organization_id)
+        return await _logic_route_response(logic_diagnostic(result), request.query, tenant.organization_id)
 
     except HTTPException:
         raise
@@ -742,7 +743,7 @@ async def verify_logic(
         # The model's translation, where it returned one, still goes to the
         # audit row (#578).
         dr = dr.with_audit_record(raw_llm_output_of(result))
-        return await run_in_threadpool(_logic_route_response, dr, request.query, tenant.organization_id)
+        return await _logic_route_response(dr, request.query, tenant.organization_id)
 
 # #353 (CodeAnt + CodeRabbit on PR #354): the byte cap bounds TRANSFER,
 # not pandas memory — parse in chunks and abort the moment the accumulated
@@ -1646,6 +1647,7 @@ async def get_tenant_metrics(
     return metrics
 
 @app.get("/logs")
+@gives_connection_back
 def get_tenant_logs(
     limit: int = 10,
     tenant: TenantContext = Depends(get_current_tenant),
@@ -1685,6 +1687,7 @@ from qwed_new.core.agent_registry import agent_registry, registration_error
 from qwed_new.core.agent_models import Agent
 from qwed_new.core.tool_approval import tool_approval
 from qwed_new.api.admin_auth import AdminContext, require_admin_role
+from qwed_new.api.agent_checks import admit_agent_request
 import json
 
 # Registering an agent needs an owner or an admin, as the other agent routes
@@ -1715,82 +1718,6 @@ class AgentVerifyRequest(BaseModel):
 class ToolCallRequest(BaseModel):
     tool_params: dict
 
-def _require_authenticated_agent(session: Session, agent_id: int, x_agent_token: str) -> Agent:
-    agent = agent_registry.authenticate_agent(session, x_agent_token)
-    if not agent or agent.id != agent_id:
-        raise HTTPException(status_code=401, detail="Invalid agent token")
-    return agent
-
-def _enforce_agent_budget(session: Session, agent_id: int, agent: Agent, query: str) -> None:
-    budget_ok, budget_reason = agent_registry.check_budget(session, agent_id)
-    if budget_ok:
-        return
-
-    agent_registry.log_activity(
-        session, agent_id, agent.organization_id,
-        "verification_request", "Budget exceeded", "blocked",
-        input_data=query
-    )
-    raise HTTPException(status_code=403, detail=budget_reason)
-
-def _run_exfiltration_check(session: Session, agent_id: int, agent: Agent, query: str) -> None:
-    from qwed_sdk.guards.exfiltration_guard import ExfiltrationGuard
-
-    guard = ExfiltrationGuard()
-    res = guard.scan_payload(query)
-    if res.get("verified"):
-        return
-
-    agent_registry.log_activity(
-        session, agent_id, agent.organization_id,
-        "verification_request", "Exfiltration blocked", "blocked",
-        input_data=None
-    )
-    raise HTTPException(status_code=403, detail="Potential exfiltration detected: " + res.get("message", ""))
-
-def _run_mcp_poison_check(session: Session, agent_id: int, agent: Agent, tool_schema: Optional[dict]) -> None:
-    if not tool_schema:
-        raise HTTPException(
-            status_code=400,
-            detail="'tool_schema' is required when mcp_poison check is enabled"
-        )
-
-    from qwed_sdk.guards.mcp_poison_guard import MCPPoisonGuard
-
-    guard = MCPPoisonGuard()
-    res = guard.verify_tool_definition(tool_schema)
-    if res.get("verified"):
-        return
-
-    agent_registry.log_activity(
-        session, agent_id, agent.organization_id,
-        "verification_request", "MCP Poisoning blocked", "blocked",
-        input_data=None
-    )
-    raise HTTPException(status_code=403, detail="Potential MCP Model Context Poisoning detected")
-
-def _run_agent_security_checks(
-    session: Session,
-    agent_id: int,
-    agent: Agent,
-    request: AgentVerifyRequest,
-) -> None:
-    _run_exfiltration_check(session, agent_id, agent, request.query)
-    if request.tool_schema:
-        _run_mcp_poison_check(session, agent_id, agent, request.tool_schema)
-
-def _admit_agent_request(session: Session, agent_id: int, x_agent_token: str, request: AgentVerifyRequest) -> Agent:
-    """The agent, once its token, budget and request are accepted. Holds no
-    connection after it returns, so none is kept while the model answers."""
-    agent = _require_authenticated_agent(session, agent_id, x_agent_token)
-    _enforce_agent_budget(session, agent_id, agent, request.query)
-    _run_agent_security_checks(session, agent_id, agent, request)
-    # An earlier commit expired it, and it is kept as loaded.
-    session.refresh(agent)
-    release_connection(session, agent)
-    return agent
-
-
 async def _process_agent_verification(agent: Agent, request: AgentVerifyRequest) -> dict:
     try:
         return await control_plane.process_natural_language(
@@ -1811,6 +1738,7 @@ async def _process_agent_verification(agent: Agent, request: AgentVerifyRequest)
         500: {"description": "Agent registration failed due to an internal error"},
     },
 )
+@gives_connection_back
 def register_agent(
     request: AgentRegistrationRequest,
     admin: AdminContext = _AGENT_REGISTRAR,
@@ -1871,7 +1799,7 @@ async def agent_verify(
     import time
     start_time = time.time()
 
-    agent = await run_in_threadpool(_admit_agent_request, session, agent_id, x_agent_token, request)
+    agent = await run_in_threadpool(admit_agent_request, session, agent_id, x_agent_token, request)
     result = await _process_agent_verification(agent, request)
 
     # The same row /verify/natural_language writes, plus the agent id.
@@ -1922,6 +1850,7 @@ async def agent_verify(
     return response
 
 @app.post("/agents/{agent_id}/tools/{tool_name}")
+@gives_connection_back
 def agent_tool_call(
     agent_id: int,
     tool_name: str,
@@ -2231,6 +2160,7 @@ _FOREIGN_ORG_RESPONSE = {403: {"description": _FOREIGN_ORG_DETAIL}}
 
 @app.get("/admin/compliance/verify/{log_id}", tags=["Compliance"],
          responses={404: {"description": "Audit log entry not found"}})
+@gives_connection_back
 def verify_audit_log_entry(
     log_id: int,
     ctx: AdminContext = _REQUIRE_ADMIN_OR_SESSION,
@@ -2283,6 +2213,7 @@ def get_threat_summary(
 @app.post("/admin/keys/rotate", tags=["Security"],
           responses={403: {"description": "Not permitted to rotate this key"},
                      404: {"description": "Key not found"}})
+@gives_connection_back
 def rotate_api_key(
     key_id: int,
     ctx: AdminContext = _REQUIRE_MEMBER_OR_SESSION,
@@ -2333,8 +2264,10 @@ def rotate_api_key(
     responses={
         403: {"description": "API key not live, or role below member"},
         404: {"description": "No such agent in the caller's organisation"},
+        409: {"description": "Another request re-issued the token at the same time"},
     },
 )
+@gives_connection_back
 def reissue_agent_token(
     agent_id: int,
     ctx: AdminContext = _REQUIRE_ADMIN_OR_MEMBER,
@@ -2352,6 +2285,10 @@ def reissue_agent_token(
         # 404, not 403: do not confirm that an agent id in another org exists.
         raise HTTPException(status_code=404, detail="Agent not found")
     agent_token = agent_registry.reissue_agent_token(session, agent)
+    if agent_token is None:
+        # Another request replaced it first: the token this one made would
+        # not work, and theirs is not this caller's to see.
+        raise HTTPException(status_code=409, detail="The token was re-issued by another request. Try again if you need a new one.")
     return {
         "agent_id": agent.id,
         "agent_token": agent_token,  # Show once
