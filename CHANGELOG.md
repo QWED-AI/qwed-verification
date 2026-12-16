@@ -8,18 +8,25 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
-### Fixed
+### Security fixes (advisories)
 
-- **Slow requests no longer stop the whole server.** A request kept its
-  database connection until it ended, the wait for a model or an engine
-  included, and an API key was looked up on the event loop. The pool has 15
-  connections, so with about 16 slow requests at once the next one waited
-  for a connection on the event loop, and nothing else ran: no request could
-  finish and give its own back. `/health` did not answer for 30 seconds or
-  more, and some requests were answered 500. Any API key could cause it,
-  below every rate limit, and so could ordinary load with a slow model. It
-  affects the server from 8.0.0, the oldest release measured, with SQLite
-  and with PostgreSQL.
+One advisory, found in the project's own review. It is published on the
+repository Security tab with the release that carries the fix, so its link
+opens from then. It affects the server from 8.0.0, the oldest release
+measured, to 17.0.2, with SQLite and with PostgreSQL; upgrading is
+recommended.
+
+- **Slow requests no longer stop the whole server
+  ([GHSA-cxc2-m85p-hpmg](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-cxc2-m85p-hpmg),
+  medium).** A request kept its database connection until it ended, the
+  wait for a model or an engine included, and an API key was looked up on
+  the event loop. The pool has 15 connections, so with about 16 slow
+  requests at once the next one waited for a connection on the event loop,
+  and nothing else ran: no request could finish and give its own back.
+  `/health` did not answer for 30 seconds or more, and some requests were
+  answered 500, for every organisation. Any valid API key could cause it,
+  below every rate limit, and so could ordinary load with a slow model. No
+  verdict was wrong and no data was disclosed.
   - The connection is given back once the caller is known, before an engine,
     a model or a password hash runs (`release_connection` in
     `core/database.py`).
@@ -36,8 +43,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     answered 409. Both were answered 200, and one of the tokens did not work.
     `AgentRegistry.reissue_agent_token` returns None for it.
   - No other answer changes, and there is no new setting.
-  - Tests: `tests/test_db_connections_released.py` holds every route that
-    uses the database to both rules, and a new route has to be added to it.
+  - Regression tests: `tests/test_db_connections_released.py` holds every
+    route that uses the database to both rules, and a new route has to be
+    added to it.
 
 ## [17.0.2] - 2026-12-15
 
