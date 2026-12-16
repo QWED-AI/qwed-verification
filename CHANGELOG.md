@@ -8,6 +8,56 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security fixes (advisories)
+
+One advisory, found in the project's own review. It is published on the
+repository Security tab with the release that carries the fix, so its link
+opens from then.
+
+- **The LangChain callback's `block_on_failure` blocks
+  ([GHSA-fw54-g3rr-hvhm](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-fw54-g3rr-hvhm),
+  low).** `QWEDVerificationCallback` took `block_on_failure`, stored it and
+  never read it, since the module was added (2.0.0): with it set, an output
+  QWED refused was recorded and then carried on to the caller (#795). Now,
+  when any check of an output is not verified, UNVERIFIABLE included, the
+  callback raises `QWEDVerificationBlocked`, which carries the output's
+  results, and sets `raise_error` so that LangChain passes it to the caller:
+  `invoke` returns nothing. An output with no check, such as prose with no
+  math, code or SQL in it, is not blocked, as the callback gates what it
+  checks.
+  - Regression tests: `tests/test_langchain_1x.py`.
+
+### Fixed
+
+- **`qwed_sdk.langchain` works on LangChain 1.x (#795).** It imported
+  `langchain.callbacks.base` and `langchain.schema`, which LangChain 1.x
+  removed, so every class fell back to `object`: the tools were not
+  LangChain tools, and passing the callback made `invoke` raise
+  `AttributeError`.
+  - It imports from `langchain-core` (`tools`, `callbacks`, `outputs`,
+    `agents`), tested with langchain-core 0.3.0, langchain 1.0.0 and the
+    newest release (langchain 1.7.0, langchain-core 1.9.5, langgraph 1.3.4).
+  - Without LangChain the module still imports, but building a tool or the
+    callback raises `ImportError` naming `qwed[langchain]`: it never builds
+    an object that looks like a guard and checks nothing.
+  - `QWEDVerifiedChain` calls `invoke` and `ainvoke`, which runnables have,
+    and keeps `run` and `arun` as other names for them. A runnable's output
+    must be text, or a message whose content is text; anything else is
+    returned with `verified=False`, `UNVERIFIABLE`, and is not sent.
+  - `QWEDVerifiedChain(auto_correct=True)` no longer replaces the output: it
+    swapped in a `corrected` text that QWED had not verified, and no route
+    returns one. It warns (`DeprecationWarning`) and has no effect.
+  - `on_chain_end` takes a runnable's output, which may be a string, as well
+    as a chain's dict; values that are not text are skipped.
+  - Results are logged through `logging`, not printed, so a console that
+    cannot encode them no longer makes the callback fail.
+  - The `langchain` extra is `langchain-core>=0.3.0` and `langchain>=1.0.0`,
+    the releases tested. The docstrings use `create_agent` and `invoke`.
+  - CI runs the LangChain tests in a job of their own against those three
+    releases, through LangChain itself: a tool in an agent, the callback on
+    a model, and the chain wrapper on a runnable. `langchain-core` is in the
+    `dev` extra, so the test job builds real LangChain classes too.
+
 ## [17.0.3] - 2026-12-16
 
 A patch release. It fixes one advisory found in the project's own review:

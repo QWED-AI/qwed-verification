@@ -4,11 +4,11 @@ This module provides native LangChain support for QWED verification.
 Install with: pip install 'qwed[langchain]'
 
 Usage:
+    from langchain.agents import create_agent
     from qwed_sdk.integrations.langchain import QWEDTool
-    from langchain.agents import initialize_agent
-    
-    tool = QWEDTool(model="gpt-4o-mini")
-    agent = initialize_agent(tools=[tool], llm=llm)
+
+    tool = QWEDTool(provider="openai", model="gpt-4o-mini")
+    agent = create_agent("openai:gpt-4o-mini", tools=[tool])
 """
 from typing import Optional, Type
 

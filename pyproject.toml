@@ -92,7 +92,9 @@ symbolic = [
     # CrossHair runs only in the Docker sandbox (#431); the host needs the client.
     "docker>=7.0.0",
 ]
-langchain = ["langchain>=0.1.0", "langchain-core"]
+# qwed_sdk.langchain needs langchain-core (tested from 0.3.0); create_agent,
+# which its examples use, is in langchain from 1.0.0. Both tested to 1.x (#795).
+langchain = ["langchain-core>=0.3.0", "langchain>=1.0.0"]
 crewai = ["crewai>=0.1.0"]
 llamaindex = ["llama-index-core>=0.10.0"]
 dev = [
@@ -107,6 +109,8 @@ dev = [
     "matplotlib>=3.7.0",
     "docker>=7.0.0",
     "jsonschema>=4.20.0",
+    # The LangChain integration's tests build real LangChain classes (#795).
+    "langchain-core>=0.3.0",
     # tests/test_badges_svg_escaping.py parses badges with the hardened parser.
     "defusedxml>=0.7.1",
 ]

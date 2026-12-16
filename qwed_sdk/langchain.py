@@ -1,21 +1,30 @@
 """
 QWED LangChain Integration
 
-Provides seamless integration with LangChain for automatic verification
-of LLM outputs in chains and agents.
+Tools, a callback and a chain wrapper that verify LLM output through a QWED
+server, for LangChain 1.x (``langchain-core``). Install with
+``pip install 'qwed[langchain]'``.
 
 Usage:
-    from qwed_sdk.langchain import QWEDTool, QWEDVerificationCallback
+    from langchain.agents import create_agent
+    from qwed_sdk.langchain import QWEDMathTool, QWEDVerificationCallback
 
-    # As a Tool
-    agent = initialize_agent(tools=[QWEDTool()], llm=llm)
+    # As tools of an agent
+    agent = create_agent(model, tools=[QWEDMathTool()])
 
-    # As a Callback (auto-verify all outputs)
-    chain = LLMChain(llm=llm, callbacks=[QWEDVerificationCallback()])
+    # As a callback: every output is checked, and with block_on_failure=True
+    # an output that is not verified raises QWEDVerificationBlocked
+    callback = QWEDVerificationCallback(block_on_failure=True)
+    agent.invoke({"messages": [...]}, config={"callbacks": [callback]})
+
+Without LangChain the module still imports, but building a tool or the
+callback raises ImportError: it never builds an object that looks like a
+guard and checks nothing.
 """
 
 import logging
 import re
+import warnings
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 from dataclasses import dataclass
 
@@ -38,37 +47,61 @@ except ImportError:
 # LangChain Tool
 # ============================================================================
 
+_LANGCHAIN_MISSING = (
+    "qwed_sdk.langchain needs LangChain (langchain-core): pip install 'qwed[langchain]'"
+)
+
 try:
-    from langchain.tools import BaseTool
-    from langchain.callbacks.base import BaseCallbackHandler
-    from langchain.schema import LLMResult, AgentFinish
+    from langchain_core.agents import AgentFinish
+    from langchain_core.callbacks import BaseCallbackHandler
+    from langchain_core.outputs import LLMResult
+    from langchain_core.tools import BaseTool
     LANGCHAIN_AVAILABLE = True
 except ImportError:
     LANGCHAIN_AVAILABLE = False
-    # Stub classes for type hints
-    class BaseTool:
-        pass
-    class BaseCallbackHandler:
-        pass
+
+    # Without LangChain the module imports, so that it can be inspected, but
+    # nothing in it can be built: a tool or a callback that is not LangChain's
+    # would look like a guard and check nothing.
+    class BaseTool:  # type: ignore[no-redef]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise ImportError(_LANGCHAIN_MISSING)
+
+    class BaseCallbackHandler:  # type: ignore[no-redef]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise ImportError(_LANGCHAIN_MISSING)
 
 
-class QWEDTool(BaseTool if LANGCHAIN_AVAILABLE else object):
+class QWEDVerificationBlocked(Exception):
+    """Raised by ``QWEDVerificationCallback(block_on_failure=True)`` when an
+    output has a check that QWED did not verify, UNVERIFIABLE included.
+    ``results`` holds the record of that output, as in
+    ``verification_results``."""
+
+    def __init__(self, results: Dict[str, Any]):
+        self.results = results
+        failed = [
+            f"{check.get('type')}: {check.get('status')}"
+            for check in results.get("verifications", [])
+            if check.get("verified") is not True
+        ]
+        super().__init__("QWED did not verify the output (" + ", ".join(failed) + ")")
+
+
+class QWEDTool(BaseTool):
     """
     LangChain Tool that verifies mathematical and logical claims.
     
     Use in agents to give them deterministic verification capabilities.
     
     Example:
-        from langchain.agents import initialize_agent
+        from langchain.agents import create_agent
         from qwed_sdk.langchain import QWEDTool
-        
-        agent = initialize_agent(
-            tools=[QWEDTool()],
-            llm=ChatOpenAI(),
-            agent=AgentType.ZERO_SHOT_REACT_DESCRIPTION,
+
+        agent = create_agent("openai:gpt-4o-mini", tools=[QWEDTool()])
+        result = agent.invoke(
+            {"messages": [{"role": "user", "content": "Verify: is 2+2 equal to 5?"}]}
         )
-        
-        result = agent.run("Verify: Is 2+2 equal to 5?")
     """
     
     name: str = "qwed_verify"
@@ -85,8 +118,8 @@ class QWEDTool(BaseTool if LANGCHAIN_AVAILABLE else object):
         base_url: Optional[str] = None,
         **kwargs
     ):
-        if LANGCHAIN_AVAILABLE:
-            super().__init__(**kwargs)
+        # Raises ImportError without LangChain.
+        super().__init__(**kwargs)
         self._client = QWEDClient(
             api_key=api_key or "",
             base_url=base_url or "http://localhost:8000"
@@ -514,7 +547,7 @@ def _check_not_run(kind: str, exc: Exception) -> Dict[str, Any]:
     return _unverified_check(kind, f"the check could not be run ({type(exc).__name__})")
 
 
-class QWEDVerificationCallback(BaseCallbackHandler if LANGCHAIN_AVAILABLE else object):
+class QWEDVerificationCallback(BaseCallbackHandler):
     """
     LangChain Callback that automatically verifies all LLM outputs.
 
@@ -527,24 +560,30 @@ class QWEDVerificationCallback(BaseCallbackHandler if LANGCHAIN_AVAILABLE else o
     fenced block is recorded as UNVERIFIABLE, as QWED cannot tell where it
     starts and ends, and so is SQL without a schema. A check that cannot run
     is recorded as UNVERIFIABLE too, never left out.
-    
+
+    With ``block_on_failure=True``, an output with any check that QWED did
+    not verify (failed, BLOCKED or UNVERIFIABLE) raises
+    ``QWEDVerificationBlocked`` from the callback, and LangChain passes it to
+    the caller, so ``invoke`` returns nothing. An output with no check, such
+    as prose with no math, code or SQL in it, is not blocked: the callback
+    gates what it checks (see ``get_summary``). With ``block_on_failure``
+    false, results are recorded and logged, and nothing is stopped.
+
     Example:
-        from langchain.llms import OpenAI
-        from langchain.chains import LLMChain
-        from qwed_sdk.langchain import QWEDVerificationCallback
-        
+        from langchain.chat_models import init_chat_model
+        from qwed_sdk.langchain import QWEDVerificationBlocked, QWEDVerificationCallback
+
         callback = QWEDVerificationCallback(
             verify_math=True,
             verify_code=True,
-            block_on_failure=False,
+            block_on_failure=True,
             sql_schema_ddl="CREATE TABLE users (id INT, name TEXT)",
         )
-        
-        chain = LLMChain(
-            llm=OpenAI(),
-            prompt=prompt,
-            callbacks=[callback]
-        )
+        model = init_chat_model("openai:gpt-4o-mini")
+        try:
+            answer = model.invoke("What is 15% of 200?", config={"callbacks": [callback]})
+        except QWEDVerificationBlocked as blocked:
+            print(blocked.results)
     """
     
     def __init__(
@@ -559,6 +598,8 @@ class QWEDVerificationCallback(BaseCallbackHandler if LANGCHAIN_AVAILABLE else o
         sql_schema_ddl: str = "",
         sql_dialect: str = "sqlite",
     ):
+        # Raises ImportError without LangChain.
+        super().__init__()
         self._client = QWEDClient(
             api_key=api_key or "",
             base_url=base_url or "http://localhost:8000"
@@ -576,25 +617,50 @@ class QWEDVerificationCallback(BaseCallbackHandler if LANGCHAIN_AVAILABLE else o
         # Track verifications
         self.verification_results: List[Dict[str, Any]] = []
     
+    @property
+    def raise_error(self) -> bool:
+        """LangChain logs a callback's exception and carries on unless the
+        handler says otherwise, so a block would be lost without this. Read
+        from block_on_failure each time, so setting that after the callback
+        is built still blocks."""
+        return bool(self.block_on_failure)
+
     def on_llm_end(self, response: "LLMResult", **kwargs) -> None:
-        """Called after LLM generates output."""
-        for generation_list in response.generations:
-            for generation in generation_list:
-                text = generation.text
-                self._verify_output(text)
-    
-    def on_chain_end(self, outputs: Dict[str, Any], **kwargs) -> None:
-        """Called after chain completes."""
-        for key, value in outputs.items():
-            if isinstance(value, str):
-                self._verify_output(value)
-    
+        """Called after LLM generates output: every generation is checked,
+        and with block_on_failure one that is not verified blocks."""
+        self._check_all(
+            generation.text
+            for generation_list in response.generations
+            for generation in generation_list
+        )
+
+    def on_chain_end(self, outputs: Any, **kwargs) -> None:
+        """Called after a chain or runnable completes. Its outputs are a dict
+        for a chain and any value for a runnable; each string among them is
+        checked. Other values, such as messages, are checked where the model
+        produced them, in on_llm_end."""
+        if isinstance(outputs, str):
+            self._check_all([outputs])
+        elif isinstance(outputs, dict):
+            self._check_all(value for value in outputs.values() if isinstance(value, str))
+
     def on_agent_finish(self, finish: "AgentFinish", **kwargs) -> None:
-        """Called when agent completes."""
+        """Called when a legacy agent completes."""
         if isinstance(finish.return_values, dict):
             output = finish.return_values.get("output", "")
-            if output:
-                self._verify_output(output)
+            if isinstance(output, str) and output:
+                self._check_all([output])
+
+    def _check_all(self, texts) -> None:
+        """Check each text, then, with block_on_failure, raise for the first
+        whose checks QWED did not all verify. Every text is checked and
+        recorded first, so the record is complete when it raises."""
+        records = [self._verify_output(text) for text in texts]
+        if not self.block_on_failure:
+            return
+        for record in records:
+            if any(check.get("verified") is not True for check in record["verifications"]):
+                raise QWEDVerificationBlocked(record)
     
     def _verify_output(self, text: str) -> Dict[str, Any]:
         """Verify an output and record the result. Every fenced block is
@@ -711,10 +777,11 @@ class QWEDVerificationCallback(BaseCallbackHandler if LANGCHAIN_AVAILABLE else o
         return any(re.search(p, text, re.IGNORECASE) for p in math_patterns)
     
     def _log_results(self, results: Dict[str, Any]) -> None:
-        """Log verification results."""
+        """Log verification results, through logging: printing could fail on
+        a console that cannot encode them, inside LangChain's run."""
         for v in results["verifications"]:
-            status = "✅" if v.get("verified") else "❌"
-            print(f"[QWED] {status} {v['type'].upper()}: verified={v.get('verified')}")
+            _logger.info("QWED %s check: verified=%s status=%s",
+                         str(v.get("type")).upper(), v.get("verified"), v.get("status"))
     
     def get_summary(self) -> Dict[str, Any]:
         """Get summary of all verifications.
@@ -745,73 +812,96 @@ class QWEDVerificationCallback(BaseCallbackHandler if LANGCHAIN_AVAILABLE else o
 # LangChain Chain Wrapper
 # ============================================================================
 
+def _output_text(output: Any) -> Optional[str]:
+    """The text of a runnable's output: a string, or a message's content when
+    that is a string. None for anything else, which is not verified."""
+    if isinstance(output, str):
+        return output
+    content = getattr(output, "content", None)
+    return content if isinstance(content, str) else None
+
+
 class QWEDVerifiedChain:
     """
-    Wrapper that adds verification to any LangChain chain.
-    
+    Wrapper that runs a LangChain runnable and verifies its output.
+
+    The runnable's output must be text: a string, or a message whose content
+    is a string. Anything else is returned with ``verified=False`` and status
+    ``UNVERIFIABLE``, and nothing is sent to QWED.
+
     Example:
-        from langchain.chains import LLMChain
+        from langchain.chat_models import init_chat_model
+        from langchain_core.output_parsers import StrOutputParser
+        from langchain_core.prompts import ChatPromptTemplate
         from qwed_sdk.langchain import QWEDVerifiedChain
-        
-        base_chain = LLMChain(llm=llm, prompt=prompt)
-        verified_chain = QWEDVerifiedChain(base_chain)
-        
-        result = verified_chain.run("Calculate 15% of 200")
-        print(result.verified)  # True/False
-        print(result.output)    # The LLM output
+
+        chain = ChatPromptTemplate.from_template("{question}") | init_chat_model("openai:gpt-4o-mini") | StrOutputParser()
+        result = QWEDVerifiedChain(chain).invoke({"question": "Calculate 15% of 200"})
+        print(result.verified)  # True only if QWED admitted it
+        print(result.output)    # The model's output, as it was
     """
-    
+
     def __init__(
         self,
         chain: Any,
         api_key: Optional[str] = None,
         auto_correct: bool = False,
+        base_url: Optional[str] = None,
     ):
         self.chain = chain
-        self._client = QWEDClient(api_key=api_key or "")
-        self.auto_correct = auto_correct
-    
-    def run(self, *args, **kwargs) -> "VerifiedOutput":
-        """Run chain and verify output."""
-        output = self.chain.run(*args, **kwargs)
-        
-        verification = self._client.verify(output)
-        
-        if self.auto_correct and not verification.is_verified:
-            corrected = verification.result.get("corrected")
-            if corrected:
-                output = corrected
-        
+        self._client = QWEDClient(api_key=api_key or "", base_url=base_url or "http://localhost:8000")
+        if auto_correct:
+            # It replaced the output with a "corrected" text that QWED never
+            # verified, and no QWED route returns one. The output is always
+            # the runnable's own.
+            warnings.warn(
+                "QWEDVerifiedChain(auto_correct=True) has no effect: the output is never replaced "
+                "by text QWED did not verify.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        self.auto_correct = False
+
+    def _verified(self, output: Any) -> "VerifiedOutput":
+        text = _output_text(output)
+        if text is None:
+            return VerifiedOutput(output=output, verified=False, status="UNVERIFIABLE")
+        verification = self._client.verify(text)
         return VerifiedOutput(
-            output=output,
+            output=text,
             verified=verification.is_verified,
             status=verification.status,
             attestation=getattr(verification, 'attestation', None)
         )
-    
-    async def arun(self, *args, **kwargs) -> "VerifiedOutput":
-        """Async run chain and verify output."""
-        output = await self.chain.arun(*args, **kwargs)
-        verification = self._client.verify(output)
-        
-        return VerifiedOutput(
-            output=output,
-            verified=verification.is_verified,
-            status=verification.status,
-            attestation=getattr(verification, 'attestation', None)
-        )
+
+    def invoke(self, input: Any, config: Optional[Dict[str, Any]] = None, **kwargs) -> "VerifiedOutput":
+        """Invoke the runnable and verify its output."""
+        return self._verified(self.chain.invoke(input, config=config, **kwargs))
+
+    async def ainvoke(self, input: Any, config: Optional[Dict[str, Any]] = None, **kwargs) -> "VerifiedOutput":
+        """Invoke the runnable asynchronously and verify its output."""
+        return self._verified(await self.chain.ainvoke(input, config=config, **kwargs))
+
+    def run(self, input: Any, **kwargs) -> "VerifiedOutput":
+        """``invoke``, under the name earlier releases used."""
+        return self.invoke(input, **kwargs)
+
+    async def arun(self, input: Any, **kwargs) -> "VerifiedOutput":
+        """``ainvoke``, under the name earlier releases used."""
+        return await self.ainvoke(input, **kwargs)
 
 
 @dataclass
 class VerifiedOutput:
-    """Output with verification metadata."""
-    output: str
+    """Output with verification metadata. ``verified`` is true only when
+    QWED admitted the output."""
+    output: Any
     verified: bool
     status: str
     attestation: Optional[str] = None
-    
+
     def __str__(self):
-        return self.output
+        return str(self.output)
 
 
 # ============================================================================
@@ -819,6 +909,7 @@ class VerifiedOutput:
 # ============================================================================
 
 __all__ = [
+    "QWEDVerificationBlocked",
     "QWEDTool",
     "QWEDMathTool",
     "QWEDLogicTool",

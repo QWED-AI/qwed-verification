@@ -2,6 +2,8 @@ import builtins
 import importlib
 import sys
 
+import pytest
+
 from src.qwed_new.core.money import Money, verify_invoice_total
 from src.qwed_new.core.reasoning_verifier import ReasoningVerifier
 from src.qwed_new.core.dsl.parser import parse_and_validate
@@ -22,14 +24,25 @@ def _import_with_blocked_prefixes(monkeypatch, module_name, blocked_prefixes):
         key for key in list(sys.modules.keys())
         if key == module_name or key.startswith(module_name + ".")
     ]
-    for key in keys_to_remove:
+    # Through monkeypatch, so the real modules are back after the test: a
+    # module imported with its dependency blocked must not be the one later
+    # tests in this process import.
+    for key in {*keys_to_remove, module_name}:
+        # setitem remembers the module there, or that there was none.
+        monkeypatch.setitem(sys.modules, key, sys.modules.get(key))
         sys.modules.pop(key, None)
+    parent_name, _, child = module_name.rpartition(".")
+    parent = sys.modules.get(parent_name)
+    if parent is not None:
+        monkeypatch.setattr(parent, child, getattr(parent, child, None), raising=False)
     return importlib.import_module(module_name)
 
 
 def test_optional_sdk_imports_fall_back_cleanly(monkeypatch):
     crewai_module = _import_with_blocked_prefixes(monkeypatch, "qwed_sdk.crewai", ["crewai"])
-    langchain_module = _import_with_blocked_prefixes(monkeypatch, "qwed_sdk.langchain", ["langchain"])
+    langchain_module = _import_with_blocked_prefixes(
+        monkeypatch, "qwed_sdk.langchain", ["langchain", "langchain_core"]
+    )
     llamaindex_module = _import_with_blocked_prefixes(monkeypatch, "qwed_sdk.llamaindex", ["llama_index"])
 
     assert crewai_module.CREWAI_AVAILABLE is False
@@ -37,6 +50,11 @@ def test_optional_sdk_imports_fall_back_cleanly(monkeypatch):
     assert llamaindex_module.LLAMAINDEX_AVAILABLE is False
     assert hasattr(crewai_module, "Agent")
     assert hasattr(langchain_module, "BaseTool")
+    # Without LangChain nothing that looks like a guard can be built (#795).
+    with pytest.raises(ImportError, match="qwed\\[langchain\\]"):
+        langchain_module.QWEDMathTool(api_key="x")
+    with pytest.raises(ImportError, match="qwed\\[langchain\\]"):
+        langchain_module.QWEDVerificationCallback(api_key="x")
     assert hasattr(llamaindex_module, "BaseNodePostprocessor")
 
 
