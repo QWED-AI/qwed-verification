@@ -470,6 +470,7 @@ def test_a_slow_audit_append_does_not_keep_the_other_requests_waiting(env, monke
     assert took < 5
 
 
+@pytest.mark.serial
 def test_an_audit_row_keeps_the_caller_and_the_routes_own_time(env):
     _, path, sent = _requests(env)["verify_math"]
     release, client = threading.Event(), TestClient(main.app)
