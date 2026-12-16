@@ -10,6 +10,7 @@ did not answer for 30 seconds at a time.
 
 import asyncio
 import io
+import secrets
 import sys
 import threading
 import time
@@ -35,7 +36,8 @@ from qwed_new.core.database import get_session, release_connection
 from qwed_new.core.fact_verifier import FactVerifier
 from qwed_new.core.models import ApiKey, Organization, User, VerificationLog
 
-PASSWORD = "correct horse battery staple"
+# Made up for each run: no password is written here.
+PASSWORD = secrets.token_urlsafe(16)
 
 
 def _on_event_loop():
@@ -64,7 +66,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("QWED_ENABLE_AUDIT_SEED", "1")
 
     with Session(engine) as session:
-        org = Organization(name="acme", display_name="Acme")
+        # An id of its own: CI counts an organisation's requests in one Redis,
+        # so requests of organisation 1 here would use up other tests' limit.
+        org = Organization(id=10**6 + secrets.randbelow(10**8), name="acme", display_name="Acme")
         session.add(org)
         session.commit()
         owner = User(email="owner@example.com", password_hash=hash_password(PASSWORD), organization_id=org.id, role="owner")
@@ -249,24 +253,24 @@ def _slow_parts():
     from qwed_new.core.stats_verifier import StatsVerifier
 
     return {
-        "verify_natural_language": (main.control_plane, "process_natural_language"),
-        "verify_logic": (main.control_plane, "process_logic_query"),
-        "agent_verify": (main.control_plane, "process_natural_language"),
-        "verify_with_consensus": (main.consensus_verifier, "verify_async"),
-        "batch_verify": (main.batch_service, "process_job"),
-        "verify_fact": (FactVerifier, "verify_fact"),
-        "verify_code": (CodeVerifier, "verify_code"),
-        "verify_image": (ImageVerifier, "verify_image"),
-        "verify_stats": (StatsVerifier, "verify_stats"),
-        "signin": (routes, "verify_password"),
-        "signup": (routes, "hash_password"),
+        "verify_natural_language": (main.control_plane, "process_natural_language", main.control_plane.process_natural_language),
+        "verify_logic": (main.control_plane, "process_logic_query", main.control_plane.process_logic_query),
+        "agent_verify": (main.control_plane, "process_natural_language", main.control_plane.process_natural_language),
+        "verify_with_consensus": (main.consensus_verifier, "verify_async", main.consensus_verifier.verify_async),
+        "batch_verify": (main.batch_service, "process_job", main.batch_service.process_job),
+        "verify_fact": (FactVerifier, "verify_fact", FactVerifier.verify_fact),
+        "verify_code": (CodeVerifier, "verify_code", CodeVerifier.verify_code),
+        "verify_image": (ImageVerifier, "verify_image", ImageVerifier.verify_image),
+        "verify_stats": (StatsVerifier, "verify_stats", StatsVerifier.verify_stats),
+        "signin": (routes, "verify_password", routes.verify_password),
+        "signup": (routes, "hash_password", routes.hash_password),
     }
 
 
 @pytest.mark.parametrize("name", sorted(_slow_parts()))
 def test_no_connection_is_kept_while_the_slow_part_runs(env, monkeypatch, name):
-    owner, attribute = _slow_parts()[name]
-    real, held = getattr(owner, attribute), []
+    owner, attribute, real = _slow_parts()[name]
+    held = []
 
     def watched(*args, **kwargs):
         held.append(env.engine.pool.checkedout())
