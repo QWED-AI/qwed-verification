@@ -27,7 +27,7 @@ from qwed_new.auth.middleware import api_key_header
 from qwed_new.core.agent_models import Agent, AgentActivity
 from qwed_new.core.agent_registry import agent_registry
 from qwed_new.core.audit_export import as_utc
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, gives_connection_back, release_connection
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
@@ -62,6 +62,7 @@ class AgentSummary(BaseModel):
         403: {"description": "Not an owner or admin, or an inactive user, organisation or key"},
     },
 )
+@gives_connection_back
 def list_agents(
     ctx: AdminContext = _REQUIRE_ADMIN_OR_SESSION,
     session: Session = _SESSION,
@@ -100,6 +101,7 @@ def _token_agent(session: Session, agent_token: str) -> Agent | None:
     agent = agent_registry.authenticate_agent(session, agent_token)
     if agent is not None:
         session.refresh(agent)
+        release_connection(session, agent)
     return agent
 
 
@@ -108,6 +110,7 @@ def _org_agent(session: Session, agent_id: int, organization_id: int) -> Agent |
     if not 1 <= agent_id <= _MAX_AGENT_ID:
         return None
     agent = session.get(Agent, agent_id)
+    release_connection(session, *([agent] if agent else []))
     return agent if agent is not None and agent.organization_id == organization_id else None
 
 

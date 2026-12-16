@@ -25,6 +25,7 @@ _api_key_id: ContextVar[int | None] = ContextVar("qwed_request_api_key_id", defa
 # perf_counter_ns: an integer, high-resolution clock on every platform. On
 # Windows, monotonic() ticks in 15.6 ms steps, too coarse for latency.
 _request_started: ContextVar[int | None] = ContextVar("qwed_request_started", default=None)
+_held_latency_ms: ContextVar[int | None] = ContextVar("qwed_held_latency_ms", default=None)
 
 
 def set_request_api_key_id(api_key_id: int | None) -> None:
@@ -39,10 +40,19 @@ def request_api_key_id() -> int | None:
 
 def request_latency_ms() -> int | None:
     """Whole milliseconds since the current request started, or None outside one."""
+    held = _held_latency_ms.get()
+    if held is not None:
+        return held
     started = _request_started.get()
     if started is None:
         return None
     return max(0, round((time.perf_counter_ns() - started) / 1_000_000))
+
+
+def hold_request_latency() -> None:
+    """Keep ``request_latency_ms`` at its value now, in the current context:
+    for work that is then queued, whose wait is not the route's time."""
+    _held_latency_ms.set(request_latency_ms())
 
 
 class RequestTimingMiddleware:

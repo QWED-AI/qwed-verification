@@ -14,7 +14,7 @@ from sqlalchemy import and_, or_
 from sqlmodel import Session, select
 
 from qwed_new.api.admin_auth import AdminContext, require_admin_role
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, gives_connection_back
 from qwed_new.core.models import SecurityEvent
 
 router = APIRouter(prefix="/admin/security", tags=["Security"])
@@ -62,6 +62,7 @@ def _event(event: SecurityEvent) -> dict[str, Any]:
         404: {"description": "The before cursor is not an event in the organisation"},
     },
 )
+@gives_connection_back
 def list_security_events(
     limit: int = _LIMIT,
     before: int | None = _BEFORE,

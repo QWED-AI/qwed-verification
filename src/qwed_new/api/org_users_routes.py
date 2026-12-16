@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 
 from qwed_new.api.admin_auth import AdminContext, require_admin_role
 from qwed_new.auth.routes import _as_utc
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, gives_connection_back
 from qwed_new.core.models import User
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
@@ -43,6 +43,7 @@ class OrgUser(BaseModel):
         403: {"description": "Not an owner or admin, or an inactive user, organisation or key"},
     },
 )
+@gives_connection_back
 def list_org_users(
     ctx: AdminContext = _REQUIRE_ADMIN_OR_SESSION,
     session: Session = _SESSION,

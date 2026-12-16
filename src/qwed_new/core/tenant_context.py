@@ -5,13 +5,12 @@ This module handles API key validation and tenant identification.
 It's the "authentication layer" of the QWED OS.
 """
 
-import asyncio
-
 from fastapi import Depends, Header, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from sqlmodel import Session, select
 
 from qwed_new.auth.security import hash_api_key, is_api_key_live, validate_api_key_format
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, release_connection
 from qwed_new.core.api_key_usage import record_api_key_use
 from qwed_new.core.models import ApiKey, Organization
 from qwed_new.core.request_caller import set_request_api_key_id
@@ -42,6 +41,12 @@ async def get_current_tenant(
     """
     Dependency function to extract and validate the API key.
     Returns the authenticated tenant context.
+
+    The queries run in a worker thread: when the pool has no connection left,
+    waiting for one on the event loop would stop every request, those that
+    are to give theirs back included. The connection is given back here, not
+    at the end of the request, so none is held while an engine or a model
+    runs.
     """
     # Offline format pre-filter (issue #366): reject keys that can never be
     # valid before they cost an HMAC + DB lookup on this unauthenticated
@@ -52,6 +57,21 @@ async def get_current_tenant(
             detail="Invalid or inactive API key"
         )
 
+    tenant = await run_in_threadpool(_tenant_of_key, x_api_key, session)
+    # Only after every check: a key that was refused is never recorded (#484).
+    # Here, as a worker thread has its own copy of the request's context.
+    set_request_api_key_id(tenant.api_key_id)
+    return tenant
+
+
+def _tenant_of_key(x_api_key: str, session: Session) -> TenantContext:
+    try:
+        return _checked_tenant(x_api_key, session)
+    finally:
+        release_connection(session)
+
+
+def _checked_tenant(x_api_key: str, session: Session) -> TenantContext:
     # 1. Hash the provided key
     hashed_key = hash_api_key(x_api_key)
     
@@ -80,9 +100,6 @@ async def get_current_tenant(
             detail="Organization is inactive or does not exist"
         )
     
-    # Only after every check: a key that was refused is never recorded (#484).
-    set_request_api_key_id(api_key.id)
-
     tenant = TenantContext(
         organization_id=organization.id,
         organization_name=organization.name,
@@ -90,7 +107,6 @@ async def get_current_tenant(
         api_key=x_api_key,
         api_key_id=api_key.id,
     )
-    # Last, so a refused key is never marked as used (#486); in a worker
-    # thread, so a write waiting on a lock does not stall the event loop.
-    await asyncio.to_thread(record_api_key_use, session, api_key)
+    # Last, so a refused key is never marked as used (#486).
+    record_api_key_use(session, api_key)
     return tenant

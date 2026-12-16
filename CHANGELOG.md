@@ -8,6 +8,49 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security fixes (advisories)
+
+One advisory, found in the project's own review. It is published on the
+repository Security tab with the release that carries the fix, so its link
+opens from then. It affects the server from 8.0.0, the oldest release
+measured, to 17.0.2, with SQLite and with PostgreSQL; upgrading is
+recommended.
+
+- **Slow requests no longer stop the whole server
+  ([GHSA-cxc2-m85p-hpmg](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-cxc2-m85p-hpmg),
+  medium).** A request kept its database connection until it ended, the
+  wait for a model or an engine included, and an API key was looked up on
+  the event loop. The pool has 15 connections, so with about 16 slow
+  requests at once the next one waited for a connection on the event loop,
+  and nothing else ran: no request could finish and give its own back.
+  `/health` did not answer for 30 seconds or more, and some requests were
+  answered 500, for every organisation. Any valid API key could cause it,
+  below every rate limit, and so could ordinary load with a slow model. No
+  verdict was wrong and no data was disclosed.
+  - The connection is given back once the caller is known, before an engine,
+    a model or a password hash runs (`release_connection` in
+    `core/database.py`).
+  - No route waits for the database on the event loop: the key and session
+    checks and the routes that only read or write the database run in worker
+    threads, and none holds a connection while it waits for a thread. Audit
+    entries are appended in a thread of their own, so a slow append does not
+    keep other requests from being authenticated.
+  - An agent's daily cost is added by the database. It was read and written
+    back, so calls that end together, which now can, would have counted once.
+  - Two sign-ups for one email or organisation name at the same time: the
+    second is answered 400, as when the name was taken before. It was a 500.
+  - Two re-issues of one agent's token at the same time: the one that lost is
+    answered 409. Both were answered 200, and one of the tokens did not work.
+    `AgentRegistry.reissue_agent_token` returns None for it.
+  - A poll of a batch (`GET /verify/batch/{job_id}`) shows an item only once
+    its audit row is written; until then it is `pending`. It was shown with
+    its verdict while the row was still being written, and if that failed
+    the verdict had already been given.
+  - No other answer changes, and there is no new setting.
+  - Regression tests: `tests/test_db_connections_released.py` holds every
+    route that uses the database to both rules, and a new route has to be
+    added to it.
+
 ## [17.0.2] - 2026-12-15
 
 A patch release. It fixes one advisory found in the project's own review:

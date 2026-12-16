@@ -1,9 +1,10 @@
 from fastapi import Depends, HTTPException, Security
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import APIKeyHeader
 from sqlmodel import Session, select
 
 from qwed_new.auth.security import hash_api_key, is_api_key_live, validate_api_key_format
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, release_connection
 from qwed_new.core.models import ApiKey
 
 # Define the API Key header scheme
@@ -32,6 +33,12 @@ async def get_api_key(
             detail="Invalid or revoked API Key"
         )
 
+    # In a worker thread, as in get_current_tenant: never wait for a
+    # connection on the event loop.
+    return await run_in_threadpool(_live_key, api_key_header, session)
+
+
+def _live_key(api_key_header: str, session: Session) -> ApiKey:
     # Hash the provided key to compare with stored hash
     # The key format is qwed_live_<random>
     # We store the hash of the full key string
@@ -46,6 +53,7 @@ async def get_api_key(
         ApiKey.is_active.is_(True)
     )
     api_key = session.exec(statement).first()
+    release_connection(session, *([api_key] if api_key else []))
 
     if not api_key or not is_api_key_live(api_key):
         raise HTTPException(

@@ -24,7 +24,7 @@ from qwed_new.auth.roles import ensure_user_role
 from qwed_new.auth.routes import get_current_user_token
 from qwed_new.auth.security import is_api_key_live
 from qwed_new.core.api_key_usage import record_api_key_use
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, release_connection
 from qwed_new.core.models import ApiKey, Organization, User
 
 # Dependency singletons (Ruff B008).
@@ -68,9 +68,13 @@ def _admin_from_api_key(api_key: ApiKey, session: Session, allowed_roles: list[s
         raise HTTPException(status_code=403, detail="Organization is not active")
     if user.role not in allowed_roles:
         raise HTTPException(status_code=403, detail="Insufficient permissions for this operation")
+    # The route reads the user: keep the values loaded, which the commit below
+    # would expire, so that reading one does not query on the event loop.
+    release_connection(session, user)
     # Only now, so a key refused by any check above is never marked as used
     # (#486). This runs in a worker thread on both admin paths.
     record_api_key_use(session, api_key)
+    release_connection(session)
     return AdminContext(user, api_key)
 
 
@@ -85,7 +89,9 @@ def _admin_from_session(authorization: str, session: Session, allowed_roles: lis
         user = None
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
-    return AdminContext(ensure_user_role(user, session, frozenset(allowed_roles)))
+    user = ensure_user_role(user, session, frozenset(allowed_roles))
+    release_connection(session, user)
+    return AdminContext(user)
 
 
 def require_admin_role(allowed_roles: list[str], *, allow_session: bool = False):

@@ -246,12 +246,16 @@ class AgentRegistry:
         
         session.add(activity)
         
-        # Update agent's daily cost
-        agent = session.get(Agent, agent_id)
-        if agent:
-            agent.current_cost_today += cost
-            session.add(agent)
-        
+        # Added by the database, not read here and written back: calls of one
+        # agent log at the same time, and each of their costs must count
+        # against its budget.
+        session.exec(
+            update(Agent)
+            .where(col(Agent.id) == agent_id)
+            .values(current_cost_today=Agent.current_cost_today + cost)
+            .execution_options(synchronize_session=False)
+        )
+
         session.commit()
         session.refresh(activity)
         
@@ -313,19 +317,27 @@ class AgentRegistry:
                 "suspended"
             )
     
-    def reissue_agent_token(self, session: Session, agent: Agent) -> str:
+    def reissue_agent_token(self, session: Session, agent: Agent) -> Optional[str]:
         """Give an agent a new token, returned once; the old one stops working.
+
+        None if the agent's token is no longer the one ``agent`` was loaded
+        with: another request re-issued it, and only one of them may be told
+        that its token works.
 
         Optional after the #478 migration: hashing in place keeps existing
         tokens valid, but a token that sat in plaintext may also sit in a
         database backup, so its owner may want a new one.
         """
         agent_token = self._generate_agent_token()
-        agent.agent_token = hash_agent_token(agent_token)
-        session.add(agent)
+        result = session.exec(
+            update(Agent)
+            .where(col(Agent.id) == agent.id, col(Agent.agent_token) == agent.agent_token)
+            .values(agent_token=hash_agent_token(agent_token))
+            .execution_options(synchronize_session=False)
+        )
         session.commit()
         session.refresh(agent)
-        return agent_token
+        return agent_token if result.rowcount else None
 
     def migrate_plaintext_agent_tokens(self, session: Session) -> int:
         """Hash every agent token still stored in plaintext (#478).

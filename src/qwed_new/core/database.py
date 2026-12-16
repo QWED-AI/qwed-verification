@@ -1,6 +1,9 @@
+import functools
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.engine.url import make_url
@@ -38,3 +41,42 @@ def create_db_and_tables():
 def get_session():
     with Session(engine) as session:
         yield session
+
+
+def release_connection(session: Session, *keep: SQLModel) -> None:
+    """Give the request's connection back to the pool; ``session`` can be used
+    again and takes another when it is.
+
+    A session keeps the connection of its first query until the request ends.
+    The pool is small (15 by default), so a request must not keep one while it
+    waits for an engine, a model or a password hash: that many slow requests
+    would leave none for any other.
+
+    It ends the transaction, so call it with nothing left to commit. Reading
+    what the session loaded then queries again; ``keep`` is taken out of the
+    session with the values it has, for a caller that reads it afterwards on
+    the event loop.
+    """
+    for row in keep:
+        if row in session:
+            session.expunge(row)
+    session.rollback()
+
+
+def gives_connection_back(route: Callable[..., Any]) -> Callable[..., Any]:
+    """For a plain ``def`` route that uses ``session``: give its connection
+    back when it returns.
+
+    FastAPI takes another worker thread to build such a route's response. If
+    the connection were still held, and every thread waited for one, neither
+    would ever come. Return plain values, not rows: a row would be read again.
+    """
+
+    @functools.wraps(route)
+    def run(*args: Any, session: Session, **kwargs: Any) -> Any:
+        try:
+            return route(*args, session=session, **kwargs)
+        finally:
+            release_connection(session)
+
+    return run

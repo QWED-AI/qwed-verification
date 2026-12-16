@@ -4,11 +4,13 @@ Authentication routes for QWED Enterprise Portal.
 import asyncio
 import logging
 from fastapi import APIRouter, HTTPException, Depends, Header, Request
+from fastapi.concurrency import run_in_threadpool
 from typing import Optional, List
 from datetime import datetime, timezone
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from qwed_new.core.database import get_session
+from qwed_new.core.database import get_session, gives_connection_back, release_connection
 from qwed_new.core.models import User, Organization, ApiKey
 from qwed_new.core.rate_limiter import check_auth_rate_limit
 from .models import (
@@ -97,25 +99,37 @@ async def signup(
             detail=f"Password must be at most {MAX_PASSWORD_BYTES} bytes",
         )
 
-    # Check if email already exists
-    statement = select(User).where(User.email == request.email)
-    existing_user = session.exec(statement).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    
-    # Create organization
-    # Check if org name exists
-    org_statement = select(Organization).where(Organization.name == request.organization_name)
-    if session.exec(org_statement).first():
-        # Auto-append random suffix if name taken, or just fail?
-        # For now, let's fail
-        raise HTTPException(status_code=400, detail="Organization name already taken")
+    # The database is used in worker threads, and no connection is kept while
+    # the password is hashed (see release_connection).
+    await run_in_threadpool(_refuse_taken_names, request, session)
 
     # Hash in the threadpool — bcrypt must never run on the event loop
     # (issue #334). Also BEFORE any row is written so a hash failure
     # cannot strand an orphaned Organization row.
     password_hash = await asyncio.to_thread(hash_password, request.password)
 
+    return await run_in_threadpool(_create_account, request, password_hash, session)
+
+
+def _refuse_taken_names(request: SignUpRequest, session: Session) -> None:
+    try:
+        # Check if email already exists
+        statement = select(User).where(User.email == request.email)
+        existing_user = session.exec(statement).first()
+        if existing_user:
+            raise HTTPException(status_code=400, detail="Email already registered")
+
+        # Check if org name exists
+        org_statement = select(Organization).where(Organization.name == request.organization_name)
+        if session.exec(org_statement).first():
+            # Auto-append random suffix if name taken, or just fail?
+            # For now, let's fail
+            raise HTTPException(status_code=400, detail="Organization name already taken")
+    finally:
+        release_connection(session)
+
+
+def _create_account(request: SignUpRequest, password_hash: str, session: Session) -> dict:
     # Create organization + user in ONE transaction (Sentry on PR #345):
     # flush() assigns the org PK without committing, so a user-creation
     # failure rolls the org back instead of stranding an orphaned row.
@@ -124,11 +138,10 @@ async def signup(
         display_name=request.organization_name,
         tier="free"
     )
-    session.add(org)
-    session.flush()
-
     # Create user (first user is owner)
     try:
+        session.add(org)
+        session.flush()
         user = User(
             email=request.email,
             password_hash=password_hash,
@@ -141,6 +154,10 @@ async def signup(
         session.refresh(user)
     except Exception as e:
         session.rollback()
+        # Another sign-up can take a name while this one hashes its password:
+        # that is a 400, as it is when the name was taken before.
+        if isinstance(e, IntegrityError):
+            _refuse_taken_names(request, session)
         # The type only: a database error's message and parameters can hold
         # the email and the password hash.
         logger.error("User creation failed during signup: %s", type(e).__name__)
@@ -174,8 +191,9 @@ async def signin(
     # guessing oracle and a ~4 req/s whole-service DoS (issues #226/#334).
     check_auth_rate_limit(req)
 
-    statement = select(User).where(User.email == request.email)
-    user = session.exec(statement).first()
+    # No connection is kept while the password is checked: enough sign-ins at
+    # once would otherwise hold all of them (see release_connection).
+    user = await run_in_threadpool(_user_by_email, request.email, session)
 
     # bcrypt in the threadpool (issue #334); when the email is unknown,
     # burn one bcrypt anyway so response timing does not enumerate emails.
@@ -191,7 +209,7 @@ async def signin(
 
     # Every user-session route refuses an inactive organisation (#478), so a
     # token for one would be refused everywhere: do not issue it.
-    org = session.get(Organization, user.organization_id)
+    org = await run_in_threadpool(session.get, Organization, user.organization_id)
     if org is None or not org.is_active:
         raise HTTPException(status_code=403, detail=INACTIVE_ORG)
 
@@ -203,6 +221,13 @@ async def signin(
         "token_type": "bearer",
         "user": _user_body(user, org),
     }
+
+
+def _user_by_email(email: str, session: Session) -> User | None:
+    user = session.exec(select(User).where(User.email == email)).first()
+    release_connection(session, *([user] if user else []))
+    return user
+
 
 def get_current_user_token(authorization: Optional[str] = Header(None)) -> dict:
     """Dependency to get the decoded token payload."""
@@ -217,7 +242,7 @@ def get_current_user_token(authorization: Optional[str] = Header(None)) -> dict:
         
     return payload
 
-async def get_current_user(
+def get_current_user(
     payload: dict = Depends(get_current_user_token),
     session: Session = Depends(get_session)
 ) -> User:
@@ -227,7 +252,10 @@ async def get_current_user(
     
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
-    
+
+    # The role check runs in a thread of its own: holding a connection until
+    # it gets one could leave every thread waiting for a connection.
+    release_connection(session, user)
     return user
 
 
@@ -242,7 +270,9 @@ def require_user_role(allowed: frozenset):
         current_user: User = Depends(get_current_user),
         session: Session = Depends(get_session),
     ) -> User:
-        return ensure_user_role(current_user, session, allowed)
+        user = ensure_user_role(current_user, session, allowed)
+        release_connection(session, user)
+        return user
 
     return dependency
 
@@ -259,7 +289,8 @@ ROLE_REFUSED = {403: {"description": "User or organisation inactive, or role not
 _MAX_KEY_ID = 2**63 - 1
 
 @router.get("/me", responses=ROLE_REFUSED)
-async def get_me(
+@gives_connection_back
+def get_me(
     current_user: User = _READER,
     session: Session = _SESSION,
 ):
@@ -271,7 +302,8 @@ async def get_me(
     return _user_body(current_user, session.get(Organization, current_user.organization_id))
 
 @router.post("/api-keys", response_model=APIKeyResponse, responses=ROLE_REFUSED)
-async def create_api_key_endpoint(
+@gives_connection_back
+def create_api_key_endpoint(
     request: APIKeyCreateRequest,
     current_user: User = _WRITER,
     session: Session = Depends(get_session)
@@ -300,7 +332,8 @@ async def create_api_key_endpoint(
     }
 
 @router.get("/api-keys", response_model=List[APIKeyListItem], responses=ROLE_REFUSED)
-async def list_api_keys(
+@gives_connection_back
+def list_api_keys(
     current_user: User = _READER,
     session: Session = Depends(get_session)
 ):
@@ -358,7 +391,8 @@ async def list_api_keys(
                              "or another user's key for a member or viewer"},
     },
 )
-async def revoke_api_key_endpoint(
+@gives_connection_back
+def revoke_api_key_endpoint(
     key_id: str,
     current_user: User = _READER,
     session: Session = Depends(get_session)
