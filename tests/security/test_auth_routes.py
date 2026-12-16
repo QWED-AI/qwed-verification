@@ -64,6 +64,9 @@ class FakeSession:
     def rollback(self):
         self.rollbacks += 1
 
+    def __contains__(self, _row):
+        return False
+
     def refresh(self, _obj):
         pass
 
@@ -153,7 +156,8 @@ class TestSignup:
             })
         assert response.status_code == 500
         assert response.json()["detail"] == "User creation failed"
-        assert session.rollbacks == 1
+        # One gives the connection back before the hash, one undoes the rows.
+        assert session.rollbacks == 2
         # Both rows were staged then rolled back — nothing persisted
         assert session.commits == 0
 

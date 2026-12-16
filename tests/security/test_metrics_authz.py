@@ -37,6 +37,9 @@ class FakeSignupSession:
     def add(self, obj):
         self.added.append(obj)
 
+    def rollback(self):
+        pass
+
     def flush(self):
         # flush() assigns the organization PK (issue #345 transaction shape)
         for obj in self.added:

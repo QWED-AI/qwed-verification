@@ -246,12 +246,16 @@ class AgentRegistry:
         
         session.add(activity)
         
-        # Update agent's daily cost
-        agent = session.get(Agent, agent_id)
-        if agent:
-            agent.current_cost_today += cost
-            session.add(agent)
-        
+        # Added by the database, not read here and written back: calls of one
+        # agent log at the same time, and each of their costs must count
+        # against its budget.
+        session.exec(
+            update(Agent)
+            .where(col(Agent.id) == agent_id)
+            .values(current_cost_today=Agent.current_cost_today + cost)
+            .execution_options(synchronize_session=False)
+        )
+
         session.commit()
         session.refresh(activity)
         

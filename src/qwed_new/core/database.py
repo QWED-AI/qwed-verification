@@ -38,3 +38,23 @@ def create_db_and_tables():
 def get_session():
     with Session(engine) as session:
         yield session
+
+
+def release_connection(session: Session, *keep: SQLModel) -> None:
+    """Give the request's connection back to the pool; ``session`` can be used
+    again and takes another when it is.
+
+    A session keeps the connection of its first query until the request ends.
+    The pool is small (15 by default), so a request must not keep one while it
+    waits for an engine, a model or a password hash: that many slow requests
+    would leave none for any other.
+
+    It ends the transaction, so call it with nothing left to commit. Reading
+    what the session loaded then queries again; ``keep`` is taken out of the
+    session with the values it has, for a caller that reads it afterwards on
+    the event loop.
+    """
+    for row in keep:
+        if row in session:
+            session.expunge(row)
+    session.rollback()

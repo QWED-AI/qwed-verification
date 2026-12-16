@@ -69,7 +69,7 @@ def _org_log(session: Session, log_id: int, organization_id: int) -> Verificatio
     "/logs",
     responses={**ROLE_REFUSED, 404: {"description": "The before cursor is not a log in the organisation"}},
 )
-async def get_logs(
+def get_logs(
     limit: int = Query(50, le=200),
     status: Optional[str] = Query(None),
     before: int | None = Query(None, description="Return logs older than this log id (from next_before)"),
@@ -156,7 +156,7 @@ async def get_logs(
     "/logs/{log_id}",
     responses={**ROLE_REFUSED, 404: {"description": "No such log in the organisation"}},
 )
-async def get_log_detail(
+def get_log_detail(
     log_id: int,
     current_user: User = _READER,
     session: Session = Depends(get_session)
