@@ -75,6 +75,9 @@ class BatchItem:
     raw_llm_output: Optional[str] = None
     # The text the item's proof_ref hashes, for its audit row only (#578).
     proof_evidence: Optional[str] = None
+    # Set while its audit row is not written: get_job_results then shows it as
+    # pending, since no verdict is returned without its row.
+    unaudited: bool = False
 
 
 @dataclass
@@ -231,6 +234,7 @@ class BatchVerificationService:
         async def process_item(item: BatchItem) -> None:
             async with semaphore:
                 start_time = time.time()
+                item.unaudited = True
                 # A record left by an earlier run of this job is not this
                 # attempt's (#578).
                 item.raw_llm_output = None
@@ -249,17 +253,19 @@ class BatchVerificationService:
                     )
                     item.result = result
                     item.status = "completed"
-                    job.completed_items += 1
                 except Exception as e:
                     item.error = str(e)
                     item.status = "failed"
-                    job.failed_items += 1
-                    job.completed_items += 1
                     logger.warning(f"Batch item {item.id} failed: {e}")
                 finally:
                     item.latency_ms = (time.time() - start_time) * 1000
                 if audit is not None:
                     await self._audit_item(job, item, audit)
+                # Only now can a poll of the job see it.
+                item.unaudited = False
+                job.completed_items += 1
+                if item.status == "failed":
+                    job.failed_items += 1
                 # The record is for the audit row only; a retained job does
                 # not keep it.
                 item.raw_llm_output = None
@@ -296,8 +302,6 @@ class BatchVerificationService:
             await audit(job, item)
         except Exception as exc:  # any failure fails the item
             logger.exception("Batch item %s audit append failed: %s", item.id, type(exc).__name__)
-            if item.status == "completed":
-                job.failed_items += 1
             item.status = "failed"
             item.result = None
             item.error = "audit persistence failed"
@@ -501,10 +505,10 @@ class BatchVerificationService:
                 "id": item.id,
                 "query": item.query[:100],  # Truncate for readability
                 "type": item.verification_type.value,
-                "status": item.status,
-                "result": item.result,
-                "error": item.error,
-                "latency_ms": round(item.latency_ms, 1)
+                "status": "pending" if item.unaudited else item.status,
+                "result": None if item.unaudited else item.result,
+                "error": None if item.unaudited else item.error,
+                "latency_ms": 0.0 if item.unaudited else round(item.latency_ms, 1)
             }
             for item in job.items
         ]

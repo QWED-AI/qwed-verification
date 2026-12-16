@@ -2,6 +2,7 @@
 (api/agent_checks.py): the token, the daily budget and the two guards."""
 
 import secrets
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -113,7 +114,7 @@ def test_an_agent_just_under_its_budget_is_accepted_and_its_cost_is_added(env):
 
     assert _verify(env).status_code == 200
     with Session(env.engine) as session:
-        assert session.get(Agent, env.agent).current_cost_today == pytest.approx(1.0)
+        assert Decimal(str(session.get(Agent, env.agent).current_cost_today)) == Decimal("1.0")
 
 
 @pytest.mark.parametrize("query", [

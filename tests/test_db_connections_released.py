@@ -32,6 +32,7 @@ from qwed_new.auth.security import create_access_token, generate_api_key, hash_p
 from qwed_new.core import audit_logger, database
 from qwed_new.core.agent_models import Agent
 from qwed_new.core.agent_registry import agent_registry
+from qwed_new.core.batch import BatchVerificationService
 from qwed_new.core.database import get_session, release_connection
 from qwed_new.core.fact_verifier import FactVerifier
 from qwed_new.core.models import ApiKey, Organization, User, VerificationLog
@@ -492,3 +493,100 @@ def test_an_audit_row_keeps_the_caller_and_the_routes_own_time(env):
     assert row.api_key_id == env.key_id
     # Not the 1.5 seconds it waited behind another append (#528).
     assert row.latency_ms < 1400
+
+
+# ---------------------------------------------------------------------------
+# A batch item is shown only once its audit row is written
+# ---------------------------------------------------------------------------
+
+def _poll_while_auditing(audit_fails):
+    """What a poll shows of a two-item batch while the first item's append
+    waits, and after it."""
+    service = BatchVerificationService()
+    job = service.create_job(1, [{"query": "1 + 1 = 2", "type": "math"}, {"query": "2 + 2 = 5", "type": "math"}])
+
+    async def verified(item, _organization_id):
+        return {"status": "VERIFIED", "of": item.query}
+
+    service._verify_item = verified
+
+    async def run():
+        waiting, go_on = asyncio.Event(), asyncio.Event()
+
+        async def audit(_job, item):
+            # The append reads the finished item.
+            assert (item.status, item.result["of"]) == ("completed", item.query)
+            if item is job.items[0]:
+                waiting.set()
+                await go_on.wait()
+                if audit_fails:
+                    raise RuntimeError("the append failed")
+
+        running = asyncio.create_task(service.process_job(job, audit=audit))
+        await waiting.wait()
+        await asyncio.sleep(0.05)
+        during = service.get_job_results(job.job_id)
+        go_on.set()
+        await running
+        return during, service.get_job_results(job.job_id)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("audit_fails", [False, True], ids=["the append succeeds", "the append fails"])
+def test_a_poll_shows_no_batch_item_before_its_audit_row(audit_fails):
+    # CodeRabbit on PR #812: the item was "completed", with its verdict, while
+    # its append waited; if that failed, the verdict was already delivered.
+    during, after = _poll_while_auditing(audit_fails)
+
+    waiting, audited = during["items"]
+    assert (waiting["status"], waiting["result"], waiting["error"], waiting["latency_ms"]) == ("pending", None, None, 0.0)
+    assert (audited["status"], audited["result"]["status"]) == ("completed", "VERIFIED")
+    assert (during["status"], during["completed_items"], during["failed_items"], during["progress_percent"]) == ("processing", 1, 0, 50.0)
+
+    first = after["items"][0]
+    if audit_fails:
+        assert (first["status"], first["result"], first["error"]) == ("failed", None, "audit persistence failed")
+        assert (after["status"], after["completed_items"], after["failed_items"]) == ("partial", 2, 1)
+    else:
+        assert (first["status"], first["result"]["status"], first["error"]) == ("completed", "VERIFIED", None)
+        assert (after["status"], after["completed_items"], after["failed_items"]) == ("completed", 2, 0)
+
+
+def test_a_batch_item_that_failed_is_also_shown_only_once_audited():
+    service = BatchVerificationService()
+    job = service.create_job(1, [{"query": "1 + 1 = 2", "type": "math"}])
+    seen = []
+
+    async def fails(_item, _organization_id):
+        raise ValueError("no verdict")
+
+    async def audit(_job, item):
+        seen.append((item.status, item.error, service.get_job_results(job.job_id)["items"][0]["status"]))
+
+    service._verify_item = fails
+    asyncio.run(service.process_job(job, audit=audit))
+
+    assert seen == [("failed", "no verdict", "pending")]
+    result = service.get_job_results(job.job_id)
+    assert (result["status"], result["completed_items"], result["failed_items"]) == ("failed", 1, 1)
+    assert result["items"][0]["error"] == "no verdict"
+
+
+def test_a_batch_run_again_hides_the_earlier_answer_until_the_new_one_is_audited():
+    service = BatchVerificationService()
+    job = service.create_job(1, [{"query": "1 + 1 = 2", "type": "math"}])
+    seen = []
+
+    async def verified(_item, _organization_id):
+        return {"status": "VERIFIED"}
+
+    async def audit(_job, _item):
+        seen.append(service.get_job_results(job.job_id)["items"][0]["status"])
+
+    service._verify_item = verified
+    for _ in range(2):
+        asyncio.run(service.process_job(job, audit=audit))
+
+    assert seen == ["pending", "pending"]
+    assert service.get_job_results(job.job_id)["items"][0]["status"] == "completed"

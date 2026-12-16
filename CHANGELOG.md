@@ -42,6 +42,10 @@ recommended.
   - Two re-issues of one agent's token at the same time: the one that lost is
     answered 409. Both were answered 200, and one of the tokens did not work.
     `AgentRegistry.reissue_agent_token` returns None for it.
+  - A poll of a batch (`GET /verify/batch/{job_id}`) shows an item only once
+    its audit row is written; until then it is `pending`. It was shown with
+    its verdict while the row was still being written, and if that failed
+    the verdict had already been given.
   - No other answer changes, and there is no new setting.
   - Regression tests: `tests/test_db_connections_released.py` holds every
     route that uses the database to both rules, and a new route has to be
