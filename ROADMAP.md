@@ -40,7 +40,8 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - Audit records re-checkable from the record: canonical proof_ref, stored evidence, engine versions, stored tokens checked at their time, signed chain checkpoints (v16.0.0)
 - Context integrity, first part: an input that changes a verdict is in its evidence or is refused (SQL dialect, maths context, library verifier options, the signed statement, the local cache's environment); a request body that names a JSON key twice is refused (v17.0.0, in packages from v17.0.1)
 - The statement a route verifies must be text, and an audit row is checked as the database stored it before it is committed (v17.0.2)
-- Security and soundness fixes (v7.2.0 to v17.0.2)
+- Slow requests no longer stop the server: no database connection is held while an engine or a model runs, and nothing waits for the database on the event loop (v17.0.3)
+- Security and soundness fixes (v7.2.0 to v17.0.3)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust
 
