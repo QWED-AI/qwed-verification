@@ -19,7 +19,7 @@ This document explains why we believe QWED meets its security requirements, and 
 ### Primary Threats
 1.  **Prompt injection**: user input manipulating the LLM to bypass verification.
 2.  **Code injection**: model output that reaches an evaluator (`sympify`, `parse_expr`, `eval`) or executes code.
-3.  **Denial of service**: inputs that make an engine consume excessive CPU or memory.
+3.  **Denial of service**: inputs that make an engine consume excessive CPU or memory, and requests that hold a resource the server shares between them (its database connections, its event loop) while they wait.
 4.  **Data leakage**: sensitive data sent to an external LLM provider.
 5.  **Unsound verification**: a check that returns `VERIFIED` for a false or unsafe claim, so the integrator acts on it. For a verification library this is the most serious failure.
 
