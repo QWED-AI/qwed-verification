@@ -8,13 +8,39 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [17.0.3] - 2026-12-16
+
+A patch release. It fixes one advisory found in the project's own review:
+about 16 slow requests at once, from any valid API key and below every rate
+limit, stopped the whole server for every organisation. A request kept its
+database connection while a model or an engine ran, and the next one waited
+for a connection on the event loop. Read "Upgrading to 17.0.3" below. No
+verdict changes, no `proof_ref` changes, and there is no new setting.
+
+### Upgrading to 17.0.3
+
+- **From 17.0.2:** nothing to change. There is no database change, no token
+  format change and no new setting.
+- **Three answers change,** all for requests that raced or were not yet
+  recorded:
+  - two sign-ups for one email or organisation name at the same time: the
+    second is answered 400, as when the name was taken before (it was 500);
+  - two re-issues of one agent's token at the same time: the one that lost
+    is answered 409 (both were 200, and one token did not work). A library
+    caller of `AgentRegistry.reissue_agent_token` gets None for it;
+  - a poll of a batch (`GET /verify/batch/{job_id}`) shows an item as
+    `pending` until its audit row is written.
+- **From 16.0.0 or earlier:** "Upgrading to 17.0.0", below, applies as it
+  is written. Install 17.0.3 where it says 17.0.0.
+- **Go:** `go get github.com/QWED-AI/qwed-verification/sdk-go/v17@v17.0.3`.
+- **GitHub Action:** pin `QWED-AI/qwed-verification@v17.0.3`.
+
 ### Security fixes (advisories)
 
 One advisory, found in the project's own review. It is published on the
-repository Security tab with the release that carries the fix, so its link
-opens from then. It affects the server from 8.0.0, the oldest release
-measured, to 17.0.2, with SQLite and with PostgreSQL; upgrading is
-recommended.
+repository Security tab once 17.0.3 is on PyPI, so its link opens from
+then. It affects the server from 8.0.0, the oldest release measured, to
+17.0.2, with SQLite and with PostgreSQL; upgrading is recommended.
 
 - **Slow requests no longer stop the whole server
   ([GHSA-cxc2-m85p-hpmg](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-cxc2-m85p-hpmg),
