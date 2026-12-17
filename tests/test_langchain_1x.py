@@ -396,6 +396,31 @@ def test_a_nested_text_with_a_refused_check_blocks(monkeypatch):
         callback.on_chain_end("2 + 2 = 5", run_id=child)
 
 
+@pytest.mark.parametrize("last_step", [lambda s: s, lambda s: s.strip()], ids=["passes it on", "changes nothing"])
+def test_a_nested_text_with_no_check_still_reaches_the_gate(monkeypatch, last_step):
+    # Gitar, Greptile, Augment: a nested step's prose was marked as passed,
+    # and the outermost run then returned it unchecked.
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    chain = RunnableLambda(lambda x: "Paris") | RunnableLambda(last_step)
+    config = _config(callback)
+
+    with pytest.raises(QWEDVerificationBlocked, match="no check"):
+        chain.invoke("q", config=config)
+
+
+def test_a_nested_text_that_was_not_verified_is_not_marked_as_passed(monkeypatch):
+    # Without block_on_failure a refused nested text does not raise; it must
+    # not count as passed when the outermost run returns it.
+    callback = _callback(monkeypatch)
+    root, child = _root_and_child(callback)
+
+    callback.on_chain_end("2 + 2 = 5", run_id=child)
+    callback.block_on_failure = True
+
+    with pytest.raises(QWEDVerificationBlocked):
+        callback.on_chain_end("2 + 2 = 5", run_id=root)
+
+
 def test_a_nested_run_echoing_the_input_is_not_sent(monkeypatch):
     callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
     _, child = _root_and_child(callback, inputs={"question": "Is 2 + 2 = 5?"})

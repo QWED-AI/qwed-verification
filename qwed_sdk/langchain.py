@@ -656,6 +656,12 @@ def _input_texts(value: Any, texts: set) -> set:
     return texts
 
 
+def _all_verified(record: Dict[str, Any]) -> bool:
+    """Whether a record had a check and QWED verified every check."""
+    checks = record.get("verifications") or []
+    return bool(checks) and all(check.get("verified") is True for check in checks)
+
+
 def _unverified_check(kind: str, reason: str) -> Dict[str, Any]:
     """The record of a check the callback could not make (#608). It is not
     verified, so get_summary does not count the output as verified."""
@@ -809,12 +815,16 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         with self._lock:
             return set(self._passed.get(root, ())), set(self._inputs.get(root, ()))
 
-    def _pass(self, root: Any, texts: List[Any]) -> None:
-        """Text whose checks passed (or, without block_on_failure, ran)."""
+    def _pass(self, root: Any, items: List[Any], records: List[Dict[str, Any]]) -> None:
+        """Mark as passed for *root* each text whose record had a check and
+        whose every check QWED verified. Text with no check, or one that was
+        not verified, is never marked: the outermost gate still reads it."""
         if root is None:
             return
+        verified = [item for item, record in zip(items, records)
+                    if isinstance(item, str) and _all_verified(record)]
         with self._lock:
-            self._passed.setdefault(root, set()).update(t for t in texts if isinstance(t, str))
+            self._passed.setdefault(root, set()).update(verified)
 
     def _end(self, root: Any) -> None:
         """Forget an outermost run that ended or failed."""
@@ -853,8 +863,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
                     texts.append(generation.text)
         root = self._root(run_id)
         try:
-            self._check_all(texts)
-            self._pass(root, texts)
+            self._pass(root, texts, self._check_all(texts))
         finally:
             if root == run_id:
                 self._end(root)
@@ -871,13 +880,9 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         try:
             passed, given = self._known(root)
             items = [item for item in _output_items(outputs, []) if not (isinstance(item, str) and item in passed)]
-            if outermost:
-                self._check_all(items)
-            else:
-                texts = [item for item in items if isinstance(item, str) and item not in given]
-                self._check_all(texts, gate_unchecked=False)
-                items = texts
-            self._pass(root, items)
+            if not outermost:
+                items = [item for item in items if isinstance(item, str) and item not in given]
+            self._pass(root, items, self._check_all(items, gate_unchecked=outermost))
         finally:
             if outermost:
                 self._end(root)
@@ -899,7 +904,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         as a run's output."""
         self._check_all(_output_items(finish.return_values, []))
 
-    def _check_all(self, items, gate_unchecked: bool = True) -> None:
+    def _check_all(self, items, gate_unchecked: bool = True) -> List[Dict[str, Any]]:
         """Check and record each item, then, with block_on_failure, raise for
         the first that is not verified: a check QWED did not verify, or, when
         ``gate_unchecked``, no check at all. Every item is recorded first, so
@@ -907,12 +912,12 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         text with no check is not recorded either: it is an intermediate
         value, not an output."""
         records = [self._record(item, record_unchecked=gate_unchecked) for item in items]
-        if not self.block_on_failure:
-            return
-        for record in records:
-            checks = record["verifications"]
-            if (not checks and gate_unchecked) or any(check.get("verified") is not True for check in checks):
-                raise QWEDVerificationBlocked(record)
+        if self.block_on_failure:
+            for record in records:
+                checks = record["verifications"]
+                if (not checks and gate_unchecked) or any(check.get("verified") is not True for check in checks):
+                    raise QWEDVerificationBlocked(record)
+        return records
 
     def _record(self, item: Any, record_unchecked: bool = True) -> Dict[str, Any]:
         """The record of a text, checked, of a value that is not text, or of
