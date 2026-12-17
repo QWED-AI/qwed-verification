@@ -49,7 +49,8 @@ opens from then.
     every run's output in `on_chain_end`, read through messages, dicts and
     lists. The outermost run the callback sees is the gate. A nested run is
     checked too, so a step cannot act on refused output, but a nested text
-    with no check passes. In a list of messages only those after the last
+    with no check passes; a user, system or tool message held in a result
+    field is UNVERIFIABLE. In a list of messages only those after the last
     user message are read, so a conversation's history is not sent again.
     Within one outermost run, text whose checks passed and the run's own
     input are not sent again; runs that share the callback share nothing.
@@ -79,6 +80,12 @@ opens from then.
     returns one. It warns (`DeprecationWarning`) and has no effect.
   - Results are logged through `logging`, not printed, so a console that
     cannot encode them no longer makes the callback fail.
+  - `QWEDMathTool` and `QWEDCodeTool` take their own arguments
+    (`expression=`, `code=`) through `ainvoke` too.
+  - The QWED tools of both modules carry the tag `qwed:verifier`, exported
+    as `qwed_sdk.langchain.QWED_TOOL_TAG`, kept with any tags the caller
+    passes. `qwed_sdk.integrations.langchain.QWEDTool` is otherwise
+    unchanged.
   - The `langchain` extra is `langchain-core>=0.3.0` and `langchain>=1.0.0`,
     the releases tested. The docstrings use `create_agent` and `invoke`.
   - CI runs the LangChain tests in a job of their own against those three
