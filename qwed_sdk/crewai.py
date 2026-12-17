@@ -777,6 +777,29 @@ class CrewVerifiedResult:
 # Task Decorator
 # ============================================================================
 
+def _check_task_output(client: Any, output: Any, block_on_failure: bool) -> None:
+    """Verifies a task output for ``verified_task``; under
+    ``block_on_failure`` an output QWED did not verify, or could not check,
+    raises ``QWEDVerificationBlocked``."""
+    # CrewAI calls a task callback with a TaskOutput.
+    text = _output_text(output)
+    try:
+        result = client.verify(text)
+    except Exception as error:
+        if not block_on_failure:
+            raise
+        # The error itself stays on the exception chain, not in the record.
+        raise QWEDVerificationBlocked({
+            "output": text[:100], "verified": False, "status": "ERROR",
+            "reason": f"the check could not run ({type(error).__name__})",
+        }) from error
+    if result.is_verified:
+        return
+    if block_on_failure:
+        raise QWEDVerificationBlocked({"output": text[:100], "verified": False, "status": result.status})
+    print(f"[QWED] ⚠️ Task output verification failed: {result.status}")
+
+
 def verified_task(
     verify_output: bool = True,
     api_key: Optional[str] = None,
@@ -799,22 +822,7 @@ def verified_task(
         def wrapper(output: str, *args, **kwargs):
             # Verify before processing
             if verify_output or block_on_failure:
-                # CrewAI calls a task callback with a TaskOutput.
-                text = _output_text(output)
-                try:
-                    result = client.verify(text)
-                except Exception as error:
-                    if not block_on_failure:
-                        raise
-                    raise QWEDVerificationBlocked({
-                        "output": text[:100], "verified": False, "status": "ERROR", "reason": str(error),
-                    }) from error
-                if not result.is_verified:
-                    if block_on_failure:
-                        raise QWEDVerificationBlocked({
-                            "output": text[:100], "verified": False, "status": result.status,
-                        })
-                    print(f"[QWED] ⚠️ Task output verification failed: {result.status}")
+                _check_task_output(client, output, block_on_failure)
             
             return func(output, *args, **kwargs)
         

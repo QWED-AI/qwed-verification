@@ -131,11 +131,9 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
         raw = getattr(output, "raw", None)
         text = raw if isinstance(raw, str) else str(output)
         checked = self._checked(text)
-        if checked is not text and hasattr(output, "raw"):
-            output.raw = checked
-            if hasattr(output, "pydantic"):
-                output.pydantic = None
-        return output
+        if checked is text:
+            return output
+        return _replaced_output(output, checked)
 
     def _checked(self, result: Any) -> Any:
         """The result if QWED verified it, else an error message."""
@@ -166,5 +164,27 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
             }
         except Exception as e:
             return {"verified": False, "status": f"Error during verification: {str(e)}"}
+
+# The fields of a kickoff result that hold no text of the model's.
+_KEPT_FIELDS = ("agent_role", "usage_metrics")
+
+
+def _replaced_output(output: Any, message: str) -> Any:
+    """A kickoff result that holds only ``message``: the model's text is in
+    more fields than ``raw`` (its messages, a structured output, a plan),
+    so every other field is reset to its default."""
+    fields = getattr(type(output), "model_fields", None)
+    if not fields:
+        return message
+    update: Dict[str, Any] = {"raw": message}
+    for name, info in fields.items():
+        if name == "raw" or name in _KEPT_FIELDS:
+            continue
+        if info.is_required():
+            # A field with no default may hold the model's text.
+            return message
+        update[name] = info.get_default(call_default_factory=True)
+    return output.model_copy(update=update)
+
 
 __all__ = ["QWEDVerifiedAgent", "VerificationConfig"]

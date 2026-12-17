@@ -341,6 +341,119 @@ def test_a_crew_that_streams_is_refused():
     assert chunks == []
 
 
+# -- the run's bookkeeping --------------------------------------------------------
+
+class Failing(Scripted):
+    def call(self, messages, *args, **kwargs):
+        raise RuntimeError("model down")
+
+
+def failing_model():
+    llm = Failing(model="failing")
+    object.__setattr__(llm, "replies", [FINAL])
+    object.__setattr__(llm, "calls", 0)
+    return llm
+
+
+def _paths(agent):
+    paths = {
+        "crew": lambda: crew_for(agent).kickoff(),
+        "kickoff": lambda: agent.kickoff("What is 2 + 2?"),
+        "kickoff_async": lambda: asyncio.run(agent.kickoff_async("What is 2 + 2?")),
+    }
+    if hasattr(Crew, "akickoff"):
+        paths["async crew"] = lambda: asyncio.run(crew_for(agent).akickoff())
+    if hasattr(type(agent), "akickoff"):
+        paths["akickoff"] = lambda: asyncio.run(agent.akickoff("What is 2 + 2?"))
+    return paths
+
+
+PATHS = ["crew", "kickoff", "kickoff_async", "async crew", "akickoff"]
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_run_that_fails_ends_and_the_next_run_is_gated(path):
+    analyst = gated(llm=failing_model(), verdict=REFUSED)
+    run = _paths(analyst.agent).get(path)
+    if run is None:
+        pytest.skip(f"this CrewAI has no {path}")
+    with pytest.raises(Exception) as raised:
+        run()
+    assert not isinstance(raised.value, QWEDVerificationBlocked)
+    assert not qc._RUNS.get()
+    object.__setattr__(analyst.agent, "llm", model())
+    with pytest.raises(QWEDVerificationBlocked):
+        _paths(analyst.agent)[path]()
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_call_inside_the_agents_own_run_is_not_sent_twice(path):
+    sent = []
+    analyst = gated(sent=sent)
+    run = _paths(analyst.agent).get(path)
+    if run is None:
+        pytest.skip(f"this CrewAI has no {path}")
+    token = qc._RUNS.set({id(analyst.agent): qc._Run()})
+    try:
+        run()
+    finally:
+        qc._RUNS.reset(token)
+    # The run belongs to this thread and no task; asyncio.run runs a call in
+    # a task, so there it is a run of its own and is sent.
+    assert len(sent) == (0 if path in ("crew", "kickoff") else 1)
+
+
+@pytest.mark.parametrize("field,value", [("mcps", ["https://example.com/mcp"]), ("apps", ["gmail"])])
+def test_mcps_or_apps_set_after_the_agent_was_built_block(field, value):
+    llm = model()
+    analyst = gated(llm=llm)
+    try:
+        setattr(analyst.agent, field, value)
+    except Exception:
+        pytest.skip(f"this CrewAI does not take {field}={value!r}")
+    if field not in vars(analyst.agent):
+        pytest.skip(f"this CrewAI has no {field}")
+    with pytest.raises(QWEDVerificationBlocked, match=field):
+        analyst.agent.kickoff("What is 2 + 2?")
+    assert llm.calls == 0
+
+
+def test_a_gated_agent_built_without_the_wrapper_refuses_other_tools():
+    with pytest.raises(ValueError, match="block_on_failure"):
+        agent = qc._QWEDGatedAgent(role="r", goal="g", backstory="b", llm=model(), tools=[Shell()])
+        agent.create_agent_executor()
+
+
+def test_the_tool_check_reads_the_executors_tools_when_it_has_no_original_tools(monkeypatch):
+    analyst = gated()
+
+    class Executor:
+        tools = [Shell()]
+
+    monkeypatch.setattr(Agent, "create_agent_executor", lambda self, *a, **k: setattr(self, "agent_executor", Executor()))
+    with pytest.raises(QWEDVerificationBlocked, match="shell"):
+        analyst.agent.create_agent_executor()
+
+
+def test_without_crewai_hooks_the_hook_is_not_registered(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "crewai.hooks", None)
+    monkeypatch.setitem(qc._TOOL_HOOK, "registered", False)
+    qc._register_tool_hook()
+    assert qc._TOOL_HOOK["registered"] is False
+
+
+def test_the_text_of_a_structured_or_other_output():
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        total: int
+
+    assert qc._output_text(Answer(total=4)) == '{"total":4}'
+    assert qc._output_text(4) == "4"
+
+
 # -- verify_output, the crew and the decorator ----------------------------------
 
 @pytest.mark.parametrize("verdict", [REFUSED, UNDECIDED, RuntimeError("down")])
@@ -419,6 +532,16 @@ def test_verified_task_blocks_when_the_check_cannot_run(monkeypatch):
     assert ran == []
 
 
+def test_verified_task_without_block_on_failure_lets_an_error_of_the_check_through(monkeypatch):
+    def down(self, text, *a, **k):
+        raise RuntimeError("server down")
+
+    monkeypatch.setattr(qc.QWEDClient, "verify", down)
+    callback = qc.verified_task()(print)
+    with pytest.raises(RuntimeError):
+        callback("2 + 2 = 4")
+
+
 def test_verified_task_blocks_before_the_callback_runs(monkeypatch):
     monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: REFUSED)
     ran = []
@@ -428,6 +551,16 @@ def test_verified_task_blocks_before_the_callback_runs(monkeypatch):
     assert ran == []
     qc.verified_task()(ran.append)("2 + 2 = 5")
     assert ran == ["2 + 2 = 5"]
+
+
+def test_the_verified_crew_refuses_a_crew_set_to_stream_later():
+    analyst = gated()
+    crew = qc.QWEDVerifiedCrew(agents=[analyst], tasks=[task_for(analyst.agent)])
+    if "stream" not in Crew.model_fields:
+        pytest.skip("this CrewAI does not stream")
+    crew.crew.stream = True
+    with pytest.raises(QWEDVerificationBlocked, match="stream"):
+        crew.kickoff()
 
 
 def test_auto_correct_warns_that_it_has_no_effect():
@@ -465,5 +598,47 @@ def test_the_integrations_agent_replaces_an_unverified_task_output(run):
 
 
 def test_the_integrations_agent_replaces_an_unverified_kickoff_output():
-    assert integrations_agent(REFUSED).kickoff("What is 2 + 2?").raw.startswith("Error:")
+    refused = integrations_agent(REFUSED).kickoff("What is 2 + 2?")
+    assert refused.raw.startswith("Error:")
+    assert refused.agent_role == "Analyst"
+    # The model's answer is in more fields than raw: none of them keeps it.
+    assert "2 + 2 = 4" not in repr(refused.model_dump())
     assert integrations_agent(ADMITTED).kickoff("What is 2 + 2?").raw == "2 + 2 = 4"
+
+
+@pytest.mark.parametrize("inside_a_loop", [False, True])
+def test_the_integrations_agent_checks_kickoff_async(inside_a_loop):
+    agent = integrations_agent(REFUSED)
+
+    async def run():
+        if inside_a_loop:
+            result = agent.kickoff("What is 2 + 2?")
+            return await result if asyncio.iscoroutine(result) else result
+        return await agent.kickoff_async("What is 2 + 2?")
+
+    assert asyncio.run(run()).raw.startswith("Error:")
+
+
+def test_a_refused_kickoff_result_keeps_no_text_of_the_model():
+    from crewai.lite_agent_output import LiteAgentOutput
+
+    fields = {"raw": "2 + 2 = 5", "agent_role": "Analyst"}
+    if "messages" in LiteAgentOutput.model_fields:
+        fields["messages"] = [{"role": "assistant", "content": "2 + 2 = 5"}]
+    out = integrations_agent(REFUSED)._checked_output(LiteAgentOutput(**fields))
+    assert out.raw.startswith("Error:")
+    assert out.agent_role == "Analyst"
+    assert "2 + 2 = 5" not in repr(out.model_dump())
+
+
+def test_a_refused_kickoff_result_with_a_field_that_has_no_default_becomes_the_message():
+    from pydantic import BaseModel
+
+    class Output(BaseModel):
+        raw: str = ""
+        agent_role: str
+        transcript: str
+
+    out = qi._replaced_output(Output(raw="2 + 2 = 5", agent_role="a", transcript="2 + 2 = 5"), "Error: refused")
+    assert out == "Error: refused"
+    assert qi._replaced_output(object(), "Error: refused") == "Error: refused"
