@@ -18,6 +18,7 @@ Usage:
 import asyncio
 import contextvars
 import inspect
+import json
 import threading
 import warnings
 from typing import Any, Dict, List, Optional, Callable
@@ -259,6 +260,10 @@ _QWED_TOOL_TYPES = (QWEDVerificationTool, QWEDMathTool, QWEDCodeTool, QWEDSQLToo
 # The agent options that give an agent tools other than the QWED ones.
 _OTHER_TOOL_OPTIONS = ("mcps", "apps", "allow_delegation", "allow_code_execution")
 _NOT_QWED_TOOLS = "tools that are not QWED tools: "
+# The agent options that hand the model's text to the caller's code during a
+# run, before the output is checked.
+_EARLY_OUTPUT_OPTIONS = ("step_callback", "callbacks")
+_EARLY_OUTPUT = "callbacks that get the model's text before it is checked: "
 
 
 def _is_qwed_tool(tool: Any) -> bool:
@@ -283,6 +288,20 @@ def _output_text(result: Any) -> str:
     if hasattr(result, "model_dump_json"):
         return result.model_dump_json()
     return str(result)
+
+
+def _output_texts(result: Any) -> List[str]:
+    """Every text an output carries: its text, and the structured value
+    CrewAI keeps beside it (``pydantic``, ``json_dict``), which a separate
+    model call may have produced and so may say something else."""
+    texts = [_output_text(result)]
+    structured = getattr(result, "pydantic", None)
+    if structured is not None and hasattr(structured, "model_dump_json"):
+        texts.append(structured.model_dump_json())
+    as_json = getattr(result, "json_dict", None)
+    if as_json:
+        texts.append(json.dumps(as_json, sort_keys=True, default=str))
+    return texts
 
 
 def _current_owner() -> tuple:
@@ -381,12 +400,13 @@ if CREWAI_AVAILABLE:
                 gate._refuse("a streamed token reaches the caller before the output can be checked")
             other = _other_tools(list(tools or []) + list(self.tools or []))
             fields = vars(self)
-            if fields.get("mcps"):
-                other.append("mcps")
-            if fields.get("apps"):
-                other.append("apps")
+            other += [name for name in ("mcps", "apps") if fields.get(name)]
             if other:
                 gate._refuse(_NOT_QWED_TOOLS + ", ".join(other))
+            # A crew's step_callback is set on its agents when it starts.
+            early = [name for name in _EARLY_OUTPUT_OPTIONS if fields.get(name)]
+            if early:
+                gate._refuse(_EARLY_OUTPUT + ", ".join(early))
             run = _Run()
             return _RUNS.set({**runs, id(self): run}), run
 
@@ -402,7 +422,8 @@ if CREWAI_AVAILABLE:
             gate = self._qwed()
             if refused:
                 gate._refuse("the model called tools that are not QWED tools: " + ", ".join(refused))
-            gate.verify_output(_output_text(result))
+            for text in _output_texts(result):
+                gate.verify_output(text)
             return result
 
         def create_agent_executor(self, *args: Any, **kwargs: Any) -> Any:
@@ -420,6 +441,14 @@ if CREWAI_AVAILABLE:
                 self._qwed_gate._refuse(message)
             return result
 
+        def _qwed_task_exit(self, run, task: Any, result: Any) -> Any:
+            if isinstance(result, str) and (getattr(task, "output_pydantic", None) or getattr(task, "output_json", None)):
+                # The task turns the text into its structured output after it
+                # is checked, with a model call of its own.
+                self._qwed_leave(run)
+                self._qwed()._refuse("the task's structured output is made after the check")
+            return self._qwed_exit(run, result)
+
         def execute_task(self, task: Any, context: Optional[str] = None, tools: Optional[List[Any]] = None) -> Any:
             run = self._qwed_enter(tools)
             if run is None:
@@ -429,7 +458,7 @@ if CREWAI_AVAILABLE:
             except BaseException:
                 self._qwed_leave(run)
                 raise
-            return self._qwed_exit(run, result)
+            return self._qwed_task_exit(run, task, result)
 
         async def aexecute_task(self, task: Any, context: Optional[str] = None, tools: Optional[List[Any]] = None) -> Any:
             run = self._qwed_enter(tools)
@@ -440,7 +469,7 @@ if CREWAI_AVAILABLE:
             except BaseException:
                 self._qwed_leave(run)
                 raise
-            return self._qwed_exit(run, result)
+            return self._qwed_task_exit(run, task, result)
 
         def kickoff(self, *args: Any, **kwargs: Any) -> Any:
             run = self._qwed_enter(None)
@@ -591,6 +620,9 @@ class QWEDVerifiedAgent:
         if other:
             problems.append(_NOT_QWED_TOOLS + ", ".join(other))
         problems += [option for option in _OTHER_TOOL_OPTIONS if agent_kwargs.get(option)]
+        early = [option for option in _EARLY_OUTPUT_OPTIONS if agent_kwargs.get(option)]
+        if early:
+            problems.append(_EARLY_OUTPUT + ", ".join(early))
         if problems:
             raise ValueError(
                 "block_on_failure=True allows only the QWED tools, which check "
@@ -781,23 +813,24 @@ def _check_task_output(client: Any, output: Any, block_on_failure: bool) -> None
     """Verifies a task output for ``verified_task``; under
     ``block_on_failure`` an output QWED did not verify, or could not check,
     raises ``QWEDVerificationBlocked``."""
-    # CrewAI calls a task callback with a TaskOutput.
-    text = _output_text(output)
-    try:
-        result = client.verify(text)
-    except Exception as error:
-        if not block_on_failure:
-            raise
-        # The error itself stays on the exception chain, not in the record.
-        raise QWEDVerificationBlocked({
-            "output": text[:100], "verified": False, "status": "ERROR",
-            "reason": f"the check could not run ({type(error).__name__})",
-        }) from error
-    if result.is_verified:
-        return
-    if block_on_failure:
-        raise QWEDVerificationBlocked({"output": text[:100], "verified": False, "status": result.status})
-    print(f"[QWED] ⚠️ Task output verification failed: {result.status}")
+    # CrewAI calls a task callback with a TaskOutput, whose structured value
+    # is checked beside its text.
+    for text in _output_texts(output):
+        try:
+            result = client.verify(text)
+        except Exception as error:
+            if not block_on_failure:
+                raise
+            # The error itself stays on the exception chain, not in the record.
+            raise QWEDVerificationBlocked({
+                "output": text[:100], "verified": False, "status": "ERROR",
+                "reason": f"the check could not run ({type(error).__name__})",
+            }) from error
+        if result.is_verified:
+            continue
+        if block_on_failure:
+            raise QWEDVerificationBlocked({"output": text[:100], "verified": False, "status": result.status})
+        print(f"[QWED] ⚠️ Task output verification failed: {result.status}")
 
 
 def verified_task(

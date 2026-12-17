@@ -84,15 +84,24 @@ opens from then.
     run and blocks the output.
   - **Streaming is refused:** a model or crew that streams raises before it
     runs, since a streamed token reaches the caller before the output can
-    be checked.
+    be checked. So is a `step_callback` or `callbacks` on the agent (a
+    crew's `step_callback` is set on its agents when it starts): they get
+    the model's text during the run.
+  - **Structured output:** the structured value CrewAI keeps beside the
+    text (`pydantic`, `json_dict`), which another model call may have made,
+    is checked too. A task with `output_pydantic` or `output_json` whose
+    agent returns text blocks, since the task makes that value after the
+    check.
   - `QWEDVerifiedCrew(block_on_failure=...)` (by default on when an agent
     blocks) raises when QWED did not verify the crew's final output, and
     `verified_task(block_on_failure=True)` raises before the callback runs.
   - `auto_correct=True` warns (`DeprecationWarning`) and has no effect.
   - Not covered: an output a task guardrail of the caller's own replaces
-    after the check, and the outputs of agents that are not QWED agents
-    (in a hierarchical crew, the manager's); `QWEDVerifiedCrew` checks the
-    crew's final output.
+    after the check; the outputs of agents that are not QWED agents (in a
+    hierarchical crew, the manager's), where `QWEDVerifiedCrew` checks the
+    crew's final output; and CrewAI's event bus, whose listeners (tracing,
+    the caller's own) get events with the model's text during a run, as
+    LangChain's callbacks do.
   - Regression tests: `tests/test_crewai_block_on_failure.py`.
 
 ### Fixed
@@ -137,7 +146,9 @@ opens from then.
   Its fields are declared, and a copy (`Crew.kickoff_for_each`) keeps the
   API key. Its check, which replaces an output QWED did not verify with an
   error message, also runs on `aexecute_task` (`Crew.akickoff`) and on the
-  agent's own `kickoff`, which it skipped.
+  agent's own `kickoff`, which it skipped. On `kickoff` it checks the
+  structured answer too, and a refused result keeps no text of the model
+  (its messages, a plan, the structured answer).
 - The `crewai` extra is `crewai>=1.0.0`, the oldest release tested. CI runs
   the CrewAI tests in a job of their own against crewai 1.0.0 and the
   newest release, through a real crew.

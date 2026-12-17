@@ -232,9 +232,11 @@ def test_an_agent_that_lost_its_gate_blocks():
     {"allow_code_execution": True},
     {"mcps": ["https://example.com/mcp"]},
     {"apps": ["gmail"]},
+    {"step_callback": print},
+    {"callbacks": [print]},
     {"verification_config": qc.VerificationConfig(block_on_failure=True, enabled=False)},
 ], ids=["a tool of its own", "a subclass of a QWED tool", "a tool with a QWED tool's name",
-        "a QWED tool and another", "delegation", "code execution", "mcps", "apps",
+        "a QWED tool and another", "delegation", "code execution", "mcps", "apps", "a step callback", "callbacks",
         "verification disabled"])
 def test_an_agent_that_could_run_unverified_tools_is_refused(kwargs):
     with pytest.raises(ValueError, match="block_on_failure"):
@@ -382,8 +384,9 @@ def test_a_run_that_fails_ends_and_the_next_run_is_gated(path):
     assert not isinstance(raised.value, QWEDVerificationBlocked)
     assert not qc._RUNS.get()
     object.__setattr__(analyst.agent, "llm", model())
+    again = _paths(analyst.agent)[path]
     with pytest.raises(QWEDVerificationBlocked):
-        _paths(analyst.agent)[path]()
+        again()
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -403,25 +406,43 @@ def test_a_call_inside_the_agents_own_run_is_not_sent_twice(path):
     assert len(sent) == (0 if path in ("crew", "kickoff") else 1)
 
 
-@pytest.mark.parametrize("field,value", [("mcps", ["https://example.com/mcp"]), ("apps", ["gmail"])])
-def test_mcps_or_apps_set_after_the_agent_was_built_block(field, value):
+def _set_mcps(agent):
+    agent.mcps = ["https://example.com/mcp"]
+
+
+def _set_apps(agent):
+    agent.apps = ["gmail"]
+
+
+def _set_step_callback(agent):
+    agent.step_callback = print
+
+
+@pytest.mark.parametrize("field,set_it", [("mcps", _set_mcps), ("apps", _set_apps), ("step_callback", _set_step_callback)])
+def test_an_option_set_after_the_agent_was_built_blocks(field, set_it):
     llm = model()
     analyst = gated(llm=llm)
-    try:
-        setattr(analyst.agent, field, value)
-    except Exception:
-        pytest.skip(f"this CrewAI does not take {field}={value!r}")
-    if field not in vars(analyst.agent):
+    if field not in type(analyst.agent).model_fields:
         pytest.skip(f"this CrewAI has no {field}")
+    try:
+        set_it(analyst.agent)
+    except Exception:
+        pytest.skip(f"this CrewAI does not take that {field}")
     with pytest.raises(QWEDVerificationBlocked, match=field):
         analyst.agent.kickoff("What is 2 + 2?")
     assert llm.calls == 0
 
 
+def _build_gated_agent_with_a_shell():
+    # CrewAI 1.0 builds the executor when the agent is built; later releases
+    # when it runs.
+    agent = qc._QWEDGatedAgent(role="r", goal="g", backstory="b", llm=model(), tools=[Shell()])
+    agent.create_agent_executor()
+
+
 def test_a_gated_agent_built_without_the_wrapper_refuses_other_tools():
     with pytest.raises(ValueError, match="block_on_failure"):
-        agent = qc._QWEDGatedAgent(role="r", goal="g", backstory="b", llm=model(), tools=[Shell()])
-        agent.create_agent_executor()
+        _build_gated_agent_with_a_shell()
 
 
 def test_the_tool_check_reads_the_executors_tools_when_it_has_no_original_tools(monkeypatch):
@@ -452,6 +473,70 @@ def test_the_text_of_a_structured_or_other_output():
 
     assert qc._output_text(Answer(total=4)) == '{"total":4}'
     assert qc._output_text(4) == "4"
+
+
+def test_a_crews_step_callback_blocks_before_the_model_runs():
+    llm = model()
+    analyst = gated(llm=llm)
+    crew = Crew(agents=[analyst.agent], tasks=[task_for(analyst.agent)], step_callback=print)
+    with pytest.raises(QWEDVerificationBlocked, match="step_callback"):
+        crew.kickoff()
+    assert llm.calls == 0
+
+
+def test_a_task_whose_structured_output_is_made_after_the_check_blocks():
+    from pydantic import BaseModel
+
+    class Sum(BaseModel):
+        total: int
+
+    analyst = gated()
+    seen = []
+    crew = crew_for(analyst.agent, output_pydantic=Sum, callback=seen.append)
+    with pytest.raises(QWEDVerificationBlocked, match="structured"):
+        crew.kickoff()
+    assert seen == []
+
+
+class _Total:
+    def __init__(self, total):
+        self.total = total
+
+    def model_dump_json(self):
+        return f'{{"total":{self.total}}}'
+
+
+class _Output:
+    def __init__(self, raw, pydantic=None, json_dict=None):
+        self.raw, self.pydantic, self.json_dict = raw, pydantic, json_dict
+
+
+def test_every_text_of_an_output_is_read():
+    out = _Output("2 + 2 = 4", pydantic=_Total(5), json_dict={"total": 5})
+    assert qc._output_texts(out) == ["2 + 2 = 4", '{"total":5}', '{"total": 5}']
+    assert qc._output_texts("2 + 2 = 4") == ["2 + 2 = 4"]
+
+
+def refuse_structured(text, *args, **kwargs):
+    return REFUSED if "total" in text else ADMITTED
+
+
+def test_a_kickoff_result_whose_structured_answer_qwed_refuses_blocks():
+    analyst = gated()
+    analyst._client.verify = refuse_structured
+    with pytest.raises(QWEDVerificationBlocked):
+        analyst.agent._qwed_exit(analyst.agent._qwed_enter(None), _Output("2 + 2 = 4", pydantic=_Total(5)))
+
+
+@pytest.mark.parametrize("field", ["pydantic", "json_dict"])
+def test_verified_task_checks_the_structured_output(monkeypatch, field):
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: refuse_structured(text))
+    ran = []
+    out = _Output("2 + 2 = 4", **({"pydantic": _Total(5)} if field == "pydantic" else {"json_dict": {"total": 5}}))
+    callback = qc.verified_task(block_on_failure=True)(ran.append)
+    with pytest.raises(QWEDVerificationBlocked):
+        callback(out)
+    assert ran == []
 
 
 # -- verify_output, the crew and the decorator ----------------------------------
@@ -629,6 +714,20 @@ def test_a_refused_kickoff_result_keeps_no_text_of_the_model():
     assert out.raw.startswith("Error:")
     assert out.agent_role == "Analyst"
     assert "2 + 2 = 5" not in repr(out.model_dump())
+
+
+def test_the_integrations_agent_checks_a_structured_kickoff_answer():
+    from crewai.lite_agent_output import LiteAgentOutput
+    from pydantic import BaseModel
+
+    class Sum(BaseModel):
+        total: int
+
+    agent = integrations_agent(ADMITTED)
+    agent.client.verify = refuse_structured
+    out = agent._checked_output(LiteAgentOutput(raw="2 + 2 = 4", agent_role="Analyst", pydantic=Sum(total=5)))
+    assert out.raw.startswith("Error:")
+    assert out.pydantic is None
 
 
 def test_a_refused_kickoff_result_with_a_field_that_has_no_default_becomes_the_message():

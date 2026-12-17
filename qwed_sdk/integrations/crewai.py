@@ -129,11 +129,17 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
 
     def _checked_output(self, output: Any) -> Any:
         raw = getattr(output, "raw", None)
-        text = raw if isinstance(raw, str) else str(output)
-        checked = self._checked(text)
-        if checked is text:
-            return output
-        return _replaced_output(output, checked)
+        texts = [raw if isinstance(raw, str) else str(output)]
+        # A structured answer (response_format) may come from another model
+        # call, and say something else than the text.
+        structured = getattr(output, "pydantic", None)
+        if structured is not None and hasattr(structured, "model_dump_json"):
+            texts.append(structured.model_dump_json())
+        for text in texts:
+            checked = self._checked(text)
+            if checked is not text:
+                return _replaced_output(output, checked)
+        return output
 
     def _checked(self, result: Any) -> Any:
         """The result if QWED verified it, else an error message."""
