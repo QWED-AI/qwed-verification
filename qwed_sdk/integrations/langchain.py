@@ -13,6 +13,10 @@ Usage:
 """
 from typing import List, Optional, Type
 
+# QWED_TOOL_TAG in qwed_sdk.langchain: tells QWEDVerificationCallback a tool is
+# QWED's.
+QWED_TOOL_TAG = "qwed:verifier"
+
 try:
     from langchain_core.tools import BaseTool
     from langchain_core.callbacks import CallbackManagerForToolRun
@@ -87,16 +91,14 @@ class QWEDTool(BaseTool):
         "Input should be a clear question or statement to verify."
     )
     args_schema: Type[BaseModel] = QWEDInput
-    # QWED_TOOL_TAG in qwed_sdk.langchain: tells QWEDVerificationCallback
-    # this tool is QWED's.
-    tags: Optional[List[str]] = ["qwed:verifier"]
+    tags: Optional[List[str]] = [QWED_TOOL_TAG]
 
     @field_validator("tags", mode="before")
     @classmethod
     def _carry_the_qwed_tag(cls, tags):
         # Kept with whatever tags the caller passes, None included.
         tags = list(tags or [])
-        return tags if "qwed:verifier" in tags else [*tags, "qwed:verifier"]
+        return tags if QWED_TOOL_TAG in tags else [*tags, QWED_TOOL_TAG]
     
     # QWED configuration
     provider: str = "openai"

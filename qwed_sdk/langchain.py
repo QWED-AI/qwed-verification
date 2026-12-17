@@ -23,6 +23,7 @@ guard and checks nothing.
 """
 
 import asyncio
+import json
 import logging
 import re
 import threading
@@ -562,11 +563,12 @@ QWED_TOOL_TAG = "qwed:verifier"
 
 class _ToolCall(NamedTuple):
     """A model's call of a tool that is not a QWED tool: its arguments are
-    model output that no QWED check reads, so it is UNVERIFIABLE. ``id`` is
-    the call's id, so that one call is recorded once in a run."""
+    model output that no QWED check reads, so it is UNVERIFIABLE. ``key``
+    tells one call from another in a run: its id, or, without one, its name
+    and arguments."""
 
     name: str
-    id: Optional[str] = None
+    key: str = ""
 
 
 def _tool_call_items(message: Any, items: List[Any]) -> None:
@@ -575,8 +577,16 @@ def _tool_call_items(message: Any, items: List[Any]) -> None:
     for call in getattr(message, "tool_calls", None) or ():
         name = call.get("name") if isinstance(call, dict) else getattr(call, "name", None)
         if name not in _QWED_TOOL_NAMES:
-            call_id = call.get("id") if isinstance(call, dict) else getattr(call, "id", None)
-            items.append(_ToolCall(str(name), call_id))
+            items.append(_ToolCall(str(name), _call_key(call, name)))
+
+
+def _call_key(call: Any, name: Any) -> str:
+    """A tool call's id, or its name and arguments when it has none."""
+    get = call.get if isinstance(call, dict) else lambda field: getattr(call, field, None)
+    call_id = get("id")
+    if call_id:
+        return f"id:{call_id}"
+    return f"call:{name}:" + json.dumps(get("args"), sort_keys=True, default=str)
 
 
 def _is_text_block(block: Any) -> bool:
@@ -837,19 +847,20 @@ class QWEDVerificationCallback(BaseCallbackHandler):
             return set(self._passed.get(root, ())), set(self._inputs.get(root, ()))
 
     def _new_calls(self, root: Any, items: List[Any]) -> List[Any]:
-        """*items* without the tool calls already recorded in *root*: one call
+        """*items* without the tool calls *root* already recorded: one call
         appears in the model's output and again in each run that passes it
-        on. A call with no id is kept each time."""
+        on. Only a call recorded without blocking is skipped (see
+        ``_seen_calls``); a blocked one is checked, and blocked, again."""
         with self._lock:
-            seen = self._calls.setdefault(root, set())
-            kept = []
-            for item in items:
-                if isinstance(item, _ToolCall) and item.id:
-                    if item.id in seen:
-                        continue
-                    seen.add(item.id)
-                kept.append(item)
-            return kept
+            seen = self._calls.get(root, set())
+            return [item for item in items if not (isinstance(item, _ToolCall) and item.key in seen)]
+
+    def _seen_calls(self, root: Any, items: List[Any]) -> None:
+        """Remember the tool calls of *items*, after their checks returned
+        without blocking: with block_on_failure a tool call always blocks,
+        so a refused call is never remembered."""
+        with self._lock:
+            self._calls.setdefault(root, set()).update(item.key for item in items if isinstance(item, _ToolCall))
 
     def _pass(self, root: Any, items: List[Any], records: List[Dict[str, Any]]) -> None:
         """Mark as passed for *root* each text whose record had a check and
@@ -915,6 +926,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         try:
             texts = self._new_calls(root, texts)
             self._pass(root, texts, self._check_all(texts))
+            self._seen_calls(root, texts)
         finally:
             if root == run_id:
                 self._end(root)
@@ -941,6 +953,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
                          if isinstance(item, _ToolCall) or (isinstance(item, str) and item not in given)]
             items = self._new_calls(root, items)
             self._pass(root, items, self._check_all(items, gate_unchecked=outermost))
+            self._seen_calls(root, items)
         finally:
             if outermost:
                 self._end(root)

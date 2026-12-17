@@ -241,6 +241,31 @@ def test_a_nested_tool_call_is_stopped_before_the_next_step(monkeypatch):
     assert dispatched == []
 
 
+def test_a_blocked_tool_call_is_blocked_again_when_a_fallback_returns_it(monkeypatch):
+    # Greptile: the call's id was remembered before it was blocked, so the
+    # same message from a fallback was not checked.
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    root, child = _root_and_child(callback)
+    call = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {}, "id": "call_1"}])
+
+    with pytest.raises(QWEDVerificationBlocked):
+        callback.on_chain_end(call, run_id=child)
+    with pytest.raises(QWEDVerificationBlocked):
+        callback.on_chain_end(call, run_id=root)
+
+
+def test_a_tool_call_without_an_id_is_recorded_once_in_a_run(monkeypatch):
+    callback = _callback(monkeypatch, verify=_never)
+    root, child = _root_and_child(callback)
+    call = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {"to": "a"}, "id": None}])
+    other = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {"to": "b"}, "id": None}])
+
+    callback.on_chain_end({"messages": [call]}, run_id=child)
+    callback.on_chain_end({"messages": [call, other]}, run_id=root)
+
+    assert [r["text"] for r in callback.verification_results] == ["<tool call: send_email>"] * 2
+
+
 def test_a_runnable_whose_result_is_a_tool_message_is_blocked(monkeypatch):
     callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
     runnable = RunnableLambda(lambda x: ToolMessage(content="rm -rf /", tool_call_id="1"))
