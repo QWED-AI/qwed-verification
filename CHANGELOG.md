@@ -19,12 +19,23 @@ opens from then.
   low).** `QWEDVerificationCallback` took `block_on_failure`, stored it and
   never read it, since the module was added (2.0.0): with it set, an output
   QWED refused was recorded and then carried on to the caller (#795). Now,
-  when any check of an output is not verified, UNVERIFIABLE included, the
-  callback raises `QWEDVerificationBlocked`, which carries the output's
-  results, and sets `raise_error` so that LangChain passes it to the caller:
-  `invoke` returns nothing. An output with no check, such as prose with no
-  math, code or SQL in it, is not blocked, as the callback gates what it
-  checks.
+  with it set, the callback is a gate: an output passes only if it had a
+  check and QWED verified every check. Otherwise the callback raises
+  `QWEDVerificationBlocked`, which carries the output's record, and
+  `raise_error` makes LangChain pass it to the caller: `invoke` returns
+  nothing.
+  - **Blocked:** a failed, BLOCKED or UNVERIFIABLE check, a check that could
+    not run, an output with no check (such as prose with no math, code or
+    SQL in it), and a value in a run's output that is not text.
+  - **Streaming is refused:** a streamed token reaches the consumer before
+    the output can be checked, so the first one raises. Call `invoke` on a
+    model that does not stream.
+  - **Not an answer:** a model message that only calls tools, with no text.
+    The QWED tools check their own input.
+  - **Where outputs are checked:** a model's output in `on_llm_end`; the
+    outermost run's output in `on_chain_end`, read through messages, dicts
+    and lists. Text a model in that run already wrote is not sent again,
+    and nested runs are not checked again.
   - Regression tests: `tests/test_langchain_1x.py`.
 
 ### Fixed
@@ -41,14 +52,14 @@ opens from then.
     callback raises `ImportError` naming `qwed[langchain]`: it never builds
     an object that looks like a guard and checks nothing.
   - `QWEDVerifiedChain` calls `invoke` and `ainvoke`, which runnables have,
-    and keeps `run` and `arun` as other names for them. A runnable's output
-    must be text, or a message whose content is text; anything else is
-    returned with `verified=False`, `UNVERIFIABLE`, and is not sent.
+    and keeps `run` and `arun` as other names for them. It returns the
+    runnable's output as it is (a message keeps its tool calls) and
+    verifies its text: a string, or a message whose content is text.
+    Anything else is `verified=False`, `UNVERIFIABLE`, and is not sent.
+    `ainvoke` sends the QWED request from a thread, off the event loop.
   - `QWEDVerifiedChain(auto_correct=True)` no longer replaces the output: it
     swapped in a `corrected` text that QWED had not verified, and no route
     returns one. It warns (`DeprecationWarning`) and has no effect.
-  - `on_chain_end` takes a runnable's output, which may be a string, as well
-    as a chain's dict; values that are not text are skipped.
   - Results are logged through `logging`, not printed, so a console that
     cannot encode them no longer makes the callback fail.
   - The `langchain` extra is `langchain-core>=0.3.0` and `langchain>=1.0.0`,

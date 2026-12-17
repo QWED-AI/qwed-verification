@@ -8,6 +8,7 @@ Usage:
     from qwed_sdk.integrations.langchain import QWEDTool
 
     tool = QWEDTool(provider="openai", model="gpt-4o-mini")
+    # "openai:..." needs langchain-openai: pip install langchain-openai
     agent = create_agent("openai:gpt-4o-mini", tools=[tool])
 """
 from typing import Optional, Type
