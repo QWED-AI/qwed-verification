@@ -90,6 +90,13 @@ class QWEDTool(BaseTool):
     # QWED_TOOL_TAG in qwed_sdk.langchain: tells QWEDVerificationCallback
     # this tool is QWED's.
     tags: Optional[List[str]] = ["qwed:verifier"]
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _carry_the_qwed_tag(cls, tags):
+        # Kept with whatever tags the caller passes, None included.
+        tags = list(tags or [])
+        return tags if "qwed:verifier" in tags else [*tags, "qwed:verifier"]
     
     # QWED configuration
     provider: str = "openai"

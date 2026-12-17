@@ -562,9 +562,11 @@ QWED_TOOL_TAG = "qwed:verifier"
 
 class _ToolCall(NamedTuple):
     """A model's call of a tool that is not a QWED tool: its arguments are
-    model output that no QWED check reads, so it is UNVERIFIABLE."""
+    model output that no QWED check reads, so it is UNVERIFIABLE. ``id`` is
+    the call's id, so that one call is recorded once in a run."""
 
     name: str
+    id: Optional[str] = None
 
 
 def _tool_call_items(message: Any, items: List[Any]) -> None:
@@ -573,7 +575,8 @@ def _tool_call_items(message: Any, items: List[Any]) -> None:
     for call in getattr(message, "tool_calls", None) or ():
         name = call.get("name") if isinstance(call, dict) else getattr(call, "name", None)
         if name not in _QWED_TOOL_NAMES:
-            items.append(_ToolCall(str(name)))
+            call_id = call.get("id") if isinstance(call, dict) else getattr(call, "id", None)
+            items.append(_ToolCall(str(name), call_id))
 
 
 def _is_text_block(block: Any) -> bool:
@@ -786,6 +789,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         self._runs: Dict[Any, set] = {}
         self._passed: Dict[Any, set] = {}
         self._inputs: Dict[Any, set] = {}
+        self._calls: Dict[Any, set] = {}
     
     @property
     def raise_error(self) -> bool:
@@ -832,6 +836,21 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         with self._lock:
             return set(self._passed.get(root, ())), set(self._inputs.get(root, ()))
 
+    def _new_calls(self, root: Any, items: List[Any]) -> List[Any]:
+        """*items* without the tool calls already recorded in *root*: one call
+        appears in the model's output and again in each run that passes it
+        on. A call with no id is kept each time."""
+        with self._lock:
+            seen = self._calls.setdefault(root, set())
+            kept = []
+            for item in items:
+                if isinstance(item, _ToolCall) and item.id:
+                    if item.id in seen:
+                        continue
+                    seen.add(item.id)
+                kept.append(item)
+            return kept
+
     def _pass(self, root: Any, items: List[Any], records: List[Dict[str, Any]]) -> None:
         """Mark as passed for *root* each text whose record had a check and
         whose every check QWED verified. Text with no check, or one that was
@@ -851,6 +870,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
             self._root_of.pop(root, None)
             self._passed.pop(root, None)
             self._inputs.pop(root, None)
+            self._calls.pop(root, None)
 
     def on_tool_start(self, serialized: Any, input_str: str, *, tags: Optional[List[str]] = None,
                       **kwargs) -> None:
@@ -893,6 +913,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
                     texts.append(generation.text)
         root = self._root(run_id)
         try:
+            texts = self._new_calls(root, texts)
             self._pass(root, texts, self._check_all(texts))
         finally:
             if root == run_id:
@@ -918,6 +939,7 @@ class QWEDVerificationCallback(BaseCallbackHandler):
                 # A tool call is kept: a later step may run it.
                 items = [item for item in items
                          if isinstance(item, _ToolCall) or (isinstance(item, str) and item not in given)]
+            items = self._new_calls(root, items)
             self._pass(root, items, self._check_all(items, gate_unchecked=outermost))
         finally:
             if outermost:

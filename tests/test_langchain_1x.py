@@ -33,7 +33,7 @@ from langchain_core.language_models.fake import FakeListLLM
 from langchain_core.language_models.fake_chat_models import FakeListChatModel, GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.outputs import Generation, LLMResult
+from langchain_core.outputs import ChatGeneration, Generation, LLMResult
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool
 
@@ -205,6 +205,25 @@ def test_the_qwed_tools_carry_the_tag(monkeypatch):
     assert langchain.QWED_TOOL_TAG in langchain.QWEDMathTool(api_key="x").tags
     assert langchain.QWEDMathTool(api_key="x", tags=["mine"]).tags == ["mine", langchain.QWED_TOOL_TAG]
     assert langchain.QWED_TOOL_TAG in LocalTool(provider="openai", model="m").tags
+    for tags in (["mine"], None, [langchain.QWED_TOOL_TAG]):
+        local_tags = LocalTool(provider="openai", model="m", tags=tags).tags
+        assert local_tags.count(langchain.QWED_TOOL_TAG) == 1
+
+
+def test_one_tool_call_is_recorded_once_in_a_run(monkeypatch):
+    # The model's message, the node that returns it, and the outermost run
+    # all hold the same call.
+    callback = _callback(monkeypatch, verify=_never)
+    root, child = _root_and_child(callback)
+    call = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {}, "id": "call_1"}])
+
+    model_run = uuid.uuid4()
+    callback.on_chat_model_start({}, [], run_id=model_run, parent_run_id=child)
+    callback.on_llm_end(LLMResult(generations=[[ChatGeneration(message=call)]]), run_id=model_run, parent_run_id=child)
+    callback.on_chain_end({"messages": [call]}, run_id=child)
+    callback.on_chain_end({"messages": [call]}, run_id=root)
+
+    assert [r["text"] for r in callback.verification_results] == ["<tool call: send_email>"]
 
 
 def test_a_nested_tool_call_is_stopped_before_the_next_step(monkeypatch):
