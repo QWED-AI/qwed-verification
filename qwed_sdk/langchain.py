@@ -666,17 +666,24 @@ def _output_items(value: Any, items: List[Any]) -> List[Any]:
             else:
                 _output_items(item, items)
     elif isinstance(value, (list, tuple)):
-        _list_items(_this_turn(list(value)), items)
+        values = list(value)
+        # A transcript is read from the last user message on; a list with no
+        # model's message in it is read whole, so its messages are not lost.
+        _list_items(_this_turn(values) if _has_a_models_message(values) else values, items)
     else:
         items.append(_NotText(type(value).__name__))
     return items
+
+
+def _has_a_models_message(values: List[Any]) -> bool:
+    return any(isinstance(value, BaseMessage) and getattr(value, "type", None) == "ai" for value in values)
 
 
 def _list_items(values: List[Any], items: List[Any]) -> None:
     """A list's items. A transcript, with a model's message in it, is read
     for that answer; a list of user, system or tool messages with no
     model's message is a result no model answered, each UNVERIFIABLE."""
-    answered = any(isinstance(value, BaseMessage) and getattr(value, "type", None) == "ai" for value in values)
+    answered = _has_a_models_message(values)
     for value in values:
         if not answered and _is_other_message(value):
             items.append(_NotText(f"{value.type} message"))

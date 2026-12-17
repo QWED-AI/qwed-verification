@@ -272,8 +272,10 @@ def test_a_tool_call_without_an_id_is_recorded_once_in_a_run(monkeypatch):
     {"output": [ToolMessage(content="rm -rf /", tool_call_id="1")]},
     {"output": (ToolMessage(content="rm -rf /", tool_call_id="1"),)},
     [ToolMessage(content="rm -rf /", tool_call_id="1")],
+    [ToolMessage(content="rm -rf /", tool_call_id="1"), HumanMessage(content="done")],
+    [HumanMessage(content="2 + 2 = 4")],
 ], ids=["a tool message in a field", "a user message in a field", "in a list in a field", "in a tuple in a field",
-        "a list of tool messages"])
+        "a list of tool messages", "a tool message before a user message", "a list of one user message"])
 def test_a_message_no_model_answered_in_a_result_field_is_blocked(monkeypatch, outputs):
     callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
 
