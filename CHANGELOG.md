@@ -53,8 +53,9 @@ opens from then.
     every run's output in `on_chain_end`, read through messages, dicts and
     lists. The outermost run the callback sees is the gate. A nested run is
     checked too, so a step cannot act on refused output, but a nested text
-    with no check passes; a user, system or tool message held in a result
-    field is UNVERIFIABLE. In a list of messages only those after the last
+    with no check passes. A user, system or tool message that is a run's
+    result, sits in a result field, or makes up a list with no model's
+    message in it is UNVERIFIABLE. In a list of messages only those after the last
     user message are read, so a conversation's history is not sent again.
     Within one outermost run, text whose checks passed and the run's own
     input are not sent again; runs that share the callback share nothing.
