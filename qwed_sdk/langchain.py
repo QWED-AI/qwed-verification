@@ -649,8 +649,9 @@ def _message_items(message: Any, items: List[Any]) -> None:
 
 def _output_items(value: Any, items: List[Any]) -> List[Any]:
     """The texts in a run's output, and a ``_NotText`` for each value that is
-    not text. Dicts are read through, and lists and tuples from the last
-    user message on; None is nothing."""
+    not text. Dicts are read through; a list or tuple with a model's message
+    in it (a transcript) from the last user message on, and any other whole;
+    None is nothing."""
     if value is None:
         return items
     if isinstance(value, str):
@@ -784,7 +785,8 @@ class QWEDVerificationCallback(BaseCallbackHandler):
     "tools", a template's text), and what is not text there is not read.
     Within one outermost run, text a model already passed, and the run's own
     input, are not sent again. A conversation's history is not checked: in
-    a list of messages, only those after the last user message are read.
+    a list with a model's message in it, only the messages after the last
+    user message are read. A list with no model's message is read whole.
 
     Example:
         from langchain.chat_models import init_chat_model
@@ -983,7 +985,8 @@ class QWEDVerificationCallback(BaseCallbackHandler):
 
     def on_chain_end(self, outputs: Any, *, run_id: Any = None, **kwargs) -> None:
         """Called after a chain or runnable completes. Its output is read
-        through messages, dicts and lists (from the last user message on).
+        through messages, dicts and lists (a transcript from the last user
+        message on).
         Text the outermost run's checks already passed is not sent again.
         The outermost run is the gate; a nested run's text is checked too,
         except the run's input, but passes without a check, and what is not

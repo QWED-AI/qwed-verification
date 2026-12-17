@@ -57,8 +57,9 @@ opens from then.
     checked too, so a step cannot act on refused output, but a nested text
     with no check passes. A user, system or tool message that is a run's
     result, sits in a result field, or makes up a list with no model's
-    message in it is UNVERIFIABLE. In a list of messages only those after the last
-    user message are read, so a conversation's history is not sent again.
+    message in it is UNVERIFIABLE. In a list with a model's message in it (a
+    transcript) only the messages after the last user message are read, so
+    a conversation's history is not sent again.
     Within one outermost run, text whose checks passed and the run's own
     input are not sent again; runs that share the callback share nothing.
   - Regression tests: `tests/test_langchain_1x.py`.
