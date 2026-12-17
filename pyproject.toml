@@ -95,7 +95,7 @@ symbolic = [
 # qwed_sdk.langchain needs langchain-core (tested from 0.3.0); create_agent,
 # which its examples use, is in langchain from 1.0.0. Both tested to 1.x (#795).
 langchain = ["langchain-core>=0.3.0", "langchain>=1.0.0"]
-crewai = ["crewai>=0.1.0"]
+crewai = ["crewai>=1.0.0"]
 llamaindex = ["llama-index-core>=0.10.0"]
 dev = [
     "pytest>=7.0.0",

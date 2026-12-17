@@ -63,6 +63,37 @@ opens from then.
     Within one outermost run, text whose checks passed and the run's own
     input are not sent again; runs that share the callback share nothing.
   - Regression tests: `tests/test_langchain_1x.py`.
+- **CrewAI's `block_on_failure` blocks (same advisory).**
+  `qwed_sdk.crewai.VerificationConfig` took `block_on_failure` and
+  `auto_correct` and never read them, since the module was added (2.0.0):
+  `QWEDVerifiedAgent` built a plain CrewAI agent, so nothing it produced
+  was checked, and `verify_output` only recorded a failure. Now, under
+  `block_on_failure=True`, the agent is a gate:
+  - **Outputs:** every output of its tasks (`Crew.kickoff`, `akickoff`,
+    `kickoff_for_each`) and of the agent's own `kickoff`, `kickoff_async`
+    and `akickoff` is sent to QWED. One QWED did not verify (BLOCKED,
+    UNVERIFIABLE, an error) raises `QWEDVerificationBlocked`, which carries
+    its record, before the output reaches the next task or a task callback.
+    `verify_output` raises the same way.
+  - **Tools:** only the QWED tools may run (the exact classes, not a
+    subclass or a tool with the same name). An agent built with another
+    tool, `mcps`, `apps`, delegation or code execution, or with
+    `enabled=False`, raises `ValueError`. A tool given later (by a task, by
+    the crew, or added by CrewAI itself) blocks before the model runs, and,
+    on CrewAI releases with tool hooks, a call of any other tool does not
+    run and blocks the output.
+  - **Streaming is refused:** a model or crew that streams raises before it
+    runs, since a streamed token reaches the caller before the output can
+    be checked.
+  - `QWEDVerifiedCrew(block_on_failure=...)` (by default on when an agent
+    blocks) raises when QWED did not verify the crew's final output, and
+    `verified_task(block_on_failure=True)` raises before the callback runs.
+  - `auto_correct=True` warns (`DeprecationWarning`) and has no effect.
+  - Not covered: an output a task guardrail of the caller's own replaces
+    after the check, and the outputs of agents that are not QWED agents
+    (in a hierarchical crew, the manager's); `QWEDVerifiedCrew` checks the
+    crew's final output.
+  - Regression tests: `tests/test_crewai_block_on_failure.py`.
 
 ### Fixed
 
@@ -100,6 +131,16 @@ opens from then.
     releases, through LangChain itself: a tool in an agent, the callback on
     a model, and the chain wrapper on a runnable. `langchain-core` is in the
     `dev` extra, so the test job builds real LangChain classes too.
+- **`qwed_sdk.integrations.crewai.QWEDVerifiedAgent` builds on CrewAI 1.x.**
+  CrewAI's `Agent` is a pydantic model, which takes only declared fields,
+  so setting `client` raised `ValueError` and the agent could not be built.
+  Its fields are declared, and a copy (`Crew.kickoff_for_each`) keeps the
+  API key. Its check, which replaces an output QWED did not verify with an
+  error message, also runs on `aexecute_task` (`Crew.akickoff`) and on the
+  agent's own `kickoff`, which it skipped.
+- The `crewai` extra is `crewai>=1.0.0`, the oldest release tested. CI runs
+  the CrewAI tests in a job of their own against crewai 1.0.0 and the
+  newest release, through a real crew.
 
 ## [17.0.3] - 2026-12-16
 

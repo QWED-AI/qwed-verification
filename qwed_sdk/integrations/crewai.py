@@ -17,6 +17,7 @@ Usage:
     )
 """
 
+import inspect
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass
 
@@ -30,11 +31,15 @@ except ImportError:
 # CrewAI Imports
 try:
     from crewai import Agent
+    from pydantic import Field
     CREWAI_AVAILABLE = True
 except ImportError:
     CREWAI_AVAILABLE = False
     class Agent:
         pass
+
+    def Field(default=None, **_kwargs):
+        return default
 
 @dataclass
 class VerificationConfig:
@@ -49,8 +54,17 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
     """
     Specialized CrewAI Agent that enforces deterministic verification.
     
-    It refuses to execute dangerous code or unverified logic.
+    It refuses to execute dangerous code or unverified logic: the output of
+    a task (sync or async) or of ``kickoff`` that QWED did not verify is
+    replaced with an error message.
     """
+
+    # CrewAI's Agent is a pydantic model, which takes only declared fields.
+    client: Any = Field(default=None, exclude=True)
+    verification_config: VerificationConfig = Field(default_factory=VerificationConfig)
+    qwed_api_key: str = Field(default="", repr=False, exclude=True)
+    qwed_base_url: str = Field(default="http://localhost:8000")
+    allow_dangerous_code: bool = False
     
     def __init__(
         self,
@@ -61,18 +75,28 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
     ):
         if not CREWAI_AVAILABLE:
             raise ImportError("CrewAI is not installed. Run `pip install crewai`")
-            
-        super().__init__(**kwargs)
-        
-        self.client = QWEDClient(
-            api_key=api_key or "",
-            base_url=base_url or "http://localhost:8000"
+
+        # Agent.copy (Crew.kickoff_for_each) passes the fields back by name.
+        api_key = api_key if api_key is not None else kwargs.pop("qwed_api_key", "")
+        base_url = base_url or kwargs.pop("qwed_base_url", None) or "http://localhost:8000"
+        kwargs.pop("client", None)
+        super().__init__(
+            verification_config=verification_config or VerificationConfig(),
+            qwed_base_url=base_url,
+            **kwargs
         )
-        self.verification_config = verification_config or VerificationConfig()
-        
+        self.qwed_api_key = api_key or ""
+        self.client = QWEDClient(api_key=self.qwed_api_key, base_url=base_url)
+
         # Security: Default to disallowing dangerous code unless explicitly overridden 
         # (CrewAI might have its own allow_code_execution, we enforce our own check too)
         self.allow_dangerous_code = False
+
+    def copy(self):
+        new = super().copy()
+        new.qwed_api_key = self.qwed_api_key
+        new.client = self.client
+        return new
 
     def execute_task(self, task: Any, context: Optional[str] = None, tools: Optional[List[Any]] = None) -> str:
         """
@@ -80,8 +104,36 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
         """
         # Execute the task using the parent Agent method
         result = super().execute_task(task, context=context, tools=tools)
-        
-        # Verify the result
+        return self._checked(result)
+
+    async def aexecute_task(self, task: Any, context: Optional[str] = None, tools: Optional[List[Any]] = None) -> str:
+        """The same check on the async path (Crew.akickoff)."""
+        result = await super().aexecute_task(task, context=context, tools=tools)
+        return self._checked(result)
+
+    def kickoff(self, *args: Any, **kwargs: Any) -> Any:
+        """The same check on an agent run without a crew."""
+        result = super().kickoff(*args, **kwargs)
+        if inspect.isawaitable(result):
+            # Inside an event loop: kickoff_async's coroutine, checked there.
+            return result
+        return self._checked_output(result)
+
+    async def kickoff_async(self, *args: Any, **kwargs: Any) -> Any:
+        return self._checked_output(await super().kickoff_async(*args, **kwargs))
+
+    def _checked_output(self, output: Any) -> Any:
+        raw = getattr(output, "raw", None)
+        text = raw if isinstance(raw, str) else str(output)
+        checked = self._checked(text)
+        if checked is not text and hasattr(output, "raw"):
+            output.raw = checked
+            if hasattr(output, "pydantic"):
+                output.pydantic = None
+        return output
+
+    def _checked(self, result: Any) -> Any:
+        """The result if QWED verified it, else an error message."""
         if self.verification_config.enabled:
             verification = self._verify_safety(str(result))
             
