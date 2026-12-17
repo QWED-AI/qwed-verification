@@ -11,7 +11,7 @@ Usage:
     # "openai:..." needs langchain-openai: pip install langchain-openai
     agent = create_agent("openai:gpt-4o-mini", tools=[tool])
 """
-from typing import Optional, Type
+from typing import List, Optional, Type
 
 try:
     from langchain_core.tools import BaseTool
@@ -87,6 +87,9 @@ class QWEDTool(BaseTool):
         "Input should be a clear question or statement to verify."
     )
     args_schema: Type[BaseModel] = QWEDInput
+    # QWED_TOOL_TAG in qwed_sdk.langchain: tells QWEDVerificationCallback
+    # this tool is QWED's.
+    tags: Optional[List[str]] = ["qwed:verifier"]
     
     # QWED configuration
     provider: str = "openai"

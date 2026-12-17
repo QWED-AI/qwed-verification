@@ -27,14 +27,19 @@ opens from then.
   - **Blocked:** a failed, BLOCKED or UNVERIFIABLE check, a check that could
     not run, an output with no check (such as prose with no math, code or
     SQL in it), and a value in a run's output that is not text.
-  - **Streaming is refused:** a streamed token reaches the consumer before
-    the output can be checked, so the first one raises. Call `invoke` on a
-    model that does not stream.
+  - **Streaming from a model is refused:** a streamed token reaches the
+    consumer before the output can be checked, so the first one raises.
+    Call `invoke` on a model that does not stream. A runnable that is not a
+    model and yields its own chunks is not gated during `stream`: LangChain
+    gives a callback no event for them, so they reach the consumer before
+    the run's output is checked.
   - **Tools:** a model may call the QWED tools (`qwed_verify`,
     `qwed_math`, `qwed_logic`, `qwed_code`), which check their own input. A
     call of any other tool is UNVERIFIABLE, as no check reads its
     arguments, and blocks before the tool runs. A message that only calls
-    tools has no text to check.
+    tools has no text to check. The QWED tools carry the tag
+    `qwed:verifier` (`QWED_TOOL_TAG`); a tool registered under one of their
+    names without it is stopped when it starts.
   - **Where outputs are checked:** every model's output in `on_llm_end`;
     every run's output in `on_chain_end`, read through messages, dicts and
     lists. The outermost run the callback sees is the gate. A nested run is

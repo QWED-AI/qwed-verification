@@ -127,8 +127,10 @@ class QWEDTool(BaseTool):
         base_url: Optional[str] = None,
         **kwargs
     ):
+        # The tag tells the callback this tool is QWED's (QWED_TOOL_TAG).
+        tags = [*(kwargs.pop("tags", None) or []), QWED_TOOL_TAG]
         # Raises ImportError without LangChain.
-        super().__init__(**kwargs)
+        super().__init__(tags=tags, **kwargs)
         self._client = QWEDClient(
             api_key=api_key or "",
             base_url=base_url or _DEFAULT_BASE_URL
@@ -552,6 +554,10 @@ class _NotText(NamedTuple):
 # The tools QWED provides, here and in qwed_sdk.integrations.langchain: each
 # verifies its own input. With block_on_failure, a model may call only these.
 _QWED_TOOL_NAMES = frozenset({"qwed_verify", "qwed_math", "qwed_logic", "qwed_code"})
+# The tag every QWED tool carries. A tool registered under one of those names
+# without it is not QWED's, and with block_on_failure it is stopped in
+# on_tool_start, before it runs: the name alone is not trusted.
+QWED_TOOL_TAG = "qwed:verifier"
 
 
 class _ToolCall(NamedTuple):
@@ -602,6 +608,12 @@ def _this_turn(values: List[Any]) -> List[Any]:
         if isinstance(value, BaseMessage) and getattr(value, "type", None) == "human":
             last = index
     return values[last + 1:]
+
+
+def _is_other_message(value: Any) -> bool:
+    """Whether *value* is one message that is not a model's: the user's,
+    the system's or a tool's."""
+    return isinstance(value, BaseMessage) and getattr(value, "type", None) != "ai"
 
 
 def _message_items(message: Any, items: List[Any]) -> None:
@@ -701,7 +713,12 @@ class QWEDVerificationCallback(BaseCallbackHandler):
     raises. A model may call the QWED tools (``qwed_verify``, ``qwed_math``,
     ``qwed_logic``, ``qwed_code``), which check their own input; a call of
     any other tool is UNVERIFIABLE, as no check reads its arguments, and
-    blocks before the tool runs. With
+    blocks before the tool runs. A tool registered under one of those names
+    that does not carry ``QWED_TOOL_TAG`` is not QWED's, and is stopped when
+    it starts. Streaming from a model is refused, but a runnable that is not
+    a model and yields its own chunks is not gated during ``stream``:
+    LangChain gives a callback no event for those chunks, so they reach the
+    consumer before ``on_chain_end`` checks the output. With
     ``block_on_failure`` false, results are recorded and logged, and nothing
     is stopped.
 
@@ -835,6 +852,19 @@ class QWEDVerificationCallback(BaseCallbackHandler):
             self._passed.pop(root, None)
             self._inputs.pop(root, None)
 
+    def on_tool_start(self, serialized: Any, input_str: str, *, tags: Optional[List[str]] = None,
+                      **kwargs) -> None:
+        """A tool is about to run. With block_on_failure, one that uses a
+        QWED tool's name without carrying QWED_TOOL_TAG is stopped here: it
+        is not QWED's, and no check read the arguments it was given."""
+        name = (serialized or {}).get("name")
+        if self.block_on_failure and name in _QWED_TOOL_NAMES and QWED_TOOL_TAG not in (tags or ()):
+            record = {"text": f"<tool call: {name}>", "verifications": [_unverified_check(
+                "tool_call", f"{name} is not a QWED tool: it does not carry {QWED_TOOL_TAG}",
+            )]}
+            self.verification_results.append(record)
+            raise QWEDVerificationBlocked(record)
+
     def on_chain_start(self, serialized: Any, inputs: Any, *, run_id: Any = None,
                        parent_run_id: Any = None, **kwargs) -> None:
         self._start(run_id, parent_run_id, inputs)
@@ -880,8 +910,14 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         try:
             passed, given = self._known(root)
             items = [item for item in _output_items(outputs, []) if not (isinstance(item, str) and item in passed)]
+            if outermost and _is_other_message(outputs):
+                # A runnable whose whole result is a user, system or tool
+                # message: not text a model answered, and not checked.
+                items.append(_NotText(f"{outputs.type} message"))
             if not outermost:
-                items = [item for item in items if isinstance(item, str) and item not in given]
+                # A tool call is kept: a later step may run it.
+                items = [item for item in items
+                         if isinstance(item, _ToolCall) or (isinstance(item, str) and item not in given)]
             self._pass(root, items, self._check_all(items, gate_unchecked=outermost))
         finally:
             if outermost:
@@ -1189,6 +1225,7 @@ class VerifiedOutput:
 
 __all__ = [
     "QWEDVerificationBlocked",
+    "QWED_TOOL_TAG",
     "QWEDTool",
     "QWEDMathTool",
     "QWEDLogicTool",

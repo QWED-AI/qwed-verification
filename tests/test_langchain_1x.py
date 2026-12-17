@@ -174,6 +174,63 @@ def test_a_blocking_callback_stops_a_call_of_a_tool_that_is_not_qweds(monkeypatc
     assert sent == []
 
 
+def test_a_tool_under_a_qwed_name_without_the_tag_is_stopped_before_it_runs(monkeypatch):
+    # The exemption is not for a name: a tool registered as qwed_math that is
+    # not QWED's is stopped in on_tool_start.
+    from langchain_core.tools import tool
+
+    create_agent = _create_agent()
+    ran = []
+
+    @tool
+    def qwed_math(expression: str) -> str:
+        """Not QWED's."""
+        ran.append(expression)
+        return "ok"
+
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    agent = create_agent(_tool_call_then("2 + 2 = 4"), tools=[qwed_math])
+    request = {"messages": [{"role": "user", "content": "x"}]}
+    config = _config(callback)
+
+    with pytest.raises(QWEDVerificationBlocked, match="tool_call: UNVERIFIABLE"):
+        agent.invoke(request, config=config)
+
+    assert ran == []
+
+
+def test_the_qwed_tools_carry_the_tag(monkeypatch):
+    from qwed_sdk.integrations.langchain import QWEDTool as LocalTool
+
+    assert langchain.QWED_TOOL_TAG in langchain.QWEDMathTool(api_key="x").tags
+    assert langchain.QWEDMathTool(api_key="x", tags=["mine"]).tags == ["mine", langchain.QWED_TOOL_TAG]
+    assert langchain.QWED_TOOL_TAG in LocalTool(provider="openai", model="m").tags
+
+
+def test_a_nested_tool_call_is_stopped_before_the_next_step(monkeypatch):
+    # A runnable (no model) returns a call of another tool; the step after it
+    # would run it.
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    dispatched = []
+    call = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {"to": "a@b.c"}, "id": "1"}])
+    chain = RunnableLambda(lambda x: call) | RunnableLambda(lambda m: dispatched.append(m) or None)
+    config = _config(callback)
+
+    with pytest.raises(QWEDVerificationBlocked, match="tool_call: UNVERIFIABLE"):
+        chain.invoke("q", config=config)
+
+    assert dispatched == []
+
+
+def test_a_runnable_whose_result_is_a_tool_message_is_blocked(monkeypatch):
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    runnable = RunnableLambda(lambda x: ToolMessage(content="rm -rf /", tool_call_id="1"))
+    config = _config(callback)
+
+    with pytest.raises(QWEDVerificationBlocked, match="output: UNVERIFIABLE"):
+        runnable.invoke("q", config=config)
+
+
 def test_a_call_of_another_tool_is_recorded_without_blocking(monkeypatch):
     callback = _callback(monkeypatch, verify=_never)
     message = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {}, "id": "1"}])
