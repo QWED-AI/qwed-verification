@@ -33,8 +33,10 @@ opens from then.
     model and yields its own chunks is not gated during `stream`: LangChain
     gives a callback no event for them, so they reach the consumer before
     the run's output is checked.
-  - **What is read:** a model message's text and its tool calls; other
-    content blocks (an image, a model's reasoning) are not checked. A
+  - **What is read:** in a model's own output, the message's text (as
+    LangChain extracts it) and its tool calls; other content blocks there
+    (an image, a model's reasoning) are not checked. In a run's output, a
+    message whose content is not a string is UNVERIFIABLE, as a whole. A
     `with_fallbacks` runnable catches `QWEDVerificationBlocked` by default
     and runs its fallback; pass `exceptions_to_handle` without it if a
     refusal must stop the run. LangChain sends a callback no event for a

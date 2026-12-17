@@ -759,8 +759,11 @@ class QWEDVerificationCallback(BaseCallbackHandler):
     and such a stream, are not gated. A model inside a chain is covered by
     the chain's ``on_chain_end``.
 
-    What a check reads in a model's message is its text and its tool calls;
-    other content blocks (an image, a model's reasoning) are not checked. A
+    In a model's own output (``on_llm_end``) a check reads the message's
+    text, as LangChain extracts it, and its tool calls; other content blocks
+    there (an image, a model's reasoning) are not checked. In a run's output
+    (``on_chain_end``) a message whose content is not a string is
+    UNVERIFIABLE, as a whole. A
     ``with_fallbacks`` runnable catches every ``Exception`` by default,
     ``QWEDVerificationBlocked`` included, and runs its fallback; pass
     ``exceptions_to_handle`` without it if a refusal must stop the run. With
