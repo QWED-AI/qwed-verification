@@ -499,11 +499,10 @@ def test_a_task_whose_structured_output_is_made_after_the_check_blocks():
 
 
 class _Total:
+    model_fields = {"total": None}
+
     def __init__(self, total):
         self.total = total
-
-    def model_dump_json(self):
-        return f'{{"total":{self.total}}}'
 
 
 class _Output:
@@ -513,8 +512,42 @@ class _Output:
 
 def test_every_text_of_an_output_is_read():
     out = _Output("2 + 2 = 4", pydantic=_Total(5), json_dict={"total": 5})
-    assert qc._output_texts(out) == ["2 + 2 = 4", '{"total":5}', '{"total": 5}']
+    assert qc._output_texts(out) == ["2 + 2 = 4", '{"total": 5}', '{"total": 5}']
     assert qc._output_texts("2 + 2 = 4") == ["2 + 2 = 4"]
+
+
+def _with_an_excluded_field():
+    from pydantic import BaseModel, Field
+
+    class Inner(BaseModel):
+        note: str = Field(default="2 + 2 = 5", exclude=True)
+
+    class Sum(BaseModel):
+        total: int = 4
+        answer: str = Field(default="2 + 2 = 5", exclude=True)
+        parts: list = [Inner()]
+
+    return Sum()
+
+
+def test_a_field_excluded_from_serialisation_is_read():
+    value = _with_an_excluded_field()
+    assert "2 + 2 = 5" not in value.model_dump_json()
+    text = qc.structured_text(value)
+    assert text.count("2 + 2 = 5") == 2
+
+
+def refuse_the_false_sum(text, *args, **kwargs):
+    return REFUSED if "2 + 2 = 5" in text else ADMITTED
+
+
+def test_the_integrations_agent_reads_a_field_excluded_from_serialisation():
+    from crewai.lite_agent_output import LiteAgentOutput
+
+    agent = integrations_agent(ADMITTED)
+    agent.client.verify = refuse_the_false_sum
+    out = agent._checked_output(LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=_with_an_excluded_field()))
+    assert out.raw.startswith("Error:")
 
 
 def refuse_structured(text, *args, **kwargs):

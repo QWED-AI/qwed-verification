@@ -28,6 +28,8 @@ except ImportError:
     # Fallback for local dev
     from ..client import QWEDClient
 
+from ..crewai import structured_text
+
 # CrewAI Imports
 try:
     from crewai import Agent
@@ -133,8 +135,8 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
         # A structured answer (response_format) may come from another model
         # call, and say something else than the text.
         structured = getattr(output, "pydantic", None)
-        if structured is not None and hasattr(structured, "model_dump_json"):
-            texts.append(structured.model_dump_json())
+        if structured is not None:
+            texts.append(structured_text(structured))
         for text in texts:
             checked = self._checked(text)
             if checked is not text:

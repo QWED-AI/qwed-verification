@@ -290,17 +290,36 @@ def _output_text(result: Any) -> str:
     return str(result)
 
 
+def _every_field(value: Any) -> Any:
+    """A structured value as plain data, with every field: model_dump
+    leaves out a field declared with exclude=True, which may still hold
+    text."""
+    fields = getattr(type(value), "model_fields", None)
+    if isinstance(fields, dict):
+        return {name: _every_field(getattr(value, name, None)) for name in fields}
+    if isinstance(value, dict):
+        return {str(key): _every_field(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_every_field(item) for item in value]
+    return value
+
+
+def structured_text(value: Any) -> str:
+    """The text of a structured value, every field of it."""
+    return json.dumps(_every_field(value), sort_keys=True, default=str)
+
+
 def _output_texts(result: Any) -> List[str]:
     """Every text an output carries: its text, and the structured value
     CrewAI keeps beside it (``pydantic``, ``json_dict``), which a separate
     model call may have produced and so may say something else."""
     texts = [_output_text(result)]
     structured = getattr(result, "pydantic", None)
-    if structured is not None and hasattr(structured, "model_dump_json"):
-        texts.append(structured.model_dump_json())
+    if structured is not None:
+        texts.append(structured_text(structured))
     as_json = getattr(result, "json_dict", None)
     if as_json:
-        texts.append(json.dumps(as_json, sort_keys=True, default=str))
+        texts.append(structured_text(as_json))
     return texts
 
 
