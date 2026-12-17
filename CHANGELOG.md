@@ -33,6 +33,11 @@ opens from then.
     model and yields its own chunks is not gated during `stream`: LangChain
     gives a callback no event for them, so they reach the consumer before
     the run's output is checked.
+  - **What is read:** a model message's text and its tool calls; other
+    content blocks (an image, a model's reasoning) are not checked. A
+    `with_fallbacks` runnable catches `QWEDVerificationBlocked` by default
+    and runs its fallback; pass `exceptions_to_handle` without it if a
+    refusal must stop the run.
   - **Tools:** a model may call the QWED tools (`qwed_verify`,
     `qwed_math`, `qwed_logic`, `qwed_code`), which check their own input. A
     call of any other tool is UNVERIFIABLE, as no check reads its

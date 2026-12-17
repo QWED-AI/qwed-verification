@@ -266,6 +266,52 @@ def test_a_tool_call_without_an_id_is_recorded_once_in_a_run(monkeypatch):
     assert [r["text"] for r in callback.verification_results] == ["<tool call: send_email>"] * 2
 
 
+@pytest.mark.parametrize("outputs", [
+    {"output": ToolMessage(content="rm -rf /", tool_call_id="1")},
+    {"output": HumanMessage(content="2 + 2 = 4")},
+], ids=["a tool message in a field", "a user message in a field"])
+def test_a_message_no_model_answered_in_a_result_field_is_blocked(monkeypatch, outputs):
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+
+    with pytest.raises(QWEDVerificationBlocked, match="output: UNVERIFIABLE"):
+        callback.on_chain_end(outputs)
+
+
+def test_a_call_recorded_before_blocking_was_turned_on_is_blocked(monkeypatch):
+    callback = _callback(monkeypatch, verify=_never)
+    root, child = _root_and_child(callback)
+    call = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {}, "id": "1"}])
+    callback.on_chain_end(call, run_id=child)
+    callback.block_on_failure = True
+
+    with pytest.raises(QWEDVerificationBlocked):
+        callback.on_chain_end(call, run_id=root)
+
+
+def test_a_branch_ending_after_its_root_leaves_nothing_behind(monkeypatch):
+    callback = _callback(monkeypatch)
+    root, child = _root_and_child(callback)
+    callback.on_chain_error(RuntimeError("a branch failed"), run_id=root)
+
+    callback.on_chain_end("2 + 2 = 4", run_id=child)
+
+    assert callback._passed == {}
+    assert callback._calls == {}
+
+
+@pytest.mark.parametrize("tool_class, method, arguments", [
+    (langchain.QWEDMathTool, "verify_math", {"expression": "2+2=4"}),
+    (langchain.QWEDCodeTool, "verify_code", {"code": "x = 1"}),
+], ids=["math", "code"])
+def test_a_tool_takes_its_own_arguments_asynchronously(monkeypatch, tool_class, method, arguments):
+    tool = tool_class(api_key="x")
+    monkeypatch.setattr(tool._client, method, lambda *a, **k: ADMITTED)
+
+    answer = asyncio.run(tool.ainvoke(arguments))
+
+    assert answer.startswith("\u2705")
+
+
 def test_a_runnable_whose_result_is_a_tool_message_is_blocked(monkeypatch):
     callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
     runnable = RunnableLambda(lambda x: ToolMessage(content="rm -rf /", tool_call_id="1"))

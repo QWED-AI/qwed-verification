@@ -147,9 +147,11 @@ class QWEDTool(BaseTool):
         except Exception as e:
             return f"⚠️ ERROR: {str(e)}"
     
-    async def _arun(self, query: str) -> str:
-        """Async verification (uses sync under the hood)."""
-        return self._run(query)
+    async def _arun(self, *args: Any, **kwargs: Any) -> str:
+        """Async verification (uses sync under the hood). The arguments are
+        passed on as they came, so a subclass's own (``expression``,
+        ``code``) reach its ``_run``."""
+        return self._run(*args, **kwargs)
 
 
 class QWEDMathTool(QWEDTool):
@@ -582,11 +584,13 @@ def _tool_call_items(message: Any, items: List[Any]) -> None:
 
 def _call_key(call: Any, name: Any) -> str:
     """A tool call's id, or its name and arguments when it has none."""
-    get = call.get if isinstance(call, dict) else lambda field: getattr(call, field, None)
-    call_id = get("id")
+    if isinstance(call, dict):
+        call_id, args = call.get("id"), call.get("args")
+    else:
+        call_id, args = getattr(call, "id", None), getattr(call, "args", None)
     if call_id:
         return f"id:{call_id}"
-    return f"call:{name}:" + json.dumps(get("args"), sort_keys=True, default=str)
+    return f"call:{name}:" + json.dumps(args, sort_keys=True, default=str)
 
 
 def _is_text_block(block: Any) -> bool:
@@ -655,7 +659,12 @@ def _output_items(value: Any, items: List[Any]) -> List[Any]:
         _message_items(value, items)
     elif isinstance(value, dict):
         for item in value.values():
-            _output_items(item, items)
+            if _is_other_message(item):
+                # A field that holds a user, system or tool message is a
+                # result no model answered, not a transcript.
+                items.append(_NotText(f"{item.type} message"))
+            else:
+                _output_items(item, items)
     elif isinstance(value, (list, tuple)):
         for item in _this_turn(list(value)):
             _output_items(item, items)
@@ -731,7 +740,13 @@ class QWEDVerificationCallback(BaseCallbackHandler):
     it starts. Streaming from a model is refused, but a runnable that is not
     a model and yields its own chunks is not gated during ``stream``:
     LangChain gives a callback no event for those chunks, so they reach the
-    consumer before ``on_chain_end`` checks the output. With
+    consumer before ``on_chain_end`` checks the output.
+
+    What a check reads in a model's message is its text and its tool calls;
+    other content blocks (an image, a model's reasoning) are not checked. A
+    ``with_fallbacks`` runnable catches every ``Exception`` by default,
+    ``QWEDVerificationBlocked`` included, and runs its fallback; pass
+    ``exceptions_to_handle`` without it if a refusal must stop the run. With
     ``block_on_failure`` false, results are recorded and logged, and nothing
     is stopped.
 
@@ -851,6 +866,10 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         appears in the model's output and again in each run that passes it
         on. Only a call recorded without blocking is skipped (see
         ``_seen_calls``); a blocked one is checked, and blocked, again."""
+        if self.block_on_failure:
+            # Under blocking every call is checked, and blocks: a call that
+            # was recorded before blocking was turned on is not let through.
+            return list(items)
         with self._lock:
             seen = self._calls.get(root, set())
             return [item for item in items if not (isinstance(item, _ToolCall) and item.key in seen)]
@@ -860,7 +879,8 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         without blocking: with block_on_failure a tool call always blocks,
         so a refused call is never remembered."""
         with self._lock:
-            self._calls.setdefault(root, set()).update(item.key for item in items if isinstance(item, _ToolCall))
+            if root in self._runs:
+                self._calls.setdefault(root, set()).update(item.key for item in items if isinstance(item, _ToolCall))
 
     def _pass(self, root: Any, items: List[Any], records: List[Dict[str, Any]]) -> None:
         """Mark as passed for *root* each text whose record had a check and
@@ -871,7 +891,10 @@ class QWEDVerificationCallback(BaseCallbackHandler):
         verified = [item for item, record in zip(items, records)
                     if isinstance(item, str) and _all_verified(record)]
         with self._lock:
-            self._passed.setdefault(root, set()).update(verified)
+            # Only while the root is running: a parallel branch that ends
+            # after its root failed must not leave the root's state behind.
+            if root in self._runs:
+                self._passed.setdefault(root, set()).update(verified)
 
     def _end(self, root: Any) -> None:
         """Forget an outermost run that ended or failed."""
