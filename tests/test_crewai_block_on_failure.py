@@ -524,8 +524,10 @@ def refuse_structured(text, *args, **kwargs):
 def test_a_kickoff_result_whose_structured_answer_qwed_refuses_blocks():
     analyst = gated()
     analyst._client.verify = refuse_structured
+    entered = analyst.agent._qwed_enter(None)
+    output = _Output("2 + 2 = 4", pydantic=_Total(5))
     with pytest.raises(QWEDVerificationBlocked):
-        analyst.agent._qwed_exit(analyst.agent._qwed_enter(None), _Output("2 + 2 = 4", pydantic=_Total(5)))
+        analyst.agent._qwed_exit(entered, output)
 
 
 @pytest.mark.parametrize("field", ["pydantic", "json_dict"])
