@@ -168,6 +168,60 @@ jobs:
         if-no-files-found: error
         retention-days: 1
 
+  langchain:
+    # qwed_sdk.langchain against real LangChain releases (#795). The test job
+    # has langchain-core from the dev extra; this job checks the oldest
+    # releases the langchain extra allows and the newest, and the agent path,
+    # which needs the langchain package. QWED_REQUIRE_LANGCHAIN makes a
+    # missing LangChain fail the tests instead of skipping them.
+    name: LangChain integration (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: langchain-core 0.3.0, the oldest the module reads
+            packages: "langchain-core==0.3.0"
+          - name: langchain 1.0.0, the oldest the extra allows
+            packages: "langchain==1.0.0"
+          - name: newest
+            packages: "--upgrade langchain langchain-core langgraph"
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: "3.11"
+        cache: pip
+        cache-dependency-path: pyproject.toml
+    - name: Install the package and one LangChain release
+      env:
+        PACKAGES: ${{ matrix.packages }}
+      run: |
+        python -m pip install --upgrade pip
+        python scripts/engine_versions.py pins > "${RUNNER_TEMP}/engines.txt"
+        pip install -e . pytest pytest-asyncio -c "${RUNNER_TEMP}/engines.txt"
+        # Word splitting is wanted: PACKAGES is a list of requirements.
+        # shellcheck disable=SC2086
+        pip install $PACKAGES
+        python -c "import importlib.metadata as m, importlib.util as u; print(*(f'{p} {m.version(p)}' for p in ('langchain', 'langchain-core', 'langgraph') if u.find_spec(p.replace('-', '_'))))"
+    - name: Run the LangChain tests
+      env:
+        ACTIVE_PROVIDER: mock
+        QWED_REQUIRE_LANGCHAIN: "1"
+      run: |
+        pytest -q -o addopts="" -rfEs \
+          tests/test_langchain_1x.py \
+          tests/test_integrations_fail_closed.py \
+          tests/test_issue_600_langchain_logic_tool.py \
+          tests/test_issue_606_sdk_tool_messages.py \
+          tests/test_issue_608_sql_schema.py \
+          tests/test_unused_import_cleanup_regressions.py \
+          tests/test_sdk_init.py
+
   sonarcloud:
     # Reads the coverage the test job wrote instead of running the suite a
     # second time. Paths in coverage.xml are relative to the checkout

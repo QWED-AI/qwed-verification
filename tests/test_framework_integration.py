@@ -13,24 +13,8 @@ import pytest
 pytestmark = pytest.mark.skip(reason="Optional framework integration tests")
 
 
-def test_langchain_tool_integration():
-    """
-    Test QWED as a LangChain tool
-    
-    This demonstrates that QWED can be used within LangChain agent workflows.
-    Requires: pip install langchain
-    """
-    pass
-
-
-def test_langchain_agent_workflow():
-    """
-    Test QWED within a LangChain agent workflow
-    
-    Shows how verification integrates into multi-step agent processes.
-    Requires: pip install langchain
-    """
-    pass
+# LangChain: the tools, the callback, an agent and the chain wrapper are
+# tested through LangChain itself in tests/test_langchain_1x.py (#795).
 
 
 def test_llamaindex_query_engine():

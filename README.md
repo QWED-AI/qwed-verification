@@ -84,7 +84,8 @@ This installs the core engines (Math, Logic with Z3, SQL with SQLGlot, Code, Sch
 | `qwed[server]` | The FastAPI server and its dependencies |
 | `qwed[symbolic]` | CrossHair for the Symbolic engine |
 | `qwed[pii]` | PII masking with Microsoft Presidio |
-| `qwed[langchain]`, `qwed[crewai]`, `qwed[llamaindex]` | Framework integrations (experimental, not covered by CI) |
+| `qwed[langchain]` | LangChain integration (`qwed_sdk.langchain`), tested in CI against langchain-core 0.3.0, langchain 1.0.0 and the newest release |
+| `qwed[crewai]`, `qwed[llamaindex]` | Framework integrations (experimental, not covered by CI) |
 
 Other languages and runtimes:
 

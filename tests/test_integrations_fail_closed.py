@@ -211,10 +211,13 @@ def test_the_langchain_tools_read_is_verified(monkeypatch, tool_class, method, r
 
 
 def test_the_langchain_chain_reads_is_verified(monkeypatch):
-    chain = langchain.QWEDVerifiedChain(SimpleNamespace(run=lambda *a, **k: "2 + 2 = 5"), api_key="x")
+    # LangChain 1.x runnables have invoke, not run: the wrapper calls invoke,
+    # and run is kept as its other name.
+    chain = langchain.QWEDVerifiedChain(SimpleNamespace(invoke=lambda *a, **k: "2 + 2 = 5"), api_key="x")
     monkeypatch.setattr(chain._client, "verify", lambda output: REFUSED)
 
-    assert chain.run().verified is False
+    assert chain.invoke("q").verified is False
+    assert chain.run("q").verified is False
 
 
 # ---------------------------------------------------------------- qwed_sdk.integrations

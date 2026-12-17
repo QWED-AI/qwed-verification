@@ -8,6 +8,99 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security fixes (advisories)
+
+One advisory, found in the project's own review. It is published on the
+repository Security tab with the release that carries the fix, so its link
+opens from then.
+
+- **The LangChain callback's `block_on_failure` blocks
+  ([GHSA-fw54-g3rr-hvhm](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-fw54-g3rr-hvhm),
+  low).** `QWEDVerificationCallback` took `block_on_failure`, stored it and
+  never read it, since the module was added (2.0.0): with it set, an output
+  QWED refused was recorded and then carried on to the caller (#795). Now,
+  with it set, the callback is a gate: an output passes only if it had a
+  check and QWED verified every check. Otherwise the callback raises
+  `QWEDVerificationBlocked`, which carries the output's record, and
+  `raise_error` makes LangChain pass it to the caller: `invoke` returns
+  nothing.
+  - **Blocked:** a failed, BLOCKED or UNVERIFIABLE check, a check that could
+    not run, an output with no check (such as prose with no math, code or
+    SQL in it), and a value in a run's output that is not text.
+  - **Streaming from a model is refused:** a streamed token reaches the
+    consumer before the output can be checked, so the first one raises.
+    Call `invoke` on a model that does not stream. A runnable that is not a
+    model and yields its own chunks is not gated during `stream`: LangChain
+    gives a callback no event for them, so they reach the consumer before
+    the run's output is checked.
+  - **What is read:** in a model's own output, the message's text (as
+    LangChain extracts it) and its tool calls; other content blocks there
+    (an image, a model's reasoning) are not checked. In a run's output, a
+    message whose content is not a string is UNVERIFIABLE, as a whole. A
+    `with_fallbacks` runnable catches `QWEDVerificationBlocked` by default
+    and runs its fallback; pass `exceptions_to_handle` without it if a
+    refusal must stop the run. LangChain sends a callback no event for a
+    completion from its LLM cache, or for a chat model's v3 event stream
+    without token callbacks, so a cached answer from a model run on its
+    own, and such a stream, are not gated; a model inside a chain is
+    covered by the chain's check.
+  - **Tools:** a model may call the QWED tools (`qwed_verify`,
+    `qwed_math`, `qwed_logic`, `qwed_code`), which check their own input. A
+    call of any other tool is UNVERIFIABLE, as no check reads its
+    arguments, and blocks before the tool runs. A message that only calls
+    tools has no text to check. The QWED tools carry the tag
+    `qwed:verifier` (`QWED_TOOL_TAG`); a tool registered under one of their
+    names without it is stopped when it starts.
+  - **Where outputs are checked:** every model's output in `on_llm_end`;
+    every run's output in `on_chain_end`, read through messages, dicts and
+    lists. The outermost run the callback sees is the gate. A nested run is
+    checked too, so a step cannot act on refused output, but a nested text
+    with no check passes. A user, system or tool message that is a run's
+    result, sits in a result field, or makes up a list with no model's
+    message in it is UNVERIFIABLE. In a list with a model's message in it (a
+    transcript) only the messages after the last user message are read, so
+    a conversation's history is not sent again.
+    Within one outermost run, text whose checks passed and the run's own
+    input are not sent again; runs that share the callback share nothing.
+  - Regression tests: `tests/test_langchain_1x.py`.
+
+### Fixed
+
+- **`qwed_sdk.langchain` works on LangChain 1.x (#795).** It imported
+  `langchain.callbacks.base` and `langchain.schema`, which LangChain 1.x
+  removed, so every class fell back to `object`: the tools were not
+  LangChain tools, and passing the callback made `invoke` raise
+  `AttributeError`.
+  - It imports from `langchain-core` (`tools`, `callbacks`, `outputs`,
+    `agents`), tested with langchain-core 0.3.0, langchain 1.0.0 and the
+    newest release (langchain 1.7.0, langchain-core 1.9.5, langgraph 1.3.4).
+  - Without LangChain the module still imports, but building a tool or the
+    callback raises `ImportError` naming `qwed[langchain]`: it never builds
+    an object that looks like a guard and checks nothing.
+  - `QWEDVerifiedChain` calls `invoke` and `ainvoke`, which runnables have,
+    and keeps `run` and `arun` as other names for them. It returns the
+    runnable's output as it is (a message keeps its tool calls) and
+    verifies its text: a string, or a message whose content is text.
+    Anything else is `verified=False`, `UNVERIFIABLE`, and is not sent.
+    `ainvoke` sends the QWED request from a thread, off the event loop.
+  - `QWEDVerifiedChain(auto_correct=True)` no longer replaces the output: it
+    swapped in a `corrected` text that QWED had not verified, and no route
+    returns one. It warns (`DeprecationWarning`) and has no effect.
+  - Results are logged through `logging`, not printed, so a console that
+    cannot encode them no longer makes the callback fail.
+  - `QWEDMathTool` and `QWEDCodeTool` take their own arguments
+    (`expression=`, `code=`) through `ainvoke` too.
+  - The QWED tools of both modules carry the tag `qwed:verifier`, exported
+    as `qwed_sdk.langchain.QWED_TOOL_TAG`, kept with any tags the caller
+    passes. `qwed_sdk.integrations.langchain.QWEDTool` is otherwise
+    unchanged.
+  - The `langchain` extra is `langchain-core>=0.3.0` and `langchain>=1.0.0`,
+    the releases tested. The docstrings use `create_agent` and `invoke`.
+  - CI runs the LangChain tests in a job of their own against those three
+    releases, through LangChain itself: a tool in an agent, the callback on
+    a model, and the chain wrapper on a runnable. `langchain-core` is in the
+    `dev` extra, so the test job builds real LangChain classes too.
+
 ## [17.0.3] - 2026-12-16
 
 A patch release. It fixes one advisory found in the project's own review:

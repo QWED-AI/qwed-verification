@@ -4,13 +4,18 @@ This module provides native LangChain support for QWED verification.
 Install with: pip install 'qwed[langchain]'
 
 Usage:
+    from langchain.agents import create_agent
     from qwed_sdk.integrations.langchain import QWEDTool
-    from langchain.agents import initialize_agent
-    
-    tool = QWEDTool(model="gpt-4o-mini")
-    agent = initialize_agent(tools=[tool], llm=llm)
+
+    tool = QWEDTool(provider="openai", model="gpt-4o-mini")
+    # "openai:..." needs langchain-openai: pip install langchain-openai
+    agent = create_agent("openai:gpt-4o-mini", tools=[tool])
 """
-from typing import Optional, Type
+from typing import List, Optional, Type
+
+# QWED_TOOL_TAG in qwed_sdk.langchain: tells QWEDVerificationCallback a tool is
+# QWED's.
+QWED_TOOL_TAG = "qwed:verifier"
 
 try:
     from langchain_core.tools import BaseTool
@@ -86,6 +91,14 @@ class QWEDTool(BaseTool):
         "Input should be a clear question or statement to verify."
     )
     args_schema: Type[BaseModel] = QWEDInput
+    tags: Optional[List[str]] = [QWED_TOOL_TAG]
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _carry_the_qwed_tag(cls, tags):
+        # Kept with whatever tags the caller passes, None included.
+        tags = list(tags or [])
+        return tags if QWED_TOOL_TAG in tags else [*tags, QWED_TOOL_TAG]
     
     # QWED configuration
     provider: str = "openai"
