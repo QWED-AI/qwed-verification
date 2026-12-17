@@ -30,12 +30,19 @@ opens from then.
   - **Streaming is refused:** a streamed token reaches the consumer before
     the output can be checked, so the first one raises. Call `invoke` on a
     model that does not stream.
-  - **Not an answer:** a model message that only calls tools, with no text.
-    The QWED tools check their own input.
-  - **Where outputs are checked:** a model's output in `on_llm_end`; the
-    outermost run's output in `on_chain_end`, read through messages, dicts
-    and lists. Text a model in that run already wrote is not sent again,
-    and nested runs are not checked again.
+  - **Tools:** a model may call the QWED tools (`qwed_verify`,
+    `qwed_math`, `qwed_logic`, `qwed_code`), which check their own input. A
+    call of any other tool is UNVERIFIABLE, as no check reads its
+    arguments, and blocks before the tool runs. A message that only calls
+    tools has no text to check.
+  - **Where outputs are checked:** every model's output in `on_llm_end`;
+    every run's output in `on_chain_end`, read through messages, dicts and
+    lists. The outermost run the callback sees is the gate. A nested run is
+    checked too, so a step cannot act on refused output, but a nested text
+    with no check passes. In a list of messages only those after the last
+    user message are read, so a conversation's history is not sent again.
+    Within one outermost run, text whose checks passed and the run's own
+    input are not sent again; runs that share the callback share nothing.
   - Regression tests: `tests/test_langchain_1x.py`.
 
 ### Fixed

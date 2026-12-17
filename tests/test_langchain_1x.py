@@ -145,14 +145,55 @@ def test_a_blocking_callback_lets_an_agent_call_tools_and_checks_its_answer(monk
     assert [r["text"] for r in callback.verification_results] == ["2 + 2 = 4"]
 
 
+def test_a_blocking_callback_stops_a_call_of_a_tool_that_is_not_qweds(monkeypatch):
+    # Its arguments are model output that no QWED check reads: blocked
+    # before the tool runs.
+    from langchain_core.tools import tool
+
+    create_agent = _create_agent()
+    sent = []
+
+    @tool
+    def send_email(to: str) -> str:
+        """Send an email."""
+        sent.append(to)
+        return "sent"
+
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    model = ToolCallingModel(messages=iter([
+        AIMessage(content="", tool_calls=[{"name": "send_email", "args": {"to": "a@b.c"}, "id": "call_1"}]),
+        AIMessage(content="2 + 2 = 4"),
+    ]))
+    agent = create_agent(model, tools=[send_email])
+    request = {"messages": [{"role": "user", "content": "mail it"}]}
+    config = _config(callback)
+
+    with pytest.raises(QWEDVerificationBlocked, match="tool_call: UNVERIFIABLE"):
+        agent.invoke(request, config=config)
+
+    assert sent == []
+
+
+def test_a_call_of_another_tool_is_recorded_without_blocking(monkeypatch):
+    callback = _callback(monkeypatch, verify=_never)
+    message = AIMessage(content="", tool_calls=[{"name": "send_email", "args": {}, "id": "1"}])
+
+    callback.on_chain_end({"messages": [message]})
+
+    assert callback.verification_results[0]["text"] == "<tool call: send_email>"
+    assert callback.verification_results[0]["verifications"][0]["status"] == "UNVERIFIABLE"
+
+
 def test_a_blocking_callback_stops_an_agent_whose_answer_is_refused(monkeypatch):
     create_agent = _create_agent()
     callback = _callback(monkeypatch, block_on_failure=True)
     agent = create_agent(_tool_call_then("2 + 2 = 5"), tools=[_math_tool(monkeypatch, ADMITTED)])
     request = {"messages": [{"role": "user", "content": "Is 2+2=5?"}]}
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked):
-        agent.invoke(request, config=_config(callback))
+        agent.invoke(request, config=config)
 
 
 # ---------------------------------------------------------------- the callback, through invoke
@@ -170,12 +211,13 @@ def test_the_callback_records_without_blocking(monkeypatch):
 def test_block_on_failure_stops_a_refused_output(monkeypatch):
     callback = _callback(monkeypatch, block_on_failure=True)
     llm = FakeListLLM(responses=["2 + 2 = 5"])
-    returned = []
+    returned = None
+    config = _config(callback)
 
     with pytest.raises(QWEDVerificationBlocked) as blocked:
-        returned.append(llm.invoke("q", config=_config(callback)))
+        returned = llm.invoke("q", config=config)
 
-    assert returned == []
+    assert returned is None
     assert blocked.value.results["verifications"][0]["status"] == "BLOCKED"
 
 
@@ -183,8 +225,10 @@ def test_block_on_failure_stops_a_chat_model(monkeypatch):
     callback = _callback(monkeypatch, block_on_failure=True)
     model = FakeListChatModel(responses=["2 + 2 = 5"])
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked):
-        model.invoke("q", config=_config(callback))
+        model.invoke("q", config=config)
 
 
 def test_block_on_failure_stops_an_async_call(monkeypatch):
@@ -210,8 +254,10 @@ def test_every_check_that_is_not_verified_blocks(monkeypatch, verify, status):
     callback = _callback(monkeypatch, verify=verify, block_on_failure=True)
     llm = FakeListLLM(responses=["2 + 2 = 4"])
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked) as blocked:
-        llm.invoke("q", config=_config(callback))
+        llm.invoke("q", config=config)
 
     assert blocked.value.results["verifications"][0]["status"] == status
 
@@ -223,8 +269,10 @@ def test_an_unverifiable_sql_check_blocks(monkeypatch):
     monkeypatch.setattr(callback._client, "verify_sql", _never)
     llm = FakeListLLM(responses=["```sql\nSELECT 1\n```"])
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked) as blocked:
-        llm.invoke("q", config=_config(callback))
+        llm.invoke("q", config=config)
 
     assert blocked.value.results["verifications"][0] == {
         "type": "sql", "verified": False, "status": "UNVERIFIABLE", "reason": langchain.NO_SQL_SCHEMA,
@@ -238,8 +286,10 @@ def test_an_output_with_nothing_to_check_is_blocked(monkeypatch, text):
     callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
     llm = FakeListLLM(responses=[text])
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked, match="no check"):
-        llm.invoke("q", config=_config(callback))
+        llm.invoke("q", config=config)
 
     assert callback.verification_results == [{"text": text, "verifications": []}]
 
@@ -270,8 +320,11 @@ def test_streaming_is_refused_before_any_chunk_reaches_the_consumer(monkeypatch)
     model = FakeListChatModel(responses=["2 + 2 = 4"])
     chunks = []
 
+    config = _config(callback)
+
+    stream = model.stream("q", config=config)
     with pytest.raises(QWEDVerificationBlocked, match="stream: UNVERIFIABLE"):
-        chunks.extend(model.stream("q", config=_config(callback)))
+        chunks.extend(stream)
 
     assert chunks == []
 
@@ -307,7 +360,7 @@ def test_the_outermost_output_is_read_and_what_is_not_text_blocks(monkeypatch, o
 @pytest.mark.parametrize("outputs", [
     None,
     {"messages": [HumanMessage(content="2 + 2 = 5?"), ToolMessage(content="2 + 2 = 5", tool_call_id="1"),
-                  AIMessage(content="", tool_calls=[{"name": "t", "args": {}, "id": "1"}]),
+                  AIMessage(content="", tool_calls=[{"name": "qwed_math", "args": {}, "id": "1"}]),
                   AIMessage(content="2 + 2 = 4")]},
 ], ids=["None", "an agent's messages"])
 def test_only_what_a_model_answered_is_read(monkeypatch, outputs):
@@ -319,12 +372,122 @@ def test_only_what_a_model_answered_is_read(monkeypatch, outputs):
     assert [r["text"] for r in callback.verification_results] == ([] if outputs is None else ["2 + 2 = 4"])
 
 
-def test_a_nested_run_is_not_checked(monkeypatch):
-    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+def _root_and_child(callback, inputs=None):
+    root, child = uuid.uuid4(), uuid.uuid4()
+    callback.on_chain_start({}, inputs or {}, run_id=root, parent_run_id=None)
+    callback.on_chain_start({}, {}, run_id=child, parent_run_id=root)
+    return root, child
 
-    callback.on_chain_end("2 + 2 = 5", parent_run_id=uuid.uuid4())
+
+def test_a_nested_text_with_no_check_passes_unrecorded(monkeypatch):
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    _, child = _root_and_child(callback)
+
+    callback.on_chain_end("tools", run_id=child)
 
     assert callback.verification_results == []
+
+
+def test_a_nested_text_with_a_refused_check_blocks(monkeypatch):
+    callback = _callback(monkeypatch, block_on_failure=True)
+    _, child = _root_and_child(callback)
+
+    with pytest.raises(QWEDVerificationBlocked):
+        callback.on_chain_end("2 + 2 = 5", run_id=child)
+
+
+def test_a_nested_run_echoing_the_input_is_not_sent(monkeypatch):
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    _, child = _root_and_child(callback, inputs={"question": "Is 2 + 2 = 5?"})
+
+    callback.on_chain_end({"question": "Is 2 + 2 = 5?"}, run_id=child)
+
+    assert callback.verification_results == []
+
+
+def test_a_refused_model_text_is_not_marked_as_passed(monkeypatch):
+    # A model's refused text raises before it is marked; a fallback that
+    # returns the same text without a model is checked again, and blocked.
+    callback = _callback(monkeypatch, block_on_failure=True)
+    root, child = _root_and_child(callback)
+    refused = LLMResult(generations=[[Generation(text="2 + 2 = 5")]])
+
+    with pytest.raises(QWEDVerificationBlocked):
+        callback.on_llm_end(refused, run_id=child, parent_run_id=root)
+    with pytest.raises(QWEDVerificationBlocked):
+        callback.on_chain_end("2 + 2 = 5", run_id=root)
+
+
+def test_two_runs_on_one_callback_do_not_share_what_passed(monkeypatch):
+    calls = []
+
+    def verify(text):
+        calls.append(text)
+        return _by_text(text)
+
+    callback = _callback(monkeypatch, verify=verify, block_on_failure=True)
+    root_a, child_a = _root_and_child(callback)
+    root_b = uuid.uuid4()
+    callback.on_chain_start({}, {}, run_id=root_b, parent_run_id=None)
+
+    callback.on_llm_end(LLMResult(generations=[[Generation(text="2 + 2 = 4")]]), run_id=child_a, parent_run_id=root_a)
+    callback.on_chain_end("2 + 2 = 4", run_id=root_b)
+    callback.on_chain_end("2 + 2 = 4", run_id=root_a)
+
+    assert calls == ["2 + 2 = 4", "2 + 2 = 4"]
+    assert callback._runs == {}
+    assert callback._passed == {}
+
+
+def test_a_nested_step_cannot_act_on_refused_output(monkeypatch):
+    # The producer's SQL is checked when it ends, before the consumer runs.
+    callback = langchain.QWEDVerificationCallback(api_key="x", log_results=False, verify_math=False,
+                                                  verify_code=False, block_on_failure=True)
+    monkeypatch.setattr(callback._client, "verify_sql", _never)
+    acted = []
+    chain = RunnableLambda(lambda x: "```sql\nDROP TABLE users\n```") | RunnableLambda(lambda sql: acted.append(sql) or "2 + 2 = 4")
+    config = _config(callback)
+
+    with pytest.raises(QWEDVerificationBlocked):
+        chain.invoke("q", config=config)
+
+    assert acted == []
+
+
+def test_a_callback_on_a_nested_runnable_gates_that_runnable(monkeypatch):
+    callback = _callback(monkeypatch, block_on_failure=True)
+    inner = RunnableLambda(lambda x: "2 + 2 = 5").with_config(callbacks=[callback])
+    chain = RunnableLambda(lambda x: x) | inner
+
+    with pytest.raises(QWEDVerificationBlocked):
+        chain.invoke("q")
+
+
+@pytest.mark.parametrize("content", ["", "  ", [{"type": "tool_use", "id": "1", "name": "qwed_math", "input": {}}], []],
+                         ids=["empty", "blank", "tool_use block", "no blocks"])
+def test_a_message_that_only_calls_a_qwed_tool_is_not_an_answer(monkeypatch, content):
+    callback = _callback(monkeypatch, verify=_never, block_on_failure=True)
+    message = AIMessage(content=content, tool_calls=[{"name": "qwed_math", "args": {}, "id": "1"}])
+
+    callback.on_chain_end({"messages": [message]})
+
+    assert callback.verification_results == []
+
+
+def test_a_conversations_history_is_not_checked(monkeypatch):
+    calls = []
+
+    def verify(text):
+        calls.append(text)
+        return _by_text(text)
+
+    callback = _callback(monkeypatch, verify=verify, block_on_failure=True)
+    history = [HumanMessage(content="first"), AIMessage(content="2 + 2 = 5, earlier, and prose"),
+               AIMessage(content="Paris."), HumanMessage(content="now?"), AIMessage(content="2 + 2 = 4")]
+
+    callback.on_chain_end({"messages": history})
+
+    assert calls == ["2 + 2 = 4"]
 
 
 def test_a_runnable_returning_a_message_is_checked(monkeypatch):
@@ -332,16 +495,20 @@ def test_a_runnable_returning_a_message_is_checked(monkeypatch):
     callback = _callback(monkeypatch, block_on_failure=True)
     runnable = RunnableLambda(lambda x: AIMessage(content="2 + 2 = 5"))
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked):
-        runnable.invoke("q", config=_config(callback))
+        runnable.invoke("q", config=config)
 
 
 def test_a_runnable_whose_string_output_is_refused_is_blocked(monkeypatch):
     callback = _callback(monkeypatch, block_on_failure=True)
     runnable = RunnableLambda(lambda x: "2 + 2 = 5")
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked):
-        runnable.invoke("q", config=_config(callback))
+        runnable.invoke("q", config=config)
 
 
 def test_a_pipeline_checks_the_models_output_once(monkeypatch):
@@ -369,8 +536,10 @@ def test_block_on_failure_set_after_the_callback_is_built_still_blocks(monkeypat
     callback.block_on_failure = True
     llm = FakeListLLM(responses=["2 + 2 = 5"])
 
+    config = _config(callback)
+
     with pytest.raises(QWEDVerificationBlocked):
-        llm.invoke("q", config=_config(callback))
+        llm.invoke("q", config=config)
 
 
 def test_results_are_logged_not_printed(monkeypatch, capsys, caplog):
@@ -413,7 +582,8 @@ def test_ainvoke_sends_the_request_off_the_event_loop(monkeypatch):
     result, loop_thread = asyncio.run(run())
 
     assert result.verified is True
-    assert threads and threads[0] != loop_thread
+    assert threads
+    assert threads[0] != loop_thread
 
 
 def test_the_chain_wrapper_returns_a_message_as_it_was(monkeypatch):
