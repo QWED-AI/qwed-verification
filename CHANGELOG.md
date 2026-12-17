@@ -37,7 +37,11 @@ opens from then.
     content blocks (an image, a model's reasoning) are not checked. A
     `with_fallbacks` runnable catches `QWEDVerificationBlocked` by default
     and runs its fallback; pass `exceptions_to_handle` without it if a
-    refusal must stop the run.
+    refusal must stop the run. LangChain sends a callback no event for a
+    completion from its LLM cache, or for a chat model's v3 event stream
+    without token callbacks, so a cached answer from a model run on its
+    own, and such a stream, are not gated; a model inside a chain is
+    covered by the chain's check.
   - **Tools:** a model may call the QWED tools (`qwed_verify`,
     `qwed_math`, `qwed_logic`, `qwed_code`), which check their own input. A
     call of any other tool is UNVERIFIABLE, as no check reads its
