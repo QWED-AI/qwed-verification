@@ -226,7 +226,8 @@ jobs:
     # qwed_sdk.crewai and qwed_sdk.integrations.crewai against real CrewAI
     # releases: the oldest the crewai extra allows and the newest. The test
     # job has no CrewAI, so these tests skip there; QWED_REQUIRE_CREWAI makes
-    # a missing CrewAI fail them instead.
+    # a missing CrewAI fail them instead. The newest run's coverage goes to
+    # SonarCloud beside the test job's.
     name: CrewAI integration (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -236,8 +237,10 @@ jobs:
         include:
           - name: crewai 1.0.0, the oldest the extra allows
             packages: "crewai==1.0.0"
+            coverage: false
           - name: newest
             packages: "--upgrade crewai"
+            coverage: true
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
@@ -254,7 +257,7 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         python scripts/engine_versions.py pins > "${RUNNER_TEMP}/engines.txt"
-        pip install -e . pytest pytest-asyncio langchain-core -c "${RUNNER_TEMP}/engines.txt"
+        pip install -e . pytest pytest-asyncio pytest-cov langchain-core -c "${RUNNER_TEMP}/engines.txt"
         # Word splitting is wanted: PACKAGES is a list of requirements.
         # shellcheck disable=SC2086
         pip install $PACKAGES
@@ -266,24 +269,43 @@ jobs:
         CREWAI_TRACING_ENABLED: "false"
         OTEL_SDK_DISABLED: "true"
       run: |
-        pytest -q -o addopts="" -rfEs \
+        pytest -q -o addopts="" -rfEs --cov=qwed_sdk --cov-report=xml:coverage-crewai.xml \
           tests/test_crewai_block_on_failure.py \
           tests/test_integrations_fail_closed.py \
           tests/test_issue_606_sdk_tool_messages.py \
           tests/test_issue_608_sql_schema.py \
           tests/test_unused_import_cleanup_regressions.py \
           tests/test_sdk_init.py
+    - name: Upload the CrewAI coverage to Codecov
+      if: matrix.coverage
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        files: ./coverage-crewai.xml
+        flags: crewai
+        name: codecov-crewai
+        fail_ci_if_error: false
+    - name: Keep coverage-crewai.xml for the SonarCloud job
+      if: matrix.coverage
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: coverage-xml-crewai
+        path: coverage-crewai.xml
+        if-no-files-found: error
+        retention-days: 1
 
   sonarcloud:
     # Reads the coverage the test job wrote instead of running the suite a
     # second time. Paths in coverage.xml are relative to the checkout
     # ([tool.coverage.run] in pyproject.toml), so another runner can read it.
     name: SonarCloud
-    needs: test
+    needs: [test, crewai]
     runs-on: ubuntu-latest
     # Dependabot and fork pull requests get no SONAR_TOKEN, so the scan could
-    # only fail there.
+    # only fail there. It runs when the CrewAI job fails too, on the test
+    # job's coverage alone.
     if: >-
+      !cancelled() && needs.test.result == 'success' &&
       github.actor != 'dependabot[bot]' &&
       (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
@@ -299,6 +321,12 @@ jobs:
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: coverage-xml
+
+    - name: Download coverage-crewai.xml from the CrewAI job
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: coverage-xml-crewai
 
     - name: Cache the Sonar scanner
       # When the scanner is in the tool cache, the scan action skips its

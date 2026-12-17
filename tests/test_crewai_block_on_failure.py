@@ -12,12 +12,14 @@ streams is refused.
 CrewAI 1.x (a pydantic model takes only declared fields), and its check ran
 only on the sync task path.
 
-Every test runs a real crew or agent, with a scripted model and the QWED
-server mocked. With QWED_REQUIRE_CREWAI set (the CrewAI CI job), a missing
+The tests run a real crew or agent where the behaviour depends on CrewAI,
+with a scripted model and the QWED server mocked; the tool hook and the
+config are also checked on their own. With QWED_REQUIRE_CREWAI set (the CrewAI CI job), a missing
 CrewAI fails these tests instead of skipping them.
 """
 
 import asyncio
+import contextvars
 import importlib
 import importlib.util
 import os
@@ -145,8 +147,9 @@ def test_a_verified_task_output_passes_and_is_sent_to_qwed():
 def test_a_task_output_qwed_did_not_verify_is_blocked(verdict):
     analyst = gated(verdict=verdict)
     seen = []
+    crew = crew_for(analyst.agent, callback=seen.append)
     with pytest.raises(QWEDVerificationBlocked) as raised:
-        crew_for(analyst.agent, callback=seen.append).kickoff()
+        crew.kickoff()
     assert seen == []
     assert raised.value.results["verified"] is False
     assert analyst.verification_results[-1] is raised.value.results
@@ -154,14 +157,16 @@ def test_a_task_output_qwed_did_not_verify_is_blocked(verdict):
 
 def test_an_async_crew_is_gated():
     analyst = gated(verdict=REFUSED)
+    crew = crew_for(analyst.agent)
     with pytest.raises(QWEDVerificationBlocked):
-        run_crew_async(crew_for(analyst.agent))
+        run_crew_async(crew)
 
 
 def test_kickoff_for_each_keeps_the_gate_on_the_copied_agents():
     analyst = gated(verdict=REFUSED)
+    crew = crew_for(analyst.agent)
     with pytest.raises(QWEDVerificationBlocked):
-        crew_for(analyst.agent).kickoff_for_each(inputs=[{}, {}])
+        crew.kickoff_for_each(inputs=[{}, {}])
 
 
 @pytest.mark.parametrize("verdict,blocked", [(ADMITTED, False), (REFUSED, True)])
@@ -177,10 +182,12 @@ def test_agent_kickoff_is_gated(verdict, blocked):
 @pytest.mark.parametrize("method", ["kickoff_async", "akickoff"])
 def test_async_agent_kickoff_is_gated(method):
     analyst = gated(verdict=REFUSED)
-    if not hasattr(analyst.agent, method):
+    methods = {"kickoff_async": analyst.agent.kickoff_async, "akickoff": getattr(type(analyst.agent), "akickoff", None)}
+    if methods[method] is None:
         pytest.skip(f"this CrewAI has no {method}")
+    run = analyst.agent.kickoff_async("What is 2 + 2?") if method == "kickoff_async" else analyst.agent.akickoff("What is 2 + 2?")
     with pytest.raises(QWEDVerificationBlocked):
-        asyncio.run(getattr(analyst.agent, method)("What is 2 + 2?"))
+        asyncio.run(run)
 
 
 def test_kickoff_inside_an_event_loop_is_gated():
@@ -190,8 +197,9 @@ def test_kickoff_inside_an_event_loop_is_gated():
         result = analyst.agent.kickoff("What is 2 + 2?")
         return await result if asyncio.iscoroutine(result) else result
 
+    coroutine = run()
     with pytest.raises(QWEDVerificationBlocked):
-        asyncio.run(run())
+        asyncio.run(coroutine)
 
 
 def test_one_run_is_verified_once():
@@ -208,8 +216,9 @@ def test_one_run_is_verified_once():
 def test_an_agent_that_lost_its_gate_blocks():
     analyst = gated()
     analyst.agent._qwed_gate = None
+    crew = crew_for(analyst.agent)
     with pytest.raises(QWEDVerificationBlocked):
-        crew_for(analyst.agent).kickoff()
+        crew.kickoff()
 
 
 # -- tools -----------------------------------------------------------------------
@@ -240,9 +249,10 @@ def test_qwed_tools_are_allowed():
 def test_a_tool_added_after_the_agent_was_built_blocks_before_the_model_runs():
     llm = model(call_tool("shell"), FINAL)
     analyst = gated(llm=llm)
+    crew = crew_for(analyst.agent)
     analyst.agent.tools.append(Shell(ran=[]))
     with pytest.raises(QWEDVerificationBlocked, match="shell"):
-        crew_for(analyst.agent).kickoff()
+        crew.kickoff()
     with pytest.raises(QWEDVerificationBlocked, match="shell"):
         analyst.agent.kickoff("What is 2 + 2?")
     assert llm.calls == 0
@@ -252,9 +262,11 @@ def test_a_task_tool_blocks_before_the_model_runs():
     llm = model(call_tool("shell"), FINAL)
     shell = Shell(ran=[])
     analyst = gated(llm=llm)
+    crew = crew_for(analyst.agent, tools=[shell])
     with pytest.raises(QWEDVerificationBlocked, match="shell"):
-        crew_for(analyst.agent, tools=[shell]).kickoff()
-    assert shell.ran == [] and llm.calls == 0
+        crew.kickoff()
+    assert shell.ran == []
+    assert llm.calls == 0
 
 
 @pytest.mark.skipif(not HAS_HOOKS, reason="this CrewAI has no tool hooks")
@@ -265,8 +277,9 @@ def test_a_call_of_a_tool_that_is_not_a_qwed_tool_does_not_run_and_blocks(monkey
     shell = Shell(ran=[])
     analyst = gated(llm=llm)
     analyst.agent.tools.append(shell)
+    crew = crew_for(analyst.agent)
     with pytest.raises(QWEDVerificationBlocked, match="shell"):
-        crew_for(analyst.agent).kickoff()
+        crew.kickoff()
     assert shell.ran == []
     assert llm.calls >= 1
 
@@ -305,8 +318,9 @@ def test_a_model_that_streams_is_refused_before_it_runs():
     llm = model()
     llm.stream = True
     analyst = gated(llm=llm)
+    crew = crew_for(analyst.agent)
     with pytest.raises(QWEDVerificationBlocked, match="stream"):
-        crew_for(analyst.agent).kickoff()
+        crew.kickoff()
     with pytest.raises(QWEDVerificationBlocked, match="stream"):
         analyst.agent.kickoff("What is 2 + 2?")
     assert llm.calls == 0
@@ -314,14 +328,15 @@ def test_a_model_that_streams_is_refused_before_it_runs():
 
 def test_a_crew_that_streams_is_refused():
     analyst = gated()
+    tasks = [task_for(analyst.agent)]
     with pytest.raises(ValueError, match="stream"):
-        qc.QWEDVerifiedCrew(agents=[analyst], tasks=[task_for(analyst.agent)], stream=True)
+        qc.QWEDVerifiedCrew(agents=[analyst], tasks=tasks, stream=True)
     if "stream" not in Crew.model_fields:
         return
     # A plain crew that streams runs when its stream is read: no chunk comes.
     chunks = []
+    out = Crew(agents=[analyst.agent], tasks=[task_for(analyst.agent)], stream=True).kickoff()
     with pytest.raises(QWEDVerificationBlocked, match="stream"):
-        out = Crew(agents=[analyst.agent], tasks=[task_for(analyst.agent)], stream=True).kickoff()
         chunks.extend(out)
     assert chunks == []
 
@@ -357,6 +372,53 @@ def test_the_verified_crew_blocks_an_unverified_final_output(block, verify_final
         assert crew.kickoff().verified is False
 
 
+def test_a_context_copied_during_a_run_is_gated_after_the_run_ends():
+    # A task or thread started during a run copies its context; once the run
+    # is over, a call of the same agent there is a run of its own.
+    contexts = []
+
+    class Capturing(Scripted):
+        def call(self, messages, *args, **kwargs):
+            contexts.append(contextvars.copy_context())
+            return super().call(messages, *args, **kwargs)
+
+    llm = Capturing(model="scripted")
+    object.__setattr__(llm, "replies", [FINAL])
+    object.__setattr__(llm, "calls", 0)
+    analyst = gated(llm=llm)
+    analyst.agent.kickoff("What is 2 + 2?")
+    analyst._client.verify = lambda text, *a, **k: REFUSED
+    copied = contexts[0]
+    with pytest.raises(QWEDVerificationBlocked):
+        copied.run(analyst.agent.kickoff, "What is 2 + 2?")
+
+
+def test_verified_task_reads_the_text_of_a_task_output(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    ran = []
+
+    class TaskOutput:
+        raw = "2 + 2 = 4"
+
+    output = TaskOutput()
+    qc.verified_task(block_on_failure=True)(ran.append)(output)
+    assert sent == ["2 + 2 = 4"]
+    assert ran == [output]
+
+
+def test_verified_task_blocks_when_the_check_cannot_run(monkeypatch):
+    def down(self, text, *a, **k):
+        raise RuntimeError("server down")
+
+    monkeypatch.setattr(qc.QWEDClient, "verify", down)
+    ran = []
+    callback = qc.verified_task(block_on_failure=True)(ran.append)
+    with pytest.raises(QWEDVerificationBlocked, match="ERROR"):
+        callback("2 + 2 = 4")
+    assert ran == []
+
+
 def test_verified_task_blocks_before_the_callback_runs(monkeypatch):
     monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: REFUSED)
     ran = []
@@ -387,8 +449,11 @@ def integrations_agent(verdict, llm=None):
 
 def test_the_integrations_agent_builds_on_this_crewai():
     agent = integrations_agent(ADMITTED)
-    assert agent.client.base_url.startswith("http://qwed.test")
+    assert agent.client.base_url == "http://qwed.test"
     assert agent.copy().qwed_api_key == "k"
+    both = qi.QWEDVerifiedAgent(role="r", goal="g", backstory="b", llm=model(),
+                                base_url="http://qwed.test", qwed_base_url="http://other.test")
+    assert both.qwed_base_url == "http://qwed.test"
 
 
 @pytest.mark.parametrize("run", ["sync", "async"])

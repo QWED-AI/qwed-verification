@@ -38,8 +38,11 @@ except ImportError:
     class Agent:
         pass
 
-    def Field(default=None, **_kwargs):
+    def _no_field(default=None, **_kwargs):
+        # Without CrewAI the class is a plain object, and a field is its default.
         return default
+
+    Field = _no_field
 
 @dataclass
 class VerificationConfig:
@@ -77,8 +80,10 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
             raise ImportError("CrewAI is not installed. Run `pip install crewai`")
 
         # Agent.copy (Crew.kickoff_for_each) passes the fields back by name.
-        api_key = api_key if api_key is not None else kwargs.pop("qwed_api_key", "")
-        base_url = base_url or kwargs.pop("qwed_base_url", None) or "http://localhost:8000"
+        copied_key = kwargs.pop("qwed_api_key", "")
+        copied_url = kwargs.pop("qwed_base_url", None)
+        api_key = api_key if api_key is not None else copied_key
+        base_url = base_url or copied_url or "http://localhost:8000"
         kwargs.pop("client", None)
         super().__init__(
             verification_config=verification_config or VerificationConfig(),

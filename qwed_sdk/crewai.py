@@ -15,8 +15,10 @@ Usage:
     )
 """
 
+import asyncio
 import contextvars
 import inspect
+import threading
 import warnings
 from typing import Any, Dict, List, Optional, Callable
 from dataclasses import dataclass, field
@@ -256,6 +258,7 @@ _QWED_TOOL_TYPES = (QWEDVerificationTool, QWEDMathTool, QWEDCodeTool, QWEDSQLToo
 
 # The agent options that give an agent tools other than the QWED ones.
 _OTHER_TOOL_OPTIONS = ("mcps", "apps", "allow_delegation", "allow_code_execution")
+_NOT_QWED_TOOLS = "tools that are not QWED tools: "
 
 
 def _is_qwed_tool(tool: Any) -> bool:
@@ -282,10 +285,37 @@ def _output_text(result: Any) -> str:
     return str(result)
 
 
-# The gated agents running in this context, by id, each with the names of
-# the tools the hook refused during its run.
-_RUNS: contextvars.ContextVar[Optional[Dict[int, List[str]]]] = contextvars.ContextVar("qwed_crewai_runs", default=None)
-_TOOL_HOOK_REGISTERED = False
+def _current_owner() -> tuple:
+    """The thread and asyncio task a run belongs to."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    return threading.get_ident(), task
+
+
+class _Run:
+    """One gated run of an agent: who runs it, whether it is still running,
+    and the tools the hook refused during it."""
+
+    __slots__ = ("owner", "active", "refused")
+
+    def __init__(self) -> None:
+        self.owner = _current_owner()
+        self.active = True
+        self.refused: List[str] = []
+
+    def covers_this_call(self) -> bool:
+        # A call is inside this run only while it runs, and in the same
+        # thread and task: a task the run started gets the context too, and
+        # may call the agent after the run ends.
+        owner = _current_owner()
+        return self.active and owner[0] == self.owner[0] and owner[1] is self.owner[1]
+
+
+# The gated runs in this context, by the agent's id.
+_RUNS: contextvars.ContextVar[Optional[Dict[int, _Run]]] = contextvars.ContextVar("qwed_crewai_runs", default=None)
+_TOOL_HOOK = {"registered": False}
 
 
 def _refuse_other_tools(context: Any) -> Optional[bool]:
@@ -296,15 +326,14 @@ def _refuse_other_tools(context: Any) -> Optional[bool]:
         return None
     if _is_qwed_tool(getattr(getattr(context, "tool", None), "_original_tool", None)):
         return None
-    refused = (_RUNS.get() or {}).get(id(agent))
-    if refused is not None:
-        refused.append(str(getattr(context, "tool_name", "a tool")))
+    run = (_RUNS.get() or {}).get(id(agent))
+    if run is not None and run.active:
+        run.refused.append(str(getattr(context, "tool_name", "a tool")))
     return False
 
 
 def _register_tool_hook() -> None:
-    global _TOOL_HOOK_REGISTERED
-    if _TOOL_HOOK_REGISTERED:
+    if _TOOL_HOOK["registered"]:
         return
     try:
         from crewai.hooks import register_before_tool_call_hook
@@ -313,7 +342,7 @@ def _register_tool_hook() -> None:
         # checked before each run.
         return
     register_before_tool_call_hook(_refuse_other_tools)
-    _TOOL_HOOK_REGISTERED = True
+    _TOOL_HOOK["registered"] = True
 
 
 if CREWAI_AVAILABLE:
@@ -344,21 +373,32 @@ if CREWAI_AVAILABLE:
             """Checks a run can be verified and marks it as running; None
             when this agent's run is already gated further up."""
             runs = _RUNS.get() or {}
-            if id(self) in runs:
+            outer = runs.get(id(self))
+            if outer is not None and outer.covers_this_call():
                 return None
             gate = self._qwed()
             if getattr(getattr(self, "llm", None), "stream", False) is True:
                 gate._refuse("a streamed token reaches the caller before the output can be checked")
             other = _other_tools(list(tools or []) + list(self.tools or []))
-            other += [option for option in ("mcps", "apps") if getattr(self, option, None)]
+            fields = vars(self)
+            if fields.get("mcps"):
+                other.append("mcps")
+            if fields.get("apps"):
+                other.append("apps")
             if other:
-                gate._refuse("tools that are not QWED tools: " + ", ".join(other))
-            refused: List[str] = []
-            return _RUNS.set({**runs, id(self): refused}), refused
+                gate._refuse(_NOT_QWED_TOOLS + ", ".join(other))
+            run = _Run()
+            return _RUNS.set({**runs, id(self): run}), run
 
-        def _qwed_exit(self, run, result: Any) -> Any:
-            token, refused = run
+        @staticmethod
+        def _qwed_leave(entered) -> None:
+            token, run = entered
+            run.active = False
             _RUNS.reset(token)
+
+        def _qwed_exit(self, entered, result: Any) -> Any:
+            self._qwed_leave(entered)
+            refused = entered[1].refused
             gate = self._qwed()
             if refused:
                 gate._refuse("the model called tools that are not QWED tools: " + ", ".join(refused))
@@ -374,7 +414,7 @@ if CREWAI_AVAILABLE:
             # CrewAI adds tools of its own here (memory, files, skills).
             other = _other_tools(tools)
             if other:
-                message = "tools that are not QWED tools: " + ", ".join(other)
+                message = _NOT_QWED_TOOLS + ", ".join(other)
                 if self._qwed_gate is None:
                     raise ValueError(f"block_on_failure=True allows only the QWED tools; got {message}")
                 self._qwed_gate._refuse(message)
@@ -387,7 +427,7 @@ if CREWAI_AVAILABLE:
             try:
                 result = super().execute_task(task, context=context, tools=tools)
             except BaseException:
-                _RUNS.reset(run[0])
+                self._qwed_leave(run)
                 raise
             return self._qwed_exit(run, result)
 
@@ -398,7 +438,7 @@ if CREWAI_AVAILABLE:
             try:
                 result = await super().aexecute_task(task, context=context, tools=tools)
             except BaseException:
-                _RUNS.reset(run[0])
+                self._qwed_leave(run)
                 raise
             return self._qwed_exit(run, result)
 
@@ -409,12 +449,12 @@ if CREWAI_AVAILABLE:
             try:
                 result = super().kickoff(*args, **kwargs)
             except BaseException:
-                _RUNS.reset(run[0])
+                self._qwed_leave(run)
                 raise
             if inspect.isawaitable(result):
                 # Inside an event loop kickoff returns kickoff_async's
                 # coroutine, which gates itself when it is awaited.
-                _RUNS.reset(run[0])
+                self._qwed_leave(run)
                 return result
             return self._qwed_exit(run, result)
 
@@ -425,7 +465,7 @@ if CREWAI_AVAILABLE:
             try:
                 result = await super().kickoff_async(*args, **kwargs)
             except BaseException:
-                _RUNS.reset(run[0])
+                self._qwed_leave(run)
                 raise
             return self._qwed_exit(run, result)
 
@@ -438,7 +478,7 @@ if CREWAI_AVAILABLE:
                 try:
                     result = await super().akickoff(*args, **kwargs)
                 except BaseException:
-                    _RUNS.reset(run[0])
+                    self._qwed_leave(run)
                     raise
                 return self._qwed_exit(run, result)
 
@@ -502,42 +542,45 @@ class QWEDVerifiedAgent:
         # Track verifications
         self.verification_results: List[Dict[str, Any]] = []
         
-        # Add QWED tools to agent
-        qwed_tools = []
-        if self.config.enabled:
-            qwed_tools = [
-                QWEDVerificationTool(api_key=api_key, base_url=base_url),
-            ]
-            if self.config.verify_math:
-                qwed_tools.append(QWEDMathTool(api_key=api_key, base_url=base_url))
-            if self.config.verify_code:
-                qwed_tools.append(QWEDCodeTool(api_key=api_key, base_url=base_url))
-            if self.config.verify_sql:
-                qwed_tools.append(QWEDSQLTool(
-                    api_key=api_key,
-                    base_url=base_url,
-                    schema_ddl=self.config.sql_schema_ddl,
-                    dialect=self.config.sql_dialect,
-                ))
-        
-        all_tools = (tools or []) + qwed_tools
-        
+        all_tools = (tools or []) + self._qwed_tools(api_key, base_url)
+
         # Create the underlying CrewAI agent
+        self.agent = None
         if CREWAI_AVAILABLE:
-            gated = self.config.block_on_failure
-            if gated:
-                _register_tool_hook()
-            self.agent = (_QWEDGatedAgent if gated else Agent)(
-                role=role,
-                goal=goal,
-                backstory=backstory or f"A {role} focused on {goal}",
-                tools=all_tools,
-                **agent_kwargs
-            )
-            if gated:
-                self.agent._qwed_gate = self
-        else:
-            self.agent = None
+            self.agent = self._build_agent(role, goal, backstory, all_tools, agent_kwargs)
+
+    def _qwed_tools(self, api_key: Optional[str], base_url: Optional[str]) -> List[Any]:
+        """The QWED tools the config turns on."""
+        if not self.config.enabled:
+            return []
+        qwed_tools = [QWEDVerificationTool(api_key=api_key, base_url=base_url)]
+        if self.config.verify_math:
+            qwed_tools.append(QWEDMathTool(api_key=api_key, base_url=base_url))
+        if self.config.verify_code:
+            qwed_tools.append(QWEDCodeTool(api_key=api_key, base_url=base_url))
+        if self.config.verify_sql:
+            qwed_tools.append(QWEDSQLTool(
+                api_key=api_key,
+                base_url=base_url,
+                schema_ddl=self.config.sql_schema_ddl,
+                dialect=self.config.sql_dialect,
+            ))
+        return qwed_tools
+
+    def _build_agent(self, role: str, goal: str, backstory: str, tools: List[Any], agent_kwargs: Dict[str, Any]) -> Any:
+        gated = self.config.block_on_failure
+        if gated:
+            _register_tool_hook()
+        agent = (_QWEDGatedAgent if gated else Agent)(
+            role=role,
+            goal=goal,
+            backstory=backstory or f"A {role} focused on {goal}",
+            tools=tools,
+            **agent_kwargs
+        )
+        if gated:
+            agent._qwed_gate = self
+        return agent
 
     @staticmethod
     def _refuse_unverifiable_setup(config: VerificationConfig, tools: Optional[List[Any]], agent_kwargs: Dict[str, Any]) -> None:
@@ -546,7 +589,7 @@ class QWEDVerifiedAgent:
             problems.append("enabled=False, so no output would be checked")
         other = _other_tools(tools)
         if other:
-            problems.append("tools that are not QWED tools: " + ", ".join(other))
+            problems.append(_NOT_QWED_TOOLS + ", ".join(other))
         problems += [option for option in _OTHER_TOOL_OPTIONS if agent_kwargs.get(option)]
         if problems:
             raise ValueError(
@@ -756,11 +799,20 @@ def verified_task(
         def wrapper(output: str, *args, **kwargs):
             # Verify before processing
             if verify_output or block_on_failure:
-                result = client.verify(output)
+                # CrewAI calls a task callback with a TaskOutput.
+                text = _output_text(output)
+                try:
+                    result = client.verify(text)
+                except Exception as error:
+                    if not block_on_failure:
+                        raise
+                    raise QWEDVerificationBlocked({
+                        "output": text[:100], "verified": False, "status": "ERROR", "reason": str(error),
+                    }) from error
                 if not result.is_verified:
                     if block_on_failure:
                         raise QWEDVerificationBlocked({
-                            "output": str(output)[:100], "verified": False, "status": result.status,
+                            "output": text[:100], "verified": False, "status": result.status,
                         })
                     print(f"[QWED] ⚠️ Task output verification failed: {result.status}")
             
