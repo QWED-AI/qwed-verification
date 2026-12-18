@@ -1126,6 +1126,33 @@ def test_the_integrations_agent_skips_an_empty_json_dict_as_the_gate_does():
     assert seen == ["2 + 2 = 4"]
 
 
+def test_a_set_beside_an_item_with_a_serializer_is_still_sorted():
+    # The serializer is matched where it is attached, not on the whole
+    # field, so the set beside it gives one text.
+    from pydantic import BaseModel, PlainSerializer
+
+    class Answer(BaseModel):
+        pair: tuple[Annotated[str, PlainSerializer(lambda text: f"{text}!")], set]
+        votes: dict[str, list[Annotated[set, PlainSerializer(lambda _: ["deny", "approve"], when_used="json")]]]
+
+    def build(order):
+        tags = set()
+        tags.update(order)
+        return Answer(pair=("2 + 2 = 5", tags), votes={"a": [{"approve", "deny"}]})
+
+    first, second = build([1, 9]), build([9, 1])
+    assert first.model_dump(mode="json")["pair"] != second.model_dump(mode="json")["pair"]
+    assert qc.structured_text(first) == qc.structured_text(second)
+    assert '["2 + 2 = 5!", [1, 9]]' in qc.structured_text(first)
+    assert '["deny", "approve"]' in qc.structured_text(first)
+
+
+def test_a_key_no_field_holds_is_matched_with_the_python_form():
+    tags = set()
+    tags.update([9, 1])
+    assert qc._aligned_entry([9, 1], ("gone", qc._PLAIN, None), {}, tags) == [1, 9]
+
+
 def test_a_list_a_json_only_serializer_makes_from_a_set_is_checked_as_delivered():
     # The Python form does not show what a JSON-only serializer returns, so
     # its list is checked in the order the caller gets, also when that is

@@ -473,6 +473,7 @@ def _aligned(form: Any, source: Any) -> Any:
 _PLAIN = "plain"  # no serializer: matched with the instance
 _BOTH = "both"    # a serializer that runs in both modes: with the Python form
 _KEEP = "keep"    # a JSON-only serializer, or one that cannot be placed: as is
+_TYPED = "typed"  # a serializer inside the field's type: walked by that type
 _JSON_ONLY = ("json", "json-unless-none")
 _SERIALIZER_TYPES = ("PlainSerializer", "WrapSerializer")
 
@@ -483,7 +484,7 @@ def _when(info: Any) -> str:
 
 
 def _stricter(first: Optional[str], second: str) -> str:
-    order = (None, _PLAIN, _BOTH, _KEEP)
+    order = (None, _PLAIN, _TYPED, _BOTH, _KEEP)
     return first if order.index(first) > order.index(second) else second
 
 
@@ -510,15 +511,85 @@ def _declared(cls: type) -> Dict[str, Any]:
         return {item.name: _KEEP for item in dataclasses.fields(cls)}
 
 
-def _field_mode(info: Any, decorated: Optional[str]) -> str:
+def _serializers_mode(metadata: Any) -> Optional[str]:
+    """The mode of the serializers among a type's metadata, or None."""
+    mode = None
+    for meta in metadata:
+        if type(meta).__name__ in _SERIALIZER_TYPES:
+            mode = _stricter(mode, _when(meta))
+    return mode
+
+
+def _field_mode(info: Any, decorated: Optional[str]) -> tuple:
+    """How a field's JSON form is matched, and the type to walk it by when
+    a serializer is attached inside its type (_TYPED)."""
     if info == _KEEP:
-        return _KEEP
-    annotation = getattr(info, "annotation", None) or getattr(info, "return_type", None)
+        return _KEEP, None
     if not hasattr(info, "annotation") and not hasattr(info, "return_type"):
-        annotation = info  # a dataclass's type hint
-    nested = _holds_serializer(annotation) or any(
-        _holds_serializer(meta) for meta in getattr(info, "metadata", ()))
-    return _KEEP if nested else _stricter(decorated, _PLAIN)
+        annotation, metadata = info, ()  # a dataclass's type hint
+    else:
+        annotation = getattr(info, "annotation", None) or getattr(info, "return_type", None)
+        metadata = getattr(info, "metadata", ())
+    mode = _stricter(decorated, _serializers_mode(metadata) or _PLAIN)
+    if mode == _PLAIN and _holds_serializer(annotation):
+        return _TYPED, annotation
+    return mode, None
+
+
+def _aligned_annotated(form: Any, value: Any, python: Any, annotation: Any) -> Any:
+    mode = _serializers_mode(annotation.__metadata__)
+    if mode == _KEEP:
+        return form
+    if mode == _BOTH:
+        return _aligned(form, python)
+    return _aligned_typed(form, value, python, typing.get_args(annotation)[0])
+
+
+def _item_types(annotation: Any, origin: Any, count: int) -> Optional[list]:
+    """The type of each item of a list or tuple, or None when they cannot
+    be placed."""
+    args = typing.get_args(annotation)
+    if origin is list and args:
+        return [args[0]] * count
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        return [args[0]] * count
+    if origin is tuple and len(args) == count:
+        return list(args)
+    return None
+
+
+def _aligned_typed_items(form: Any, value: Any, python: Any, annotation: Any, origin: Any) -> Any:
+    types = _item_types(annotation, origin, len(value))
+    if types is None or len(form) != len(value):
+        return form
+    pythons = python if isinstance(python, (list, tuple)) and len(python) == len(value) else [None] * len(value)
+    return [_aligned_typed(*parts) for parts in zip(form, value, pythons, types)]
+
+
+def _aligned_typed_mapping(form: Dict[str, Any], value: Dict[str, Any], python: Any, annotation: Any) -> Any:
+    item_type = typing.get_args(annotation)[1]
+    python = python if isinstance(python, dict) else {}
+    return {key: _aligned_typed(item, value[key], python.get(key), item_type) if key in value else item
+            for key, item in form.items()}
+
+
+def _aligned_typed(form: Any, value: Any, python: Any, annotation: Any) -> Any:
+    """A JSON form walked by its declared type, so that a serializer is
+    matched where it is attached and the rest is aligned as usual. A part
+    whose serializer cannot be placed keeps its order."""
+    if not _holds_serializer(annotation):
+        return _aligned_json(form, value, python)
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _aligned_annotated(form, value, python, annotation)
+    if origin in (set, frozenset) and type(value) in (set, frozenset) and isinstance(form, list):
+        # Its order is the set's, whatever its items' serializers write.
+        return sorted(form, key=_canonical)
+    if origin in (list, tuple) and isinstance(form, list) and isinstance(value, (list, tuple)):
+        return _aligned_typed_items(form, value, python, annotation, origin)
+    if origin is dict and isinstance(form, dict) and isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        return _aligned_typed_mapping(form, value, python, annotation)
+    return form
 
 
 @functools.lru_cache(maxsize=512)
@@ -540,17 +611,20 @@ def _key_plan(cls: type) -> tuple:
         mode = _field_mode(info, decorated.get(name))
         keys = {name, getattr(info, "alias", None), getattr(info, "serialization_alias", None)} - {None}
         for key in keys:
-            claims.setdefault(key, []).append((name, mode))
-    plan = {key: entries[0] if len(entries) == 1 else (None, _KEEP) for key, entries in claims.items()}
+            claims.setdefault(key, []).append((name, *mode))
+    plan = {key: entries[0] if len(entries) == 1 else (None, _KEEP, None) for key, entries in claims.items()}
     return model_mode, plan
 
 
 def _aligned_entry(item: Any, entry: tuple, fields: Dict[str, Any], python: Any) -> Any:
-    name, mode = entry
-    if mode == _KEEP or name not in fields:
+    name, mode, annotation = entry
+    if mode == _KEEP:
         return item
-    if mode == _BOTH:
+    if mode == _BOTH or name not in fields:
+        # Matched with the Python form, which keeps a set a set.
         return _aligned(item, python)
+    if mode == _TYPED:
+        return _aligned_typed(item, fields[name], python, annotation)
     return _aligned_json(item, fields[name], python)
 
 
@@ -563,12 +637,12 @@ def _aligned_model(form: Any, value: Any, python: Any) -> Any:
         return _aligned(form, python)
     fields = _model_fields(value) if isinstance(getattr(cls, "model_fields", None), dict) else _dataclass_fields(value)
     if getattr(cls, "__pydantic_root_model__", False):
-        return _aligned_entry(form, plan.get("root", ("root", _PLAIN)), fields, python)
+        return _aligned_entry(form, plan.get("root", ("root", _PLAIN, None)), fields, python)
     if not isinstance(form, dict):
         return form
     python = python if isinstance(python, dict) else {}
     # A key no field claims is an extra field (extra="allow"), by its name.
-    return {key: _aligned_entry(item, plan.get(key, (key, _PLAIN)), fields, python.get(key))
+    return {key: _aligned_entry(item, plan.get(key, (key, _PLAIN, None)), fields, python.get(key))
             for key, item in form.items()}
 
 
