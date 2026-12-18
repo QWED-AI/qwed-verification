@@ -23,6 +23,7 @@ import contextvars
 import dataclasses
 import importlib
 import importlib.util
+import json
 import os
 
 import pytest
@@ -1029,6 +1030,37 @@ def test_a_list_a_serializer_returns_for_a_set_field_keeps_its_order():
     assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
 
 
+def test_a_set_in_two_orders_gives_one_text_and_a_serializer_list_its_own_order():
+    # 1 and 9 share a slot in a small set, so the order they are added in
+    # is the order the set gives them.
+    from pydantic import BaseModel, field_serializer
+
+    class Plain(BaseModel):
+        tags: set
+
+    class Listed(BaseModel):
+        tags: set
+
+        @field_serializer("tags")
+        def _tags(self, tags: set) -> list:
+            return list(tags)
+
+    def build(kind, order):
+        answer = kind(tags=set())
+        answer.tags.update(order)
+        return answer
+
+    assert list(build(Plain, [1, 9]).tags) != list(build(Plain, [9, 1]).tags)
+    # A set alone: its order carries nothing, so one text.
+    assert qc.structured_text(build(Plain, [1, 9])) == qc.structured_text(build(Plain, [9, 1]))
+    # A list a serializer returns: the text holds the order the caller gets.
+    for order in ([1, 9], [9, 1]):
+        answer = build(Listed, order)
+        delivered = answer.model_dump(mode="json")["tags"]
+        assert delivered == order
+        assert json.dumps(delivered) in qc.structured_text(answer)
+
+
 def test_a_set_under_a_key_a_serializer_renames_gives_one_text():
     from pydantic import BaseModel, model_serializer
 
@@ -1090,8 +1122,7 @@ def test_the_integrations_agent_skips_an_empty_json_dict_as_the_gate_does():
     output = _Output("2 + 2 = 4", json_dict={})
     assert qc._output_texts(output) == ["2 + 2 = 4"]
     assert agent._checked_output(output) is output
-    assert seen
-    assert "{}" not in seen
+    assert seen == ["2 + 2 = 4"]
 
 
 def test_a_set_a_serializer_changes_gives_one_text():
@@ -1356,6 +1387,13 @@ def test_the_crew_checks_its_final_output_on_the_server_its_agents_use():
     # Given a server, the crew uses it.
     given = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://other.test")
     assert given._client.base_url == "http://other.test"
+    # Given one of the two, the crew takes the other from its agents.
+    keyed = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], api_key="own")
+    assert (keyed._client.base_url, keyed._client.api_key) == ("http://qwed.test", "own")
+    same = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://qwed.test/")
+    assert same._client.api_key == "k"
+    # The agents' key is never sent to another server.
+    assert given._client.api_key == ""
     # Agents on different servers: nothing says which one, so the default.
     other = gated(base_url="http://other.test", api_key="k")
     mixed = qc.QWEDVerifiedCrew(agents=[first, other], tasks=[task_for(first.agent)])

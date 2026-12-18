@@ -1056,14 +1056,18 @@ class QWEDVerifiedCrew:
     
     @staticmethod
     def _final_output_client(agents: List[Any], api_key: Optional[str], base_url: Optional[str]) -> Any:
-        """The client that checks the final output. Given neither api_key
-        nor base_url, the crew uses the server and key its agents use, when
-        they all use one; else the default server."""
-        if api_key is None and base_url is None:
-            clients = [getattr(agent, "_client", None) for agent in agents]
-            servers = {(getattr(c, "base_url", None), getattr(c, "api_key", None)) for c in clients}
-            if len(servers) == 1:
-                base_url, api_key = servers.pop()
+        """The client that checks the final output. When its agents all use
+        one server and key, the crew takes what it is not given from them:
+        the server, and the key, but the key only for that same server, so
+        that it is never sent to another one. Else the default server."""
+        clients = [getattr(agent, "_client", None) for agent in agents]
+        servers = {(getattr(c, "base_url", None), getattr(c, "api_key", None)) for c in clients}
+        if len(servers) == 1:
+            shared_url, shared_key = next(iter(servers))
+            if base_url is None:
+                base_url = shared_url
+            if api_key is None and shared_url and base_url.rstrip("/") == shared_url:
+                api_key = shared_key
         return QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
 
     def kickoff(self, **kwargs) -> "CrewVerifiedResult":

@@ -111,9 +111,9 @@ opens from then.
     blocks) raises when QWED did not verify the crew's final output, and
     `verified_task(block_on_failure=True)` raises before the callback runs.
     Both take `base_url`, the QWED server (by default
-    `http://localhost:8000`), as the agent does. Given neither `base_url`
-    nor `api_key`, the crew checks its final output on the server and key
-    its agents use, when they all use one.
+    `http://localhost:8000`), as the agent does. When its agents all use
+    one server and key, the crew takes the server it is not given from
+    them, and the key too, but only for that same server.
   - From CrewAI 1.5, whose `kickoff` gives the model tools of its own,
     the gate needs CrewAI's tool hooks; a release that should have them
     and does not is refused. Releases before 1.5 give the model only the
