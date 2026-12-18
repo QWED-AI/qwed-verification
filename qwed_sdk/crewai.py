@@ -502,28 +502,38 @@ def _stricter(first: Optional[str], second: str) -> str:
 _UNRESOLVED = object()
 
 
+def _filled_alias(origin: Any, args: tuple) -> Any:
+    """A generic alias's body with each declared parameter replaced by its
+    own argument, or _UNRESOLVED."""
+    body, params = origin.__value__, tuple(getattr(origin, "__type_params__", ()) or ())
+    if not params:
+        return body
+    # The body takes its parameters in the order they appear in it, which
+    # need not be the alias's declared order.
+    order = tuple(getattr(body, "__parameters__", ()) or ())
+    if len(args) != len(params) or not set(order) <= set(params):
+        return _UNRESOLVED
+    given = dict(zip(params, args))
+    if body in given:
+        # The body is one of the parameters itself (Identity[T] = T).
+        return given[body]
+    try:
+        return body[tuple(given[param] for param in order)] if order else body
+    except (TypeError, IndexError, KeyError):
+        return _UNRESOLVED
+
+
 def _alias_body(annotation: Any) -> Any:
     """The type a type alias (type X = ..., TypeAliasType) stands for; a
-    generic alias (X[int]) by its body with each declared parameter
-    replaced by its argument, or _UNRESOLVED when that cannot be done."""
+    generic alias (X[int]) by its filled-in body, or _UNRESOLVED when that
+    cannot be made, or would lose a serializer given in an argument."""
     origin = typing.get_origin(annotation)
     if type(origin).__name__ == "TypeAliasType":
-        body, params = origin.__value__, tuple(getattr(origin, "__type_params__", ()) or ())
-        if not params:
-            return body
         args = typing.get_args(annotation)
-        # The body takes its parameters in the order they appear in it,
-        # which need not be the alias's declared order.
-        order = tuple(getattr(body, "__parameters__", ()) or ())
-        if len(args) != len(params) or not set(order) <= set(params):
+        resolved = _filled_alias(origin, args)
+        if resolved is not _UNRESOLVED and any(_holds_serializer(a) for a in args) and not _holds_serializer(resolved):
             return _UNRESOLVED
-        if not order:
-            return body
-        given = dict(zip(params, args))
-        try:
-            return body[tuple(given[param] for param in order)]
-        except (TypeError, IndexError, KeyError):
-            return _UNRESOLVED
+        return resolved
     if type(annotation).__name__ == "TypeAliasType":
         return annotation.__value__
     return annotation

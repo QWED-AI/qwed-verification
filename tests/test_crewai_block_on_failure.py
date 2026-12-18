@@ -1269,6 +1269,28 @@ def test_a_generic_alias_puts_each_argument_at_its_declared_parameter():
     assert qc._alias_body(Pair[int]) is qc._UNRESOLVED
 
 
+def test_an_alias_whose_body_is_its_parameter_keeps_the_serializer_it_is_given():
+    from typing import TypeVar
+
+    from pydantic import BaseModel, PlainSerializer, SerializationInfo
+    from typing_extensions import TypeAliasType
+
+    T = TypeVar("T")
+    Identity = TypeAliasType("Identity", T, type_params=(T,))
+
+    def by_mode(tags, info: SerializationInfo):
+        return set(tags) if info.mode == "python" else ["deny", "approve"]
+
+    class Answer(BaseModel):
+        tags: Identity[Annotated[set, PlainSerializer(by_mode)]]
+
+    answer = Answer(tags={"approve", "deny"})
+    assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
+    serialized = json.loads(qc.structured_text(answer))["serialized"]
+    assert {"tags": ["deny", "approve"]} in serialized
+    assert {"tags": ["approve", "deny"]} not in serialized
+
+
 @pytest.mark.parametrize("answer", _mode_aware(), ids=["annotation", "decorator"])
 def test_a_serializer_that_reads_the_mode_keeps_its_json_order(answer):
     assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
