@@ -1209,6 +1209,27 @@ def test_a_serializer_inside_a_type_alias_keeps_its_order():
     assert any('["deny", "approve"]' in text for text in qc._output_texts(output)[1:])
 
 
+def test_a_set_beside_a_serializer_in_a_generic_alias_is_sorted():
+    from typing import TypeVar
+
+    from pydantic import BaseModel, PlainSerializer
+    from typing_extensions import TypeAliasType
+
+    T = TypeVar("T")
+    Mixed = TypeAliasType("Mixed", tuple[Annotated[T, PlainSerializer(lambda v: f"{v}!")], set], type_params=(T,))
+
+    class Answer(BaseModel):
+        pair: Mixed[str]
+
+    def build(order):
+        tags = set()
+        tags.update(order)
+        return Answer(pair=("2 + 2 = 5", tags))
+
+    assert qc.structured_text(build([1, 9])) == qc.structured_text(build([9, 1]))
+    assert '["2 + 2 = 5!", [1, 9]]' in qc.structured_text(build([9, 1]))
+
+
 @pytest.mark.parametrize("answer", _mode_aware(), ids=["annotation", "decorator"])
 def test_a_serializer_that_reads_the_mode_keeps_its_json_order(answer):
     assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
@@ -1561,12 +1582,16 @@ def test_a_shared_config_changed_after_the_agent_is_built_does_not_unblock_it():
 
 def test_the_crew_uses_only_the_server_and_key_it_is_given():
     first = gated(base_url="http://qwed.test", api_key="k")
+    tasks = [task_for(first.agent)]
     # Blocking, with agents on another server and no base_url: refused, so
     # that the check does not go to the default server.
     with pytest.raises(ValueError, match="base_url"):
-        qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)])
+        qc.QWEDVerifiedCrew(agents=[first], tasks=tasks)
     with pytest.raises(ValueError, match="base_url"):
-        qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], api_key="own")
+        qc.QWEDVerifiedCrew(agents=[first], tasks=tasks, api_key="own")
+    # The default server with a trailing slash is the default server.
+    slashed = gated(base_url=qc.DEFAULT_BASE_URL + "/")
+    assert qc.QWEDVerifiedCrew(agents=[slashed], tasks=[task_for(slashed.agent)])._client.base_url == qc.DEFAULT_BASE_URL
     # Given a server, the crew uses it, and never takes the agents' key.
     given = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://qwed.test")
     assert (given._client.base_url, given._client.api_key) == ("http://qwed.test", "")
@@ -1606,10 +1631,15 @@ def test_a_gated_agent_with_memory_is_refused():
     with pytest.raises(ValueError, match="memory"):
         gated(memory=True)
     analyst = gated()
-    # Memory set later, on the agent or by its crew.
-    object.__setattr__(analyst.agent, "memory", object())
-    with pytest.raises(QWEDVerificationBlocked, match="memory"):
-        analyst.agent.kickoff("2 + 2?")
+    # Memory set later, read-only too: kickoff sends the output to its
+    # extract_memories without looking at read_only.
+    read_only = type("ReadOnly", (), {"read_only": True})()
+    for memory in (object(), read_only):
+        object.__setattr__(analyst.agent, "memory", memory)
+        with pytest.raises(QWEDVerificationBlocked, match="memory"):
+            analyst.agent.kickoff("2 + 2?")
+    with pytest.raises(ValueError, match="memory"):
+        gated(memory=read_only)
 
 
 @pytest.mark.parametrize("call", ["keyword", "positional"])
@@ -1618,8 +1648,9 @@ def test_a_kickoff_that_saves_an_artifact_is_refused(call):
     args, kwargs = (("2 + 2?",), {"artifact": True}) if call == "keyword" else (("2 + 2?", None, None, None, True), {})
     with pytest.raises(QWEDVerificationBlocked, match="artifact"):
         analyst.agent.kickoff(*args, **kwargs)
+    run = analyst.agent.kickoff_async(*args, **kwargs)
     with pytest.raises(QWEDVerificationBlocked, match="artifact"):
-        asyncio.run(analyst.agent.kickoff_async(*args, **kwargs))
+        asyncio.run(run)
 
 
 def _rate_limited_client(make=qc.QWEDClient):

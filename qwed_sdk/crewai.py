@@ -286,9 +286,15 @@ _EARLY_SAVE = "CrewAI saves the output before it is checked: "
 _KICKOFF_ARTIFACT_POSITION = 4
 
 
+def _any_memory(memory: Any) -> bool:
+    # An agent's own memory, read-only too: kickoff sends the output to
+    # its extract_memories (a model call) without looking at read_only.
+    return memory is not None and memory is not False
+
+
 def _writable_memory(memory: Any) -> bool:
-    # memory=False and a read-only memory save nothing.
-    return memory is not None and memory is not False and not getattr(memory, "read_only", False)
+    # A crew's memory: the task executor saves nothing to a read-only one.
+    return _any_memory(memory) and not getattr(memory, "read_only", False)
 
 
 def _is_qwed_tool(tool: Any) -> bool:
@@ -494,10 +500,18 @@ def _stricter(first: Optional[str], second: str) -> str:
 
 def _alias_body(annotation: Any) -> Any:
     """The type a type alias (type X = ..., TypeAliasType) stands for; a
-    generic alias (X[int]) by its origin's body."""
+    generic alias (X[int]) by its body with the arguments put in, or None
+    when they cannot be."""
     origin = typing.get_origin(annotation)
     if type(origin).__name__ == "TypeAliasType":
-        return origin.__value__
+        body, params = origin.__value__, getattr(origin, "__type_params__", ())
+        args = typing.get_args(annotation)
+        if not params:
+            return body
+        try:
+            return body[args if len(args) > 1 else args[0]]
+        except TypeError:
+            return None
     if type(annotation).__name__ == "TypeAliasType":
         return annotation.__value__
     return annotation
@@ -510,7 +524,14 @@ def _holds_serializer(annotation: Any, seen: frozenset = frozenset()) -> bool:
         return True
     if id(annotation) in seen:
         return False
-    annotation = _alias_body(annotation)
+    body = _alias_body(annotation)
+    if body is None:
+        # A generic alias whose arguments cannot be put in: its own
+        # arguments may hold a serializer, so look at both.
+        body = typing.get_origin(annotation).__value__
+        args = typing.get_args(body) + typing.get_args(annotation)
+        return any(_holds_serializer(arg, seen | {id(annotation)}) for arg in args)
+    annotation = body
     args = getattr(annotation, "__metadata__", ()) + typing.get_args(annotation)
     return any(_holds_serializer(arg, seen | {id(annotation)}) for arg in args)
 
@@ -596,11 +617,10 @@ def _aligned_typed(form: Any, value: Any, python: Any, annotation: Any) -> Any:
     whose serializer cannot be placed keeps its order."""
     if not _holds_serializer(annotation):
         return _aligned_json(form, value, python)
-    if _alias_body(annotation) is not annotation:
-        if typing.get_args(annotation):
-            # A generic alias's parameters cannot be placed in its body.
-            return form
-        return _aligned_typed(form, value, python, _alias_body(annotation))
+    body = _alias_body(annotation)
+    if body is not annotation:
+        # A generic alias whose arguments cannot be put in keeps its order.
+        return form if body is None else _aligned_typed(form, value, python, body)
     origin = typing.get_origin(annotation)
     if origin is typing.Annotated:
         return _aligned_annotated(form, value, python, annotation)
@@ -949,7 +969,7 @@ if CREWAI_AVAILABLE:
             if early:
                 gate._refuse(_EARLY_OUTPUT + ", ".join(early))
             crew = fields.get("crew")
-            if _writable_memory(fields.get("memory")) or _writable_memory(getattr(crew, "_memory", None)):
+            if _any_memory(fields.get("memory")) or _writable_memory(getattr(crew, "_memory", None)):
                 gate._refuse(_EARLY_SAVE + "memory")
             run = _Run()
             return _RUNS.set({**runs, id(self): run}), run
@@ -1185,7 +1205,7 @@ class QWEDVerifiedAgent:
         early = [option for option in _EARLY_OUTPUT_OPTIONS if agent_kwargs.get(option)]
         if early:
             problems.append(_EARLY_OUTPUT + ", ".join(early))
-        if _writable_memory(agent_kwargs.get("memory")):
+        if _any_memory(agent_kwargs.get("memory")):
             problems.append(_EARLY_SAVE + "memory")
         if problems:
             raise ValueError(
@@ -1321,7 +1341,8 @@ class QWEDVerifiedCrew:
         crew whose agents use another server than the default needs its
         own base_url, so that its check does not go to the default one."""
         default = DEFAULT_BASE_URL.rstrip("/")
-        elsewhere = sorted({getattr(getattr(a, "_client", None), "base_url", default) for a in agents} - {default})
+        servers = {str(getattr(getattr(a, "_client", None), "base_url", default)).rstrip("/") for a in agents}
+        elsewhere = sorted(servers - {default})
         if blocks and base_url is None and elsewhere:
             raise ValueError(
                 "block_on_failure=True checks the crew's final output on base_url, which "
