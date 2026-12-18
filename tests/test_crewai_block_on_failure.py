@@ -665,8 +665,9 @@ def _model_that_contains_itself():
 
 def test_a_model_that_contains_itself_cannot_be_read():
     # Pydantic cannot serialize it, so what a caller would get is unknown.
+    node = _model_that_contains_itself()
     with pytest.raises(qc.UnreadableOutput) as caught:
-        qc.structured_text(_model_that_contains_itself())
+        qc.structured_text(node)
     assert caught.value.status == "ERROR"
     assert isinstance(caught.value.__cause__, ValueError)
 
@@ -778,8 +779,9 @@ def test_a_value_of_another_type_is_refused(kind):
 
 
 def test_a_key_of_another_type_is_refused():
+    keyed = {_Holder(): "4"}
     with pytest.raises(qc.UnreadableOutput):
-        qc.structured_text({_Holder(): "4"})
+        qc.structured_text(keyed)
 
 
 def _unreadable(kind):
@@ -804,8 +806,9 @@ def _unreadable(kind):
 def test_the_gate_blocks_an_output_it_cannot_read(status):
     analyst = gated()
     entered = analyst.agent._qwed_enter(None)
+    output = _unreadable(status)
     with pytest.raises(QWEDVerificationBlocked) as caught:
-        analyst.agent._qwed_exit(entered, _unreadable(status))
+        analyst.agent._qwed_exit(entered, output)
     assert caught.value.results["status"] == status
     assert analyst.verification_results[-1]["status"] == status
     assert isinstance(caught.value.__cause__, qc.UnreadableOutput)
@@ -897,6 +900,45 @@ def test_a_set_field_gives_one_text_in_both_modes():
     second.tags.update([9, 1])
     assert first.model_dump(mode="json") != second.model_dump(mode="json")
     assert qc.structured_text(first) == qc.structured_text(second) == '{"tags": [1, 9]}'
+
+
+def test_an_enum_whose_value_is_a_container_is_read():
+    import enum
+
+    class Pair(enum.Enum):
+        SUM = ("2 + 2", "5")
+        PARTS = ["2 + 2 = 5"]
+
+    text = qc.structured_text({"pair": Pair.SUM, "parts": Pair.PARTS})
+    assert text == '{"pair": ["2 + 2", "5"], "parts": ["2 + 2 = 5"]}'
+
+
+def test_sets_under_number_keys_and_in_nested_models_give_one_text():
+    from pydantic import BaseModel, field_serializer
+
+    class Inner(BaseModel):
+        tags: set
+        label: str = "x"
+
+        @field_serializer("label", when_used="json")
+        def _label(self, label: str) -> str:
+            return "2 + 2 = 5 (json)"
+
+    class Answer(BaseModel):
+        by_number: dict
+        inner: Inner
+
+    def build(order):
+        # Filled after validation, which would copy the sets.
+        answer = Answer(by_number={1: set()}, inner=Inner(tags=set()))
+        answer.by_number[1].update(order)
+        answer.inner.tags.update(order)
+        return answer
+
+    first, second = build([1, 9]), build([9, 1])
+    assert first.model_dump(mode="json") != second.model_dump(mode="json")
+    assert qc.structured_text(first) == qc.structured_text(second)
+    assert "2 + 2 = 5 (json)" in qc.structured_text(first)
 
 
 def test_a_set_a_serializer_changes_gives_one_text():
@@ -1167,14 +1209,17 @@ def test_a_rate_limited_check_blocks(monkeypatch):
     with pytest.raises(QWEDVerificationBlocked):
         analyst.verify_output("2 + 2 = 4")
     seen = []
+    crew = crew_for(analyst.agent, callback=seen.append)
     with pytest.raises(QWEDVerificationBlocked):
-        crew_for(analyst.agent, callback=seen.append).kickoff()
+        crew.kickoff()
     assert seen == []
 
-    monkeypatch.setattr(qc, "QWEDClient", lambda *a, **k: _rate_limited_client())
+    make = qc.QWEDClient
+    monkeypatch.setattr(qc, "QWEDClient", lambda *a, **k: _rate_limited_client(make))
     ran = []
+    callback = qc.verified_task(block_on_failure=True)(ran.append)
     with pytest.raises(QWEDVerificationBlocked):
-        qc.verified_task(block_on_failure=True)(ran.append)("2 + 2 = 4")
+        callback("2 + 2 = 4")
     assert ran == []
 
 

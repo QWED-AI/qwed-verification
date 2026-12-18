@@ -67,6 +67,10 @@ except ImportError:
         pass
 
 
+# The QWED server used when no base_url is given.
+DEFAULT_BASE_URL = "http://localhost:8000"
+
+
 class QWEDVerificationBlocked(Exception):
     """Raised under ``VerificationConfig(block_on_failure=True)`` when QWED
     did not verify an output, UNVERIFIABLE included, or when a run could not
@@ -117,7 +121,7 @@ class QWEDVerificationTool(BaseTool if CREWAI_AVAILABLE else object):
             super().__init__()
         self._client = QWEDClient(
             api_key=api_key or "",
-            base_url=base_url or "http://localhost:8000"
+            base_url=base_url or DEFAULT_BASE_URL
         )
     
     def _run(self, query: str) -> str:
@@ -321,15 +325,18 @@ _AS_TEXT: tuple = (decimal.Decimal, uuid.UUID, pathlib.PurePath,
                    ipaddress.IPv4Interface, ipaddress.IPv6Interface,
                    datetime.timedelta)
 try:
-    import pydantic.networks as _networks
     from pydantic import SecretBytes, SecretStr
     from pydantic_core import MultiHostUrl, Url
-    # A secret's text is its mask, as it serializes. Pydantic's URL types
-    # (AnyUrl, HttpUrl and the others) share a base class.
-    _AS_TEXT += (Url, MultiHostUrl, SecretStr, SecretBytes) + tuple(
-        getattr(_networks, name) for name in ("_BaseUrl", "_BaseMultiHostUrl") if hasattr(_networks, name)
-    )
+    # A secret's text is its mask, as it serializes.
+    _AS_TEXT += (Url, MultiHostUrl, SecretStr, SecretBytes)
 except ImportError:  # pragma: no cover - pydantic is a dependency
+    pass
+try:
+    # Pydantic's URL types (AnyUrl, HttpUrl and the others) share these
+    # base classes since pydantic 2.10.
+    from pydantic.networks import _BaseMultiHostUrl, _BaseUrl
+    _AS_TEXT += (_BaseUrl, _BaseMultiHostUrl)
+except ImportError:  # pragma: no cover - older pydantic uses pydantic_core's Url
     pass
 
 _CYCLE = "<cycle>"
@@ -398,6 +405,14 @@ def _covered(serialized: Any, read: Any) -> bool:
 def _aligned(serialized: Any, read: Any) -> Any:
     """A serialized form, with the items of a list that was a set sorted,
     so that it gives the same text in every process."""
+    if isinstance(read, dict) and set(read) == {"fields", "serialized"}:
+        # A nested model whose own serialized form differs.
+        read = read["fields"]
+    if isinstance(serialized, dict) and isinstance(read, list):
+        # A mapping with keys that are not all text is read as pairs; JSON
+        # mode writes its keys as text.
+        pairs = {_key_text(pair[0]): pair[1] for pair in read if isinstance(pair, list) and len(pair) == 2}
+        return {key: _aligned(item, pairs.get(key)) for key, item in serialized.items()}
     if isinstance(serialized, dict) and isinstance(read, dict):
         return {key: _aligned(item, read.get(key)) for key, item in serialized.items()}
     if isinstance(serialized, list) and isinstance(read, _Unordered):
@@ -405,6 +420,10 @@ def _aligned(serialized: Any, read: Any) -> Any:
     if isinstance(serialized, list) and isinstance(read, list) and len(serialized) == len(read):
         return [_aligned(a, b) for a, b in zip(serialized, read)]
     return serialized
+
+
+def _key_text(key: Any) -> str:
+    return key if isinstance(key, str) else _canonical(key)
 
 
 def _model(value: Any, path: frozenset) -> Any:
@@ -435,8 +454,6 @@ def _mapping(value: Dict[Any, Any], path: frozenset) -> Any:
 
 def _leaf(value: Any) -> Any:
     """A value of a type that holds no other value, as plain data."""
-    if isinstance(value, enum.Enum):
-        return _leaf(value.value)
     if value is None or isinstance(value, (str, int, float)):
         return value
     if isinstance(value, (bytes, bytearray)):
@@ -458,6 +475,9 @@ def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
     raises UnreadableOutput."""
     if id(value) in path:
         return _CYCLE
+    if isinstance(value, enum.Enum):
+        # Its value may be a tuple or another container.
+        return _every_field(value.value, path | {id(value)})
     if isinstance(getattr(type(value), "model_fields", None), dict):
         return _model(value, path | {id(value)})
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -800,7 +820,7 @@ class QWEDVerifiedAgent:
     ):
         self._client = QWEDClient(
             api_key=api_key or "",
-            base_url=base_url or "http://localhost:8000"
+            base_url=base_url or DEFAULT_BASE_URL
         )
         self.config = verification_config or VerificationConfig()
         if self.config.block_on_failure:
@@ -961,7 +981,7 @@ class QWEDVerifiedCrew:
         base_url: Optional[str] = None,
         **crew_kwargs
     ):
-        self._client = QWEDClient(api_key=api_key or "", base_url=base_url or "http://localhost:8000")
+        self._client = QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
         self.verified_agents = agents
         self.verify_final_output = verify_final_output
         if block_on_failure is None:
@@ -1102,7 +1122,7 @@ def verified_task(
             return output.upper()
     """
     def decorator(func: Callable) -> Callable:
-        client = QWEDClient(api_key=api_key or "", base_url=base_url or "http://localhost:8000")
+        client = QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
         
         def wrapper(output: str, *args, **kwargs):
             # Verify before processing
