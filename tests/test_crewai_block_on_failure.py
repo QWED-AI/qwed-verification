@@ -982,6 +982,37 @@ def test_fields_named_like_the_internal_wrapper_give_one_text():
     assert "2 + 2 = 5 (json)" in qc.structured_text(first)
 
 
+def test_a_set_a_serializer_writes_as_a_list_in_both_modes_gives_one_text():
+    from pydantic import BaseModel, field_serializer
+
+    class Inner(BaseModel):
+        tags: set
+
+        @field_serializer("tags")
+        def _tags(self, tags: set) -> list:
+            return [f"{tag} (serialized)" for tag in tags]
+
+    class Answer(BaseModel):
+        tags: set
+        inner: Inner
+        by_key: dict
+
+        @field_serializer("tags")
+        def _tags(self, tags: set) -> list:
+            return [f"{tag} (serialized)" for tag in tags]
+
+    def build(order):
+        answer = Answer(tags=set(), inner=Inner(tags=set()), by_key={None: Inner(tags=set())})
+        for tags in (answer.tags, answer.inner.tags, answer.by_key[None].tags):
+            tags.update(order)
+        return answer
+
+    first, second = build([1, 9]), build([9, 1])
+    assert first.model_dump() != second.model_dump()
+    assert qc.structured_text(first) == qc.structured_text(second)
+    assert '"1 (serialized)", "9 (serialized)"' in qc.structured_text(first)
+
+
 def test_the_integrations_agent_checks_a_json_dict_answer():
     # CrewAI's kickoff result has no json_dict today; one that does is read.
     agent = integrations_agent(ADMITTED)
