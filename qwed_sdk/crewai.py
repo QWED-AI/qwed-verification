@@ -20,6 +20,7 @@ import contextvars
 import dataclasses
 import inspect
 import json
+import operator
 import threading
 import warnings
 from typing import Any, Dict, List, Optional, Callable
@@ -310,10 +311,17 @@ def _model_fields(value: Any) -> Dict[str, Any]:
 
 
 def _dataclass_fields(value: Any) -> Dict[str, Any]:
-    # Not repr: a field declared with repr=False is left out of it.
-    if hasattr(value, "__dict__"):
-        return dict(vars(value))
-    return dataclasses.asdict(value)
+    """Every field of a dataclass instance. Not its repr, which leaves out
+    a field declared with repr=False; not vars alone, which misses a field
+    kept in slots or on the class; not asdict, which copies every value."""
+    data = dict(vars(value)) if hasattr(value, "__dict__") else {}
+    for item in dataclasses.fields(value):
+        try:
+            data[item.name] = operator.attrgetter(item.name)(value)
+        except AttributeError:
+            # A field with init=False and no default that was never set.
+            continue
+    return data
 
 
 def _mapping(value: Dict[Any, Any]) -> Any:

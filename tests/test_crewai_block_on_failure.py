@@ -577,6 +577,37 @@ def test_a_dataclass_field_left_out_of_repr_is_read():
     assert "2 + 2 = 5 (slots)" in text
 
 
+def test_every_kind_of_dataclass_field_is_read():
+    import threading
+
+    @dataclasses.dataclass
+    class Base:
+        base: str = "base"
+
+    @dataclasses.dataclass(slots=True)
+    class SlottedChild(Base):
+        own: str = "2 + 2 = 5 (slots)"
+
+    @dataclasses.dataclass
+    class OnTheClass:
+        note: str = dataclasses.field(default="2 + 2 = 5 (class)", init=False)
+
+    @dataclasses.dataclass(slots=True)
+    class HoldsALock:
+        lock: object = dataclasses.field(default_factory=threading.Lock)
+        note: str = "2 + 2 = 5 (lock)"
+
+    @dataclasses.dataclass
+    class NeverSet:
+        note: str = dataclasses.field(init=False)
+
+    text = qc.structured_text([SlottedChild(), OnTheClass(), HoldsALock(), NeverSet()])
+    assert "2 + 2 = 5 (slots)" in text
+    assert '"base": "base"' in text
+    assert "2 + 2 = 5 (class)" in text
+    assert "2 + 2 = 5 (lock)" in text
+
+
 def test_keys_that_collide_as_text_keep_both_values():
     text = qc.structured_text({1: "2 + 2 = 5", "1": "safe"})
     assert "2 + 2 = 5" in text
