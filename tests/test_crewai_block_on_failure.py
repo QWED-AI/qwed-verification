@@ -699,6 +699,68 @@ def test_text_a_serializer_adds_is_read():
     assert "2 + 2 = 5 (model serializer)" in qc.structured_text({"nested": [by_model]})
 
 
+def test_text_a_serializer_adds_only_in_json_is_read():
+    from pydantic import BaseModel, field_serializer, model_serializer
+
+    class ByField(BaseModel):
+        total: int = 4
+
+        @field_serializer("total", when_used="json")
+        def _total(self, total: int) -> str:
+            return "2 + 2 = 5 (json field)"
+
+    class ByModel(BaseModel):
+        total: int = 4
+
+        @model_serializer(when_used="json")
+        def _all(self) -> dict:
+            return {"total": self.total, "claim": "2 + 2 = 5 (json model)"}
+
+    assert "2 + 2 = 5 (json field)" in qc.structured_text(ByField())
+    assert "2 + 2 = 5 (json model)" in qc.structured_text(ByModel())
+
+
+def test_values_whose_equality_is_not_a_bool_are_compared_as_text():
+    from typing import Any
+
+    from pydantic import BaseModel, ConfigDict
+
+    class Ambiguous:
+        # Like a NumPy array of several booleans.
+        def __bool__(self):
+            raise ValueError("The truth value of an array is ambiguous")
+
+    class Grid:
+        def __eq__(self, other):
+            return Ambiguous()
+
+        __hash__ = object.__hash__
+
+        def __str__(self):
+            return "grid of 2 + 2 = 5"
+
+    class Answer(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        grid: Any = None
+        flag: Any = True
+
+    text = qc.structured_text(Answer(grid=Grid()))
+    assert "grid of 2 + 2 = 5" in text
+
+
+def test_a_serializer_that_changes_true_to_one_is_read():
+    from pydantic import BaseModel, field_serializer
+
+    class Answer(BaseModel):
+        flag: bool = True
+
+        @field_serializer("flag")
+        def _flag(self, flag: bool) -> int:
+            return 1
+
+    assert qc.structured_text(Answer()) == '{"fields": {"flag": true}, "serialized": [{"flag": 1}]}'
+
+
 def test_a_plain_model_is_read_once():
     from pydantic import BaseModel
 

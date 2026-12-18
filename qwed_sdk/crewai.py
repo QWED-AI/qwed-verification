@@ -319,21 +319,25 @@ def _dataclass_fields(value: Any) -> Dict[str, Any]:
 
 
 _CYCLE = "<cycle>"
-_NOT_SERIALIZED = object()
 
 
-def _serialized(value: Any) -> Any:
-    """What the model gives when serialized, which a field_serializer or
-    model_serializer can change or add to."""
+def _serialized(value: Any) -> List[Any]:
+    """What the model gives when serialized, in Python and in JSON mode: a
+    field_serializer or model_serializer can change or add to it, in one
+    mode only (when_used="json")."""
     dump = getattr(value, "model_dump", None)
     if not callable(dump):
-        return _NOT_SERIALIZED
-    try:
-        return dump(mode="python")
-    except ValueError:
-        # Pydantic refuses to serialize a model that contains itself; then
-        # no caller can serialize it either, and its fields are read.
-        return _NOT_SERIALIZED
+        return []
+    forms = []
+    for mode in ("python", "json"):
+        try:
+            forms.append(dump(mode=mode))
+        except ValueError:
+            # Pydantic refuses to serialize a model that contains itself (or
+            # a value JSON cannot hold); no caller can serialize it that way
+            # either, and its fields are read.
+            continue
+    return forms
 
 
 def _covered(serialized: Any, read: Any) -> bool:
@@ -345,23 +349,26 @@ def _covered(serialized: Any, read: Any) -> bool:
     if isinstance(serialized, list):
         return (isinstance(read, list) and len(serialized) == len(read)
                 and all(_covered(a, b) for a, b in zip(serialized, read)))
-    return serialized == read
+    # Compared as the text that is checked: == can return something other
+    # than a bool (an array), and 1 == True although the texts differ.
+    return _canonical(serialized) == _canonical(read)
 
 
 def _model(value: Any, path: frozenset) -> Any:
     read = _mapping(_model_fields(value), path)
-    serialized = _serialized(value)
-    if serialized is _NOT_SERIALIZED:
-        return read
-    serialized = _every_field(serialized, path)
     # A RootModel serializes to its root value alone.
     if getattr(type(value), "__pydantic_root_model__", False) and isinstance(read, dict):
-        covered = _covered(serialized, read.get("root"))
+        target = read.get("root")
     else:
-        covered = _covered(serialized, read)
-    if covered:
+        target = read
+    extra: Dict[str, Any] = {}
+    for form in _serialized(value):
+        form = _every_field(form, path)
+        if not _covered(form, target):
+            extra.setdefault(_canonical(form), form)
+    if not extra:
         return read
-    return {"fields": read, "serialized": serialized}
+    return {"fields": read, "serialized": list(extra.values())}
 
 
 def _mapping(value: Dict[Any, Any], path: frozenset) -> Any:
