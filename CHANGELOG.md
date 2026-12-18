@@ -104,10 +104,11 @@ opens from then.
     be checked: the output blocks with `UNVERIFIABLE` or `ERROR`, the
     original error on the exception chain (`UnreadableOutput`). A task with `output_pydantic` or `output_json` whose
     agent returns text blocks, since the task makes that value after the
-    check. A set gives one text in every process; a list a serializer
-    returns keeps its order, which is the order the caller gets, also
-    when the serializer runs in JSON mode only (`when_used="json"`), is
-    attached to an item type, or writes under an alias. The original
+    check. A set gives one text in every process. What a serializer
+    returns keeps its order, which is the order the caller gets, in any
+    mode (a serializer can read the mode), wherever it is attached (an
+    item type too) and under an alias; so a set a serializer returns may
+    give a different text in another process. The original
     value is handed on. A computed field or serializer is read while the
     output is checked, and more than once (a computed field when the
     fields are read and in each serialization mode, a serializer in each

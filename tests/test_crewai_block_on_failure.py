@@ -1062,7 +1062,9 @@ def test_a_set_in_two_orders_gives_one_text_and_a_serializer_list_its_own_order(
         assert json.dumps(delivered) in qc.structured_text(answer)
 
 
-def test_a_set_under_a_key_a_serializer_renames_gives_one_text():
+def test_what_a_model_serializer_writes_is_checked_as_delivered():
+    # A serializer can read the mode, so its JSON list keeps the order the
+    # caller gets, also when it came from a set.
     from pydantic import BaseModel, model_serializer
 
     class Answer(BaseModel):
@@ -1075,9 +1077,10 @@ def test_a_set_under_a_key_a_serializer_renames_gives_one_text():
     first, second = Answer(tags=set()), Answer(tags=set())
     first.tags.update([1, 9])
     second.tags.update([9, 1])
-    assert first.model_dump(mode="json") != second.model_dump(mode="json")
-    assert qc.structured_text(first) == qc.structured_text(second)
-    assert "2 + 2 = 5" in qc.structured_text(first)
+    for answer in (first, second):
+        delivered = answer.model_dump(mode="json")
+        assert json.dumps(delivered["labels"]) in qc.structured_text(answer)
+        assert "2 + 2 = 5" in qc.structured_text(answer)
 
 
 def test_a_list_under_a_key_a_json_only_serializer_adds_keeps_its_order():
@@ -1145,6 +1148,48 @@ def test_a_set_beside_an_item_with_a_serializer_is_still_sorted():
     assert qc.structured_text(first) == qc.structured_text(second)
     assert '["2 + 2 = 5!", [1, 9]]' in qc.structured_text(first)
     assert '["deny", "approve"]' in qc.structured_text(first)
+
+
+def _by_mode(tags, info):
+    # A set in Python mode, an ordered list in JSON mode.
+    return set(tags) if info.mode == "python" else ["deny", "approve"]
+
+
+def _mode_aware():
+    from pydantic import BaseModel, PlainSerializer, field_serializer
+
+    class ByAnnotation(BaseModel):
+        tags: Annotated[set, PlainSerializer(_by_mode)]
+
+    class ByDecorator(BaseModel):
+        tags: set
+
+        @field_serializer("tags")
+        def _tags(self, tags, info):
+            return _by_mode(tags, info)
+
+    return [ByAnnotation(tags={"approve", "deny"}), ByDecorator(tags={"approve", "deny"})]
+
+
+@pytest.mark.parametrize("answer", _mode_aware(), ids=["annotation", "decorator"])
+def test_a_serializer_that_reads_the_mode_keeps_its_json_order(answer):
+    assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
+    assert '["deny", "approve"]' in qc.structured_text(answer)
+
+
+def test_a_set_under_keys_that_are_not_text_beside_a_serializer_is_sorted():
+    from pydantic import BaseModel, PlainSerializer
+
+    class Answer(BaseModel):
+        by: dict[int, tuple[Annotated[str, PlainSerializer(lambda text: f"{text}!")], set]]
+
+    def build(order):
+        tags = set()
+        tags.update(order)
+        return Answer(by={1: ("2 + 2 = 5", tags)})
+
+    assert qc.structured_text(build([1, 9])) == qc.structured_text(build([9, 1]))
+    assert '"2 + 2 = 5!", [1, 9]' in qc.structured_text(build([9, 1]))
 
 
 def test_a_key_no_field_holds_is_matched_with_the_python_form():

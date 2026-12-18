@@ -468,23 +468,18 @@ def _aligned(form: Any, source: Any) -> Any:
 
 
 # How the JSON form under a key is matched. A list is sorted only where it
-# is known that JSON mode made it from a set: anywhere a serializer may
-# have made it, it keeps its order, which is the order the caller gets.
+# is known that JSON mode made it from a set. Whatever a serializer
+# returns keeps its order, which is the order the caller gets: in any
+# mode, since a serializer can read info.mode and return a set in Python
+# mode and an ordered list in JSON mode.
 _PLAIN = "plain"  # no serializer: matched with the instance
-_BOTH = "both"    # a serializer that runs in both modes: with the Python form
-_KEEP = "keep"    # a JSON-only serializer, or one that cannot be placed: as is
+_KEEP = "keep"    # a serializer, or a key that cannot be placed: as is
 _TYPED = "typed"  # a serializer inside the field's type: walked by that type
-_JSON_ONLY = ("json", "json-unless-none")
 _SERIALIZER_TYPES = ("PlainSerializer", "WrapSerializer")
 
 
-def _when(info: Any) -> str:
-    # pydantic has no serializer that runs in Python mode only.
-    return _KEEP if getattr(info, "when_used", "always") in _JSON_ONLY else _BOTH
-
-
 def _stricter(first: Optional[str], second: str) -> str:
-    order = (None, _PLAIN, _TYPED, _BOTH, _KEEP)
+    order = (None, _PLAIN, _TYPED, _KEEP)
     return first if order.index(first) > order.index(second) else second
 
 
@@ -512,12 +507,8 @@ def _declared(cls: type) -> Dict[str, Any]:
 
 
 def _serializers_mode(metadata: Any) -> Optional[str]:
-    """The mode of the serializers among a type's metadata, or None."""
-    mode = None
-    for meta in metadata:
-        if type(meta).__name__ in _SERIALIZER_TYPES:
-            mode = _stricter(mode, _when(meta))
-    return mode
+    """_KEEP when a serializer is among a type's metadata, else None."""
+    return _KEEP if any(type(meta).__name__ in _SERIALIZER_TYPES for meta in metadata) else None
 
 
 def _field_mode(info: Any, decorated: Optional[str]) -> tuple:
@@ -537,11 +528,8 @@ def _field_mode(info: Any, decorated: Optional[str]) -> tuple:
 
 
 def _aligned_annotated(form: Any, value: Any, python: Any, annotation: Any) -> Any:
-    mode = _serializers_mode(annotation.__metadata__)
-    if mode == _KEEP:
+    if _serializers_mode(annotation.__metadata__) == _KEEP:
         return form
-    if mode == _BOTH:
-        return _aligned(form, python)
     return _aligned_typed(form, value, python, typing.get_args(annotation)[0])
 
 
@@ -566,11 +554,19 @@ def _aligned_typed_items(form: Any, value: Any, python: Any, annotation: Any, or
     return [_aligned_typed(*parts) for parts in zip(form, value, pythons, types)]
 
 
-def _aligned_typed_mapping(form: Dict[str, Any], value: Dict[str, Any], python: Any, annotation: Any) -> Any:
+def _aligned_typed_mapping(form: Dict[str, Any], value: Dict[Any, Any], python: Any, annotation: Any) -> Any:
     item_type = typing.get_args(annotation)[1]
     python = python if isinstance(python, dict) else {}
-    return {key: _aligned_typed(item, value[key], python.get(key), item_type) if key in value else item
-            for key, item in form.items()}
+    if all(isinstance(key, str) for key in value):
+        return {key: _aligned_typed(item, value[key], python.get(key), item_type) if key in value else item
+                for key, item in form.items()}
+    if len(form) != len(value):
+        return form
+    # Keys that are not text: pydantic writes them its own way, in the
+    # mapping's order, so they are paired by position.
+    pythons = python.values() if len(python) == len(value) else [None] * len(value)
+    return {key: _aligned_typed(item, other, other_python, item_type)
+            for (key, item), other, other_python in zip(form.items(), value.values(), pythons)}
 
 
 def _aligned_typed(form: Any, value: Any, python: Any, annotation: Any) -> Any:
@@ -587,25 +583,23 @@ def _aligned_typed(form: Any, value: Any, python: Any, annotation: Any) -> Any:
         return sorted(form, key=_canonical)
     if origin in (list, tuple) and isinstance(form, list) and isinstance(value, (list, tuple)):
         return _aligned_typed_items(form, value, python, annotation, origin)
-    if origin is dict and isinstance(form, dict) and isinstance(value, dict) and all(isinstance(k, str) for k in value):
+    if origin is dict and isinstance(form, dict) and isinstance(value, dict):
         return _aligned_typed_mapping(form, value, python, annotation)
     return form
 
 
 @functools.lru_cache(maxsize=512)
 def _key_plan(cls: type) -> tuple:
-    """How each key of a class's JSON form is matched, and the model
-    serializer's mode (None, _BOTH or _KEEP). A key is the field's name or
+    """How each key of a class's JSON form is matched, and whether a model
+    serializer writes it (_KEEP, else None). A key is the field's name or
     its alias; a key two fields could have written cannot be placed."""
     decorators = getattr(cls, "__pydantic_decorators__", None)
     declared = _declared(cls)
-    model_mode = None
-    for item in getattr(decorators, "model_serializers", {}).values():
-        model_mode = _stricter(model_mode, _when(item.info))
+    model_mode = _KEEP if getattr(decorators, "model_serializers", None) else None
     decorated: Dict[str, str] = {}
     for item in getattr(decorators, "field_serializers", {}).values():
         for name in (declared if "*" in item.info.fields else item.info.fields):
-            decorated[name] = _stricter(decorated.get(name), _when(item.info))
+            decorated[name] = _KEEP
     claims: Dict[str, List[tuple]] = {}
     for name, info in declared.items():
         mode = _field_mode(info, decorated.get(name))
@@ -620,7 +614,7 @@ def _aligned_entry(item: Any, entry: tuple, fields: Dict[str, Any], python: Any)
     name, mode, annotation = entry
     if mode == _KEEP:
         return item
-    if mode == _BOTH or name not in fields:
+    if name not in fields:
         # Matched with the Python form, which keeps a set a set.
         return _aligned(item, python)
     if mode == _TYPED:
@@ -633,8 +627,6 @@ def _aligned_model(form: Any, value: Any, python: Any) -> Any:
     model_mode, plan = _key_plan(cls)
     if model_mode == _KEEP:
         return form
-    if model_mode == _BOTH:
-        return _aligned(form, python)
     fields = _model_fields(value) if isinstance(getattr(cls, "model_fields", None), dict) else _dataclass_fields(value)
     if getattr(cls, "__pydantic_root_model__", False):
         return _aligned_entry(form, plan.get("root", ("root", _PLAIN, None)), fields, python)
@@ -663,11 +655,9 @@ def _aligned_json_mapping(form: Any, value: Dict[Any, Any], python: Dict[Any, An
 
 def _aligned_json(form: Any, value: Any, python: Any) -> Any:
     """The JSON form of a value, matched with the instance and with its
-    Python form, so that a list JSON mode made from a set is sorted. A list
-    a serializer may have made keeps its order: what a JSON-only serializer
-    returns, or one attached to an item type, is kept as it is; what a
-    serializer returns in both modes is matched with the Python form,
-    which keeps a set a set."""
+    Python form, so that a list JSON mode made from a set is sorted. What
+    a serializer returns, in any mode and wherever it is attached, keeps
+    its order: it is the order the caller gets."""
     if isinstance(value, enum.Enum):
         return _aligned_json(form, value.value, python)
     cls = type(value)
