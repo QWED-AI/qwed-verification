@@ -293,20 +293,14 @@ def _output_text(result: Any) -> str:
 
 
 def _model_fields(value: Any) -> Dict[str, Any]:
-    """Every field of a pydantic model: the declared ones, from the
-    instance (a field declared with exclude=True too, which model_dump
-    leaves out), the extra ones (extra="allow"), and the computed ones,
-    which model_dump adds."""
+    """Every field of a pydantic model, read from the instance and not
+    from model_dump, which leaves out a field declared with exclude=True,
+    in this model or in one nested in it: the declared ones (a RootModel's
+    as "root"), the extra ones (extra="allow") and the computed ones."""
     data = dict(vars(value))
     data.update(getattr(value, "__pydantic_extra__", None) or {})
-    dump = getattr(value, "model_dump", None)
-    if callable(dump):
-        dumped = dump(mode="python")
-        # A RootModel dumps its root value, which is not a dict; that value
-        # is already in the instance as "root".
-        if isinstance(dumped, dict):
-            for name, item in dumped.items():
-                data.setdefault(name, item)
+    for name in getattr(type(value), "model_computed_fields", None) or {}:
+        data.setdefault(name, operator.attrgetter(name)(value))
     return data
 
 
@@ -324,28 +318,38 @@ def _dataclass_fields(value: Any) -> Dict[str, Any]:
     return data
 
 
-def _mapping(value: Dict[Any, Any]) -> Any:
+_CYCLE = "<cycle>"
+
+
+def _mapping(value: Dict[Any, Any], path: frozenset) -> Any:
     if all(isinstance(key, str) for key in value):
-        return {key: _every_field(item) for key, item in value.items()}
+        return {key: _every_field(item, path) for key, item in value.items()}
     # Keys of other types are kept as pairs: 1 and "1" would collide as
     # text, and one value would not be checked.
-    return [[_every_field(key), _every_field(item)] for key, item in value.items()]
+    return [[_every_field(key, path), _every_field(item, path)] for key, item in value.items()]
 
 
-def _every_field(value: Any) -> Any:
-    """A structured value as plain data, with every field of it."""
+def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
+    """A structured value as plain data, with every field of it. A value
+    that contains itself is read once; the inner reference becomes a
+    marker instead of recursing without end."""
+    if isinstance(value, (str, bytes, int, float, bool)) or value is None:
+        return value
+    if id(value) in path:
+        return _CYCLE
+    path = path | {id(value)}
     if isinstance(getattr(type(value), "model_fields", None), dict):
-        return _mapping(_model_fields(value))
+        return _mapping(_model_fields(value), path)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _mapping(_dataclass_fields(value))
+        return _mapping(_dataclass_fields(value), path)
     if isinstance(value, dict):
-        return _mapping(value)
+        return _mapping(value, path)
     if isinstance(value, (set, frozenset)):
-        # A set's order follows the hash seed; the same set gives the same
-        # text in every process.
-        return sorted((_every_field(item) for item in value), key=_canonical)
+        # A set's order follows the hash seed and the order items went in;
+        # the same set gives the same text in every process.
+        return sorted((_every_field(item, path) for item in value), key=_canonical)
     if isinstance(value, (list, tuple)):
-        return [_every_field(item) for item in value]
+        return [_every_field(item, path) for item in value]
     return value
 
 

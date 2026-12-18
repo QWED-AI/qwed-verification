@@ -608,20 +608,65 @@ def test_every_kind_of_dataclass_field_is_read():
     assert "2 + 2 = 5 (lock)" in text
 
 
-def test_a_set_gives_the_same_text_under_any_hash_seed():
-    import subprocess
-    import sys
+def test_a_set_gives_the_same_text_in_any_order():
+    # 1 and 9 share a slot in a small set, so the order they went in
+    # decides the order they come out.
+    first, second = frozenset([1, 9]), frozenset([9, 1])
+    assert list(first) != list(second)
+    assert qc.structured_text({"tags": first}) == qc.structured_text({"tags": second}) == '{"tags": [1, 9]}'
+    assert qc.structured_text({"list": ["b", "a"]}) == '{"list": ["b", "a"]}'
 
-    probe = (
-        "from qwed_sdk.crewai import structured_text; "
-        "print(structured_text({'tags': frozenset({'alpha', 'beta', 'gamma', 'delta', 'epsilon'}), 'list': ['b', 'a']}))"
-    )
-    texts = {
-        subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,
-                       env={**os.environ, "PYTHONHASHSEED": seed}).stdout.strip()
-        for seed in ("1", "2", "3")
-    }
-    assert texts == {'{"list": ["b", "a"], "tags": ["alpha", "beta", "delta", "epsilon", "gamma"]}'}
+
+def test_an_excluded_field_in_a_computed_model_is_read():
+    from pydantic import BaseModel, Field, computed_field
+
+    class Detail(BaseModel):
+        note: str = Field(default="2 + 2 = 5 (excluded)", exclude=True)
+
+    class Answer(BaseModel):
+        total: int = 4
+
+        @computed_field
+        @property
+        def detail(self) -> Detail:
+            return Detail()
+
+    assert "2 + 2 = 5 (excluded)" in qc.structured_text(Answer())
+
+
+def test_a_value_that_contains_itself_is_read_once():
+    from pydantic import BaseModel
+
+    class Node(BaseModel):
+        note: str = "2 + 2 = 5 (model)"
+        items: list = []
+
+    loop = ["2 + 2 = 5 (list)"]
+    loop.append(loop)
+    mapping = {"note": "2 + 2 = 5 (dict)"}
+    mapping["self"] = mapping
+    node = Node()
+    node.items.append(node)
+    shared = ["same"]
+    text = qc.structured_text({"loop": loop, "mapping": mapping, "node": node, "a": shared, "b": shared})
+    for where in ("list", "dict", "model"):
+        assert f"2 + 2 = 5 ({where})" in text
+    assert text.count('"<cycle>"') == 3
+    assert text.count('"same"') == 2
+
+
+def test_verified_task_with_a_value_that_contains_itself_still_checks(monkeypatch):
+    from pydantic import BaseModel
+
+    class Node(BaseModel):
+        note: str = "2 + 2 = 5"
+        items: list = []
+
+    node = Node()
+    node.items.append(node)
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: refuse_the_false_sum(text))
+    with pytest.raises(QWEDVerificationBlocked):
+        qc.verified_task(block_on_failure=True)(lambda output: None)(_Output("4", pydantic=node))
 
 
 def test_keys_that_collide_as_text_keep_both_values():
