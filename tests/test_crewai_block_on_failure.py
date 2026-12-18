@@ -1306,7 +1306,9 @@ def test_an_alias_with_unhashable_metadata_is_read():
     assert qc.structured_text(Answer()) == '{"total": 5}'
 
 
-def test_a_generic_alias_that_holds_itself_is_read():
+def test_a_generic_alias_met_again_keeps_its_order():
+    # Each expansion of a generic alias is a new object, so only its origin
+    # shows that it was met before; met again, it keeps its order.
     from typing import TypeVar, Union
 
     from pydantic import BaseModel
@@ -1315,10 +1317,12 @@ def test_a_generic_alias_that_holds_itself_is_read():
     T = TypeVar("T")
     Tree = TypeAliasType("Tree", Union[T, list["Tree[T]"]], type_params=(T,))
 
+    assert qc._holds_serializer(Tree[int], frozenset({id(Tree)})) is True
+    assert qc._holds_serializer(Tree[int]) is False
+
     class Answer(BaseModel):
         tree: Tree[int] = [1, [2, 3]]
 
-    assert qc._holds_serializer(Answer.model_fields["tree"].annotation) in (True, False)
     assert '"tree": [1, [2, 3]]' in qc.structured_text(Answer())
 
 
