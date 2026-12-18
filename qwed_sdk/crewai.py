@@ -402,9 +402,9 @@ def _covered(serialized: Any, read: Any) -> bool:
     if isinstance(serialized, list):
         if not isinstance(read, list) or len(serialized) != len(read):
             return False
-        if isinstance(read, _Unordered):
-            # A set serialized in JSON mode is a list in the set's order.
-            return sorted(map(_canonical, serialized)) == sorted(map(_canonical, read))
+        # In order, also against a set's sorted items: a list JSON mode
+        # makes from a set is sorted by now, and one a serializer returns
+        # keeps the order the caller gets, so it is checked in that order.
         return all(_covered(a, b) for a, b in zip(serialized, read))
     # Compared as the text that is checked: == can return something other
     # than a bool, and 1 == True although the texts differ.
@@ -427,10 +427,9 @@ def _source_value(source: Any) -> Any:
 
 def _aligned_mapping(form: Dict[str, Any], source: Dict[Any, Any]) -> Dict[str, Any]:
     if all(isinstance(key, str) for key in source):
-        # A key the source does not have (a serializer renamed it in JSON
-        # mode only) keeps its list as serialized: a list with a set's
-        # items may still be in an order that means something (a ranking),
-        # so it is checked in the order the caller gets.
+        # A key the Python form does not have (a serializer added it in
+        # JSON mode only) keeps its list as serialized: nothing ties it to
+        # a set, and its order may mean something (a ranking).
         return {key: _aligned(item, source.get(key)) for key, item in form.items()}
     if len(form) != len(source):
         return form
@@ -447,11 +446,12 @@ def _aligned_pair(entry: Any, source: Any) -> Any:
 
 
 def _aligned(form: Any, source: Any) -> Any:
-    """A serialized form, with each list made from a set sorted, so that it
-    gives the same text in every process: JSON mode writes a set as a list,
-    and so may a serializer, in both modes, in the set's order. The form is
-    matched with what it was made from: a model or dataclass by its fields,
-    a mapping by key, or by position when its keys are not text."""
+    """The JSON form of a model, with each list JSON mode made from a set
+    sorted, so that it gives the same text in every process. It is matched
+    with the Python form, which keeps a set a set: a mapping by key, or by
+    position when its keys are not text. A list that is a list in the
+    Python form too came from a serializer, and keeps its order, which may
+    mean something; the caller gets it in that order."""
     source = _source_value(source)
     if isinstance(source, (set, frozenset)) and isinstance(form, list):
         return sorted(form, key=_canonical)
@@ -474,9 +474,10 @@ def _model(value: Any, path: frozenset) -> Any:
     extra: Dict[str, Any] = {}
     forms = _serialized(value)
     for form in forms:
-        # Matched with the instance, then, for the JSON form, with the
-        # Python form, which keeps a set under a key a serializer renamed.
-        plain = _aligned(_every_field(form, path), value)
+        # The Python form keeps a set a set, which _every_field sorts. A
+        # list in it, under a set field too, came from a serializer and
+        # keeps its order. The JSON form is matched with the Python form.
+        plain = _every_field(form, path)
         if form is not forms[0]:
             plain = _aligned(plain, forms[0])
         if not _covered(plain, target):
@@ -1030,7 +1031,7 @@ class QWEDVerifiedCrew:
         base_url: Optional[str] = None,
         **crew_kwargs
     ):
-        self._client = QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
+        self._client = self._final_output_client(agents, api_key, base_url)
         self.verified_agents = agents
         self.verify_final_output = verify_final_output
         if block_on_failure is None:
@@ -1053,6 +1054,18 @@ class QWEDVerifiedCrew:
         else:
             self.crew = None
     
+    @staticmethod
+    def _final_output_client(agents: List[Any], api_key: Optional[str], base_url: Optional[str]) -> Any:
+        """The client that checks the final output. Given neither api_key
+        nor base_url, the crew uses the server and key its agents use, when
+        they all use one; else the default server."""
+        if api_key is None and base_url is None:
+            clients = [getattr(agent, "_client", None) for agent in agents]
+            servers = {(getattr(c, "base_url", None), getattr(c, "api_key", None)) for c in clients}
+            if len(servers) == 1:
+                base_url, api_key = servers.pop()
+        return QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
+
     def kickoff(self, **kwargs) -> "CrewVerifiedResult":
         """Execute the crew with verification."""
         if not self.crew:

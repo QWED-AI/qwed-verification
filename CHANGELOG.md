@@ -102,12 +102,18 @@ opens from then.
     be checked: the output blocks with `UNVERIFIABLE` or `ERROR`, the
     original error on the exception chain (`UnreadableOutput`). A task with `output_pydantic` or `output_json` whose
     agent returns text blocks, since the task makes that value after the
-    check.
+    check. A set gives one text in every process; a list a serializer
+    returns keeps its order, which is the order the caller gets. The
+    original value is handed on, and a computed field or serializer is
+    read once, when it is checked: one that reads state that changes
+    later can give other text afterwards.
   - `QWEDVerifiedCrew(block_on_failure=...)` (by default on when an agent
     blocks) raises when QWED did not verify the crew's final output, and
     `verified_task(block_on_failure=True)` raises before the callback runs.
     Both take `base_url`, the QWED server (by default
-    `http://localhost:8000`), as the agent does.
+    `http://localhost:8000`), as the agent does. Given neither `base_url`
+    nor `api_key`, the crew checks its final output on the server and key
+    its agents use, when they all use one.
   - From CrewAI 1.5, whose `kickoff` gives the model tools of its own,
     the gate needs CrewAI's tool hooks; a release that should have them
     and does not is refused. Releases before 1.5 give the model only the

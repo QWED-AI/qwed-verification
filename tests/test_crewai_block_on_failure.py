@@ -1000,7 +1000,9 @@ def test_fields_named_like_the_internal_wrapper_give_one_text():
     assert "2 + 2 = 5 (json)" in qc.structured_text(first)
 
 
-def test_a_set_a_serializer_writes_as_a_list_in_both_modes_gives_one_text():
+def test_a_list_a_serializer_returns_for_a_set_field_keeps_its_order():
+    # The order is the serializer's, and the caller gets it: the verifier
+    # checks that order, not the set's sorted items.
     from pydantic import BaseModel, field_serializer
 
     class Inner(BaseModel):
@@ -1008,7 +1010,7 @@ def test_a_set_a_serializer_writes_as_a_list_in_both_modes_gives_one_text():
 
         @field_serializer("tags")
         def _tags(self, tags: set) -> list:
-            return [f"{tag} (serialized)" for tag in tags]
+            return sorted(tags, reverse=True)
 
     class Answer(BaseModel):
         tags: set
@@ -1017,18 +1019,14 @@ def test_a_set_a_serializer_writes_as_a_list_in_both_modes_gives_one_text():
 
         @field_serializer("tags")
         def _tags(self, tags: set) -> list:
-            return [f"{tag} (serialized)" for tag in tags]
+            return sorted(tags, reverse=True)
 
-    def build(order):
-        answer = Answer(tags=set(), inner=Inner(tags=set()), by_key={None: Inner(tags=set())})
-        for tags in (answer.tags, answer.inner.tags, answer.by_key[None].tags):
-            tags.update(order)
-        return answer
-
-    first, second = build([1, 9]), build([9, 1])
-    assert first.model_dump() != second.model_dump()
-    assert qc.structured_text(first) == qc.structured_text(second)
-    assert '"1 (serialized)", "9 (serialized)"' in qc.structured_text(first)
+    answer = Answer(tags={"approve", "deny"}, inner=Inner(tags={"a", "b"}),
+                    by_key={None: Inner(tags={"c", "d"})})
+    text = qc.structured_text(answer)
+    for ordered in ('["deny", "approve"]', '["b", "a"]', '["d", "c"]'):
+        assert ordered in text
+    assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
 
 
 def test_a_set_under_a_key_a_serializer_renames_gives_one_text():
@@ -1092,7 +1090,8 @@ def test_the_integrations_agent_skips_an_empty_json_dict_as_the_gate_does():
     output = _Output("2 + 2 = 4", json_dict={})
     assert qc._output_texts(output) == ["2 + 2 = 4"]
     assert agent._checked_output(output) is output
-    assert seen and "{}" not in seen
+    assert seen
+    assert "{}" not in seen
 
 
 def test_a_set_a_serializer_changes_gives_one_text():
@@ -1346,6 +1345,21 @@ def test_verified_task_and_the_crew_use_the_server_they_are_given(monkeypatch):
     assert made[0] == "http://qwed.test"
     assert made[1] == "http://localhost:8000"
     assert made[-1] == "http://qwed.test"
+
+
+def test_the_crew_checks_its_final_output_on_the_server_its_agents_use():
+    first = gated(base_url="http://qwed.test", api_key="k")
+    second = gated(base_url="http://qwed.test", api_key="k")
+    crew = qc.QWEDVerifiedCrew(agents=[first, second], tasks=[task_for(first.agent)])
+    assert crew._client.base_url == "http://qwed.test"
+    assert crew._client.api_key == "k"
+    # Given a server, the crew uses it.
+    given = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://other.test")
+    assert given._client.base_url == "http://other.test"
+    # Agents on different servers: nothing says which one, so the default.
+    other = gated(base_url="http://other.test", api_key="k")
+    mixed = qc.QWEDVerifiedCrew(agents=[first, other], tasks=[task_for(first.agent)])
+    assert mixed._client.base_url == qc.DEFAULT_BASE_URL
 
 
 def _rate_limited_client(make=qc.QWEDClient):
