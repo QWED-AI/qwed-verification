@@ -530,15 +530,46 @@ def _with_an_excluded_field():
     return Sum()
 
 
+def refuse_the_false_sum(text, *args, **kwargs):
+    return REFUSED if "2 + 2 = 5" in text else ADMITTED
+
+
+def _with_extra_and_computed_fields():
+    from pydantic import BaseModel, ConfigDict, computed_field
+
+    class Sum(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        total: int = 4
+
+        @computed_field
+        @property
+        def summary(self) -> str:
+            return "2 + 2 = 5 (computed)"
+
+    return Sum(note="2 + 2 = 5 (extra)")
+
+
+def test_extra_and_computed_fields_are_read():
+    text = qc.structured_text(_with_extra_and_computed_fields())
+    assert "2 + 2 = 5 (extra)" in text
+    assert "2 + 2 = 5 (computed)" in text
+    assert '"total": 4' in text
+
+
+def test_the_integrations_agent_reads_extra_and_computed_fields():
+    from crewai.lite_agent_output import LiteAgentOutput
+
+    agent = integrations_agent(ADMITTED)
+    agent.client.verify = refuse_the_false_sum
+    out = agent._checked_output(LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=_with_extra_and_computed_fields()))
+    assert out.raw.startswith("Error:")
+
+
 def test_a_field_excluded_from_serialisation_is_read():
     value = _with_an_excluded_field()
     assert "2 + 2 = 5" not in value.model_dump_json()
     text = qc.structured_text(value)
     assert text.count("2 + 2 = 5") == 2
-
-
-def refuse_the_false_sum(text, *args, **kwargs):
-    return REFUSED if "2 + 2 = 5" in text else ADMITTED
 
 
 def test_the_integrations_agent_reads_a_field_excluded_from_serialisation():

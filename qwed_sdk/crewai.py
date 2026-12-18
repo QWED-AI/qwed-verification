@@ -290,13 +290,24 @@ def _output_text(result: Any) -> str:
     return str(result)
 
 
+def _model_fields(value: Any) -> Dict[str, Any]:
+    """Every field of a pydantic model: the declared ones, from the
+    instance (a field declared with exclude=True too, which model_dump
+    leaves out), the extra ones (extra="allow"), and the computed ones,
+    which model_dump adds."""
+    data = dict(vars(value))
+    data.update(getattr(value, "__pydantic_extra__", None) or {})
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        for name, item in dump(mode="python").items():
+            data.setdefault(name, item)
+    return data
+
+
 def _every_field(value: Any) -> Any:
-    """A structured value as plain data, with every field: model_dump
-    leaves out a field declared with exclude=True, which may still hold
-    text."""
-    fields = getattr(type(value), "model_fields", None)
-    if isinstance(fields, dict):
-        return {name: _every_field(getattr(value, name, None)) for name in fields}
+    """A structured value as plain data, with every field of it."""
+    if isinstance(getattr(type(value), "model_fields", None), dict):
+        return {str(name): _every_field(item) for name, item in _model_fields(value).items()}
     if isinstance(value, dict):
         return {str(key): _every_field(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set)):
