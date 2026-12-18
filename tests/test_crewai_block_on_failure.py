@@ -1230,6 +1230,45 @@ def test_a_set_beside_a_serializer_in_a_generic_alias_is_sorted():
     assert '["2 + 2 = 5!", [1, 9]]' in qc.structured_text(build([9, 1]))
 
 
+def test_a_literal_that_holds_none_is_read():
+    from typing import Literal
+
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        status: Literal["ok", None] = "ok"
+        tags: set = {"b", "a"}
+
+    assert '"status": "ok"' in qc.structured_text(Answer())
+
+
+def test_a_generic_alias_puts_each_argument_at_its_declared_parameter():
+    # The body takes U before T; the alias declares T before U.
+    from typing import TypeVar
+
+    from pydantic import BaseModel, PlainSerializer, SerializationInfo
+    from typing_extensions import TypeAliasType
+
+    T, U = TypeVar("T"), TypeVar("U")
+    Pair = TypeAliasType("Pair", tuple[U, T], type_params=(T, U))
+
+    def by_mode(tags, info: SerializationInfo):
+        return set(tags) if info.mode == "python" else ["deny", "approve"]
+
+    Ranked = Annotated[set, PlainSerializer(by_mode)]
+
+    class Answer(BaseModel):
+        pair: Pair[Ranked, set]
+
+    tags = set()
+    tags.update([9, 1])
+    answer = Answer(pair=(tags, {"approve", "deny"}))
+    assert answer.model_dump(mode="json")["pair"][1] == ["deny", "approve"]
+    serialized = json.loads(qc.structured_text(answer))["serialized"]
+    assert any(form["pair"][1] == ["deny", "approve"] for form in serialized)
+    assert qc._alias_body(Pair[int]) is qc._UNRESOLVED
+
+
 @pytest.mark.parametrize("answer", _mode_aware(), ids=["annotation", "decorator"])
 def test_a_serializer_that_reads_the_mode_keeps_its_json_order(answer):
     assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]

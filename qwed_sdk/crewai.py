@@ -498,20 +498,32 @@ def _stricter(first: Optional[str], second: str) -> str:
     return first if order.index(first) > order.index(second) else second
 
 
+# A generic type alias whose arguments cannot be put in its body.
+_UNRESOLVED = object()
+
+
 def _alias_body(annotation: Any) -> Any:
     """The type a type alias (type X = ..., TypeAliasType) stands for; a
-    generic alias (X[int]) by its body with the arguments put in, or None
-    when they cannot be."""
+    generic alias (X[int]) by its body with each declared parameter
+    replaced by its argument, or _UNRESOLVED when that cannot be done."""
     origin = typing.get_origin(annotation)
     if type(origin).__name__ == "TypeAliasType":
-        body, params = origin.__value__, getattr(origin, "__type_params__", ())
-        args = typing.get_args(annotation)
+        body, params = origin.__value__, tuple(getattr(origin, "__type_params__", ()) or ())
         if not params:
             return body
+        args = typing.get_args(annotation)
+        # The body takes its parameters in the order they appear in it,
+        # which need not be the alias's declared order.
+        order = tuple(getattr(body, "__parameters__", ()) or ())
+        if len(args) != len(params) or not set(order) <= set(params):
+            return _UNRESOLVED
+        if not order:
+            return body
+        given = dict(zip(params, args))
         try:
-            return body[args if len(args) > 1 else args[0]]
-        except TypeError:
-            return None
+            return body[tuple(given[param] for param in order)]
+        except (TypeError, IndexError, KeyError):
+            return _UNRESOLVED
     if type(annotation).__name__ == "TypeAliasType":
         return annotation.__value__
     return annotation
@@ -525,7 +537,7 @@ def _holds_serializer(annotation: Any, seen: frozenset = frozenset()) -> bool:
     if id(annotation) in seen:
         return False
     body = _alias_body(annotation)
-    if body is None:
+    if body is _UNRESOLVED:
         # A generic alias whose arguments cannot be put in: its own
         # arguments may hold a serializer, so look at both.
         body = typing.get_origin(annotation).__value__
@@ -620,7 +632,7 @@ def _aligned_typed(form: Any, value: Any, python: Any, annotation: Any) -> Any:
     body = _alias_body(annotation)
     if body is not annotation:
         # A generic alias whose arguments cannot be put in keeps its order.
-        return form if body is None else _aligned_typed(form, value, python, body)
+        return form if body is _UNRESOLVED else _aligned_typed(form, value, python, body)
     origin = typing.get_origin(annotation)
     if origin is typing.Annotated:
         return _aligned_annotated(form, value, python, annotation)
