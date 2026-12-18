@@ -239,7 +239,9 @@ jobs:
             packages: "crewai==1.0.0"
             coverage: false
           - name: newest
-            packages: "--upgrade crewai"
+            # crewai 1.15.53 imports jinja2 (crewai.flow.visualization)
+            # without declaring it, so `import crewai` fails without it.
+            packages: "--upgrade crewai jinja2"
             coverage: true
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

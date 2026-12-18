@@ -514,9 +514,11 @@ def _filled_alias(origin: Any, args: tuple) -> Any:
     if len(args) != len(params) or not set(order) <= set(params):
         return _UNRESOLVED
     given = dict(zip(params, args))
-    if body in given:
-        # The body is one of the parameters itself (Identity[T] = T).
-        return given[body]
+    for param in params:
+        # By identity: the body need not be hashable (Annotated metadata).
+        if body is param:
+            # The body is one of the parameters itself (Identity[T] = T).
+            return given[param]
     try:
         return body[tuple(given[param] for param in order)] if order else body
     except (TypeError, IndexError, KeyError):
@@ -546,6 +548,13 @@ def _holds_serializer(annotation: Any, seen: frozenset = frozenset()) -> bool:
         return True
     if id(annotation) in seen:
         return False
+    origin = typing.get_origin(annotation)
+    if type(origin).__name__ == "TypeAliasType":
+        if id(origin) in seen:
+            # A generic alias that holds itself: each expansion is a new
+            # object, so it is not walked again; its order is kept.
+            return True
+        seen = seen | {id(origin)}
     body = _alias_body(annotation)
     if body is _UNRESOLVED:
         # A generic alias whose arguments cannot be put in: its own

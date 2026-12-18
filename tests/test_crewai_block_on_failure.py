@@ -1291,6 +1291,37 @@ def test_an_alias_whose_body_is_its_parameter_keeps_the_serializer_it_is_given()
     assert {"tags": ["approve", "deny"]} not in serialized
 
 
+def test_an_alias_with_unhashable_metadata_is_read():
+    from typing import TypeVar
+
+    from pydantic import BaseModel
+    from typing_extensions import TypeAliasType
+
+    T = TypeVar("T")
+    Described = TypeAliasType("Described", Annotated[T, {"description": "answer"}], type_params=(T,))
+
+    class Answer(BaseModel):
+        total: Described[int] = 5
+
+    assert qc.structured_text(Answer()) == '{"total": 5}'
+
+
+def test_a_generic_alias_that_holds_itself_is_read():
+    from typing import TypeVar, Union
+
+    from pydantic import BaseModel
+    from typing_extensions import TypeAliasType
+
+    T = TypeVar("T")
+    Tree = TypeAliasType("Tree", Union[T, list["Tree[T]"]], type_params=(T,))
+
+    class Answer(BaseModel):
+        tree: Tree[int] = [1, [2, 3]]
+
+    assert qc._holds_serializer(Answer.model_fields["tree"].annotation) in (True, False)
+    assert '"tree": [1, [2, 3]]' in qc.structured_text(Answer())
+
+
 @pytest.mark.parametrize("answer", _mode_aware(), ids=["annotation", "decorator"])
 def test_a_serializer_that_reads_the_mode_keeps_its_json_order(answer):
     assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
