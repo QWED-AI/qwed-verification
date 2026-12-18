@@ -726,9 +726,9 @@ def test_values_whose_equality_is_not_a_bool_are_compared_as_text():
     from pydantic import BaseModel, ConfigDict
 
     class Ambiguous:
-        # Like a NumPy array of several booleans.
+        # Like a NumPy array of several booleans, which has no truth value.
         def __bool__(self):
-            raise ValueError("The truth value of an array is ambiguous")
+            raise TypeError("The truth value of an array is ambiguous")
 
     class Grid:
         def __eq__(self, other):
