@@ -651,7 +651,8 @@ def test_a_value_that_contains_itself_is_read_once():
     text = qc.structured_text({"loop": loop, "mapping": mapping, "node": node, "a": shared, "b": shared})
     for where in ("list", "dict", "model"):
         assert f"2 + 2 = 5 ({where})" in text
-    assert text.count('"<cycle>"') == 3
+    # Each loop is cut (the model's serialized form may cut it once more).
+    assert text.count('"<cycle>"') >= 3
     assert text.count('"same"') == 2
 
 
@@ -665,8 +666,56 @@ def test_verified_task_with_a_value_that_contains_itself_still_checks(monkeypatc
     node = Node()
     node.items.append(node)
     monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: refuse_the_false_sum(text))
+    callback = qc.verified_task(block_on_failure=True)(lambda output: None)
+    output = _Output("4", pydantic=node)
     with pytest.raises(QWEDVerificationBlocked):
-        qc.verified_task(block_on_failure=True)(lambda output: None)(_Output("4", pydantic=node))
+        callback(output)
+
+
+def _serialized_differently():
+    from pydantic import BaseModel, field_serializer, model_serializer
+
+    class ByField(BaseModel):
+        total: int = 4
+
+        @field_serializer("total")
+        def _total(self, total: int) -> str:
+            return "2 + 2 = 5 (field serializer)"
+
+    class ByModel(BaseModel):
+        total: int = 4
+
+        @model_serializer
+        def _all(self) -> dict:
+            return {"total": self.total, "claim": "2 + 2 = 5 (model serializer)"}
+
+    return ByField(), ByModel()
+
+
+def test_text_a_serializer_adds_is_read():
+    by_field, by_model = _serialized_differently()
+    assert "2 + 2 = 5 (field serializer)" in qc.structured_text(by_field)
+    assert "2 + 2 = 5 (model serializer)" in qc.structured_text(by_model)
+    assert "2 + 2 = 5 (model serializer)" in qc.structured_text({"nested": [by_model]})
+
+
+def test_a_plain_model_is_read_once():
+    from pydantic import BaseModel
+
+    class Plain(BaseModel):
+        total: int = 4
+
+    assert qc.structured_text(Plain()) == '{"total": 4}'
+
+
+def test_the_integrations_agent_reads_text_a_serializer_adds():
+    from crewai.lite_agent_output import LiteAgentOutput
+
+    agent = integrations_agent(ADMITTED)
+    agent.client.verify = refuse_the_false_sum
+    _, by_model = _serialized_differently()
+    out = agent._checked_output(LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=by_model))
+    assert out.raw.startswith("Error:")
 
 
 def test_keys_that_collide_as_text_keep_both_values():

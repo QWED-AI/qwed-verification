@@ -319,6 +319,49 @@ def _dataclass_fields(value: Any) -> Dict[str, Any]:
 
 
 _CYCLE = "<cycle>"
+_NOT_SERIALIZED = object()
+
+
+def _serialized(value: Any) -> Any:
+    """What the model gives when serialized, which a field_serializer or
+    model_serializer can change or add to."""
+    dump = getattr(value, "model_dump", None)
+    if not callable(dump):
+        return _NOT_SERIALIZED
+    try:
+        return dump(mode="python")
+    except ValueError:
+        # Pydantic refuses to serialize a model that contains itself; then
+        # no caller can serialize it either, and its fields are read.
+        return _NOT_SERIALIZED
+
+
+def _covered(serialized: Any, read: Any) -> bool:
+    """Whether every serialized value is already among the fields read."""
+    if isinstance(serialized, dict):
+        return isinstance(read, dict) and all(
+            key in read and _covered(item, read[key]) for key, item in serialized.items()
+        )
+    if isinstance(serialized, list):
+        return (isinstance(read, list) and len(serialized) == len(read)
+                and all(_covered(a, b) for a, b in zip(serialized, read)))
+    return serialized == read
+
+
+def _model(value: Any, path: frozenset) -> Any:
+    read = _mapping(_model_fields(value), path)
+    serialized = _serialized(value)
+    if serialized is _NOT_SERIALIZED:
+        return read
+    serialized = _every_field(serialized, path)
+    # A RootModel serializes to its root value alone.
+    if getattr(type(value), "__pydantic_root_model__", False) and isinstance(read, dict):
+        covered = _covered(serialized, read.get("root"))
+    else:
+        covered = _covered(serialized, read)
+    if covered:
+        return read
+    return {"fields": read, "serialized": serialized}
 
 
 def _mapping(value: Dict[Any, Any], path: frozenset) -> Any:
@@ -339,7 +382,7 @@ def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
         return _CYCLE
     path = path | {id(value)}
     if isinstance(getattr(type(value), "model_fields", None), dict):
-        return _mapping(_model_fields(value), path)
+        return _model(value, path)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return _mapping(_dataclass_fields(value), path)
     if isinstance(value, dict):
