@@ -1166,7 +1166,31 @@ def _ranked():
     return [ByDecorator(tags=tags), ByAnnotation(tags=tags), Outer(inner=ByDecorator(tags=tags))]
 
 
-@pytest.mark.parametrize("answer", _ranked(), ids=["decorator", "annotation", "nested"])
+def _ranked_more():
+    from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_serializer
+
+    ranked = PlainSerializer(lambda tags: ["deny", "approve"], when_used="json")
+
+    class InAnItem(BaseModel):
+        # The serializer belongs to the list's item, not to the field.
+        votes: list[Annotated[set, ranked]]
+
+    answers = [InAnItem(votes=[{"approve", "deny"}])]
+    if "serialize_by_alias" in ConfigDict.__annotations__:  # pydantic 2.11+
+        class ByAlias(BaseModel):
+            model_config = ConfigDict(serialize_by_alias=True)
+            tags: set = Field(serialization_alias="labels")
+
+            @field_serializer("tags", when_used="json")
+            def _tags(self, tags: set) -> list:
+                return ["deny", "approve"]
+
+        answers.append(ByAlias(tags={"approve", "deny"}))
+    return answers
+
+
+@pytest.mark.parametrize("answer", _ranked() + _ranked_more(),
+                         ids=["decorator", "annotation", "nested", "item", "alias"][:3 + len(_ranked_more())])
 def test_an_ordered_list_a_json_only_serializer_returns_for_a_set_keeps_its_order(answer):
     assert '["deny", "approve"]' in json.dumps(answer.model_dump(mode="json"))
     assert '["deny", "approve"]' in qc.structured_text(answer)

@@ -22,12 +22,14 @@ import dataclasses
 import datetime
 import decimal
 import enum
+import functools
 import inspect
 import ipaddress
 import json
 import operator
 import pathlib
 import threading
+import typing
 import uuid
 import warnings
 from typing import Any, Dict, List, Optional, Callable
@@ -465,86 +467,144 @@ def _aligned(form: Any, source: Any) -> Any:
     return form
 
 
+# How the JSON form under a key is matched. A list is sorted only where it
+# is known that JSON mode made it from a set: anywhere a serializer may
+# have made it, it keeps its order, which is the order the caller gets.
+_PLAIN = "plain"  # no serializer: matched with the instance
+_BOTH = "both"    # a serializer that runs in both modes: with the Python form
+_KEEP = "keep"    # a JSON-only serializer, or one that cannot be placed: as is
 _JSON_ONLY = ("json", "json-unless-none")
+_SERIALIZER_TYPES = ("PlainSerializer", "WrapSerializer")
 
 
-def _serializer_modes(cls: type) -> tuple:
-    """Which serializers of a pydantic class run in JSON mode only
-    (when_used="json"), and which in both modes: of the model ("json",
-    "both" or None), and of each field, by name. pydantic has no
-    serializer that runs in Python mode only."""
-    def mode(info: Any) -> str:
-        return "json" if getattr(info, "when_used", "always") in _JSON_ONLY else "both"
+def _when(info: Any) -> str:
+    # pydantic has no serializer that runs in Python mode only.
+    return _KEEP if getattr(info, "when_used", "always") in _JSON_ONLY else _BOTH
 
+
+def _stricter(first: Optional[str], second: str) -> str:
+    order = (None, _PLAIN, _BOTH, _KEEP)
+    return first if order.index(first) > order.index(second) else second
+
+
+def _holds_serializer(annotation: Any, seen: frozenset = frozenset()) -> bool:
+    """Whether a serializer is attached anywhere in a type, an item type
+    too (list[Annotated[set, PlainSerializer(...)]])."""
+    if type(annotation).__name__ in _SERIALIZER_TYPES:
+        return True
+    if id(annotation) in seen:
+        return False
+    args = getattr(annotation, "__metadata__", ()) + typing.get_args(annotation)
+    return any(_holds_serializer(arg, seen | {id(annotation)}) for arg in args)
+
+
+def _declared(cls: type) -> Dict[str, Any]:
+    """The declared and computed fields of a pydantic class, or the type
+    hints of a dataclass, by name."""
+    fields = getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None)
+    if isinstance(fields, dict):
+        return {**fields, **(getattr(cls, "model_computed_fields", None) or {})}
+    try:
+        return typing.get_type_hints(cls, include_extras=True)
+    except Exception:
+        return {item.name: _KEEP for item in dataclasses.fields(cls)}
+
+
+def _field_mode(info: Any, decorated: Optional[str]) -> str:
+    if info == _KEEP:
+        return _KEEP
+    annotation = getattr(info, "annotation", None) or getattr(info, "return_type", None)
+    if not hasattr(info, "annotation") and not hasattr(info, "return_type"):
+        annotation = info  # a dataclass's type hint
+    nested = _holds_serializer(annotation) or any(
+        _holds_serializer(meta) for meta in getattr(info, "metadata", ()))
+    return _KEEP if nested else _stricter(decorated, _PLAIN)
+
+
+@functools.lru_cache(maxsize=512)
+def _key_plan(cls: type) -> tuple:
+    """How each key of a class's JSON form is matched, and the model
+    serializer's mode (None, _BOTH or _KEEP). A key is the field's name or
+    its alias; a key two fields could have written cannot be placed."""
     decorators = getattr(cls, "__pydantic_decorators__", None)
+    declared = _declared(cls)
     model_mode = None
-    fields: Dict[str, str] = {}
-    declared = getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None) or {}
     for item in getattr(decorators, "model_serializers", {}).values():
-        model_mode = "both" if model_mode == "both" else mode(item.info)
+        model_mode = _stricter(model_mode, _when(item.info))
+    decorated: Dict[str, str] = {}
     for item in getattr(decorators, "field_serializers", {}).values():
-        names = declared if "*" in item.info.fields else item.info.fields
-        for name in names:
-            fields[name] = "both" if fields.get(name) == "both" else mode(item.info)
+        for name in (declared if "*" in item.info.fields else item.info.fields):
+            decorated[name] = _stricter(decorated.get(name), _when(item.info))
+    claims: Dict[str, List[tuple]] = {}
     for name, info in declared.items():
-        for meta in getattr(info, "metadata", ()):
-            if type(meta).__name__ in ("PlainSerializer", "WrapSerializer"):
-                fields[name] = "both" if fields.get(name) == "both" else mode(meta)
-    return model_mode, fields
+        mode = _field_mode(info, decorated.get(name))
+        keys = {name, getattr(info, "alias", None), getattr(info, "serialization_alias", None)} - {None}
+        for key in keys:
+            claims.setdefault(key, []).append((name, mode))
+    plan = {key: entries[0] if len(entries) == 1 else (None, _KEEP) for key, entries in claims.items()}
+    return model_mode, plan
+
+
+def _aligned_entry(item: Any, entry: tuple, fields: Dict[str, Any], python: Any) -> Any:
+    name, mode = entry
+    if mode == _KEEP or name not in fields:
+        return item
+    if mode == _BOTH:
+        return _aligned(item, python)
+    return _aligned_json(item, fields[name], python)
+
+
+def _aligned_model(form: Any, value: Any, python: Any) -> Any:
+    cls = type(value)
+    model_mode, plan = _key_plan(cls)
+    if model_mode == _KEEP:
+        return form
+    if model_mode == _BOTH:
+        return _aligned(form, python)
+    fields = _model_fields(value) if isinstance(getattr(cls, "model_fields", None), dict) else _dataclass_fields(value)
+    if getattr(cls, "__pydantic_root_model__", False):
+        return _aligned_entry(form, plan.get("root", ("root", _PLAIN)), fields, python)
+    if not isinstance(form, dict):
+        return form
+    python = python if isinstance(python, dict) else {}
+    # A key no field claims is an extra field (extra="allow"), by its name.
+    return {key: _aligned_entry(item, plan.get(key, (key, _PLAIN)), fields, python.get(key))
+            for key, item in form.items()}
+
+
+def _aligned_json_mapping(form: Any, value: Dict[Any, Any], python: Dict[Any, Any]) -> Any:
+    if isinstance(form, dict) and all(isinstance(key, str) for key in value):
+        return {key: _aligned_json(item, value[key], python.get(key)) if key in value else item
+                for key, item in form.items()}
+    if len(form) != len(value) or len(python) != len(value):
+        return form
+    # Keys that are not text: pydantic writes them its own way, in the
+    # mapping's order, so they are paired by position.
+    pairs = zip(value.values(), python.values())
+    if isinstance(form, dict):
+        return {key: _aligned_json(item, *pair) for (key, item), pair in zip(form.items(), pairs)}
+    return [[entry[0], _aligned_json(entry[1], *pair)] if isinstance(entry, list) and len(entry) == 2 else entry
+            for entry, pair in zip(form, pairs)]
 
 
 def _aligned_json(form: Any, value: Any, python: Any) -> Any:
     """The JSON form of a value, matched with the instance and with its
-    Python form, so that each list JSON mode made from a set is sorted and
-    each list a serializer returned keeps its order. What a JSON-only
-    serializer returns is kept as it is: the Python form does not show it,
-    and the caller gets it in that order. What a serializer returns in both
-    modes is matched with the Python form, which keeps a set a set."""
+    Python form, so that a list JSON mode made from a set is sorted. A list
+    a serializer may have made keeps its order: what a JSON-only serializer
+    returns, or one attached to an item type, is kept as it is; what a
+    serializer returns in both modes is matched with the Python form,
+    which keeps a set a set."""
     if isinstance(value, enum.Enum):
         return _aligned_json(form, value.value, python)
     cls = type(value)
-    pydantic_class = isinstance(getattr(cls, "model_fields", None), dict) or hasattr(cls, "__pydantic_fields__")
-    if pydantic_class or (dataclasses.is_dataclass(value) and not isinstance(value, type)):
-        model_mode, field_modes = _serializer_modes(cls)
-        if model_mode == "json":
-            return form
-        if model_mode == "both":
-            return _aligned(form, python)
-        fields = _model_fields(value) if isinstance(getattr(cls, "model_fields", None), dict) else _dataclass_fields(value)
-        if getattr(cls, "__pydantic_root_model__", False):
-            root_mode = field_modes.get("root")
-            if root_mode == "json":
-                return form
-            return _aligned(form, python) if root_mode else _aligned_json(form, fields.get("root"), python)
-        if not isinstance(form, dict):
-            return _aligned(form, python)
-        python = python if isinstance(python, dict) else {}
-        aligned = {}
-        for key, item in form.items():
-            field_mode = field_modes.get(key)
-            if field_mode == "json":
-                aligned[key] = item
-            elif field_mode == "both" or key not in fields:
-                aligned[key] = _aligned(item, python.get(key))
-            else:
-                aligned[key] = _aligned_json(item, fields[key], python.get(key))
-        return aligned
-    if isinstance(value, (set, frozenset)) and isinstance(form, list):
+    if isinstance(getattr(cls, "model_fields", None), dict) or hasattr(cls, "__pydantic_fields__") or (
+            dataclasses.is_dataclass(value) and not isinstance(value, type)):
+        return _aligned_model(form, value, python)
+    # Only a set itself: a subclass may serialize its own way.
+    if type(value) in (set, frozenset) and isinstance(form, list):
         return sorted(form, key=_canonical)
-    if isinstance(value, dict) and isinstance(python, dict):
-        if isinstance(form, dict) and all(isinstance(key, str) for key in value):
-            return {key: _aligned_json(item, value.get(key), python.get(key)) if key in value else item
-                    for key, item in form.items()}
-        # Keys that are not text: pydantic writes them its own way, in the
-        # mapping's order, so they are paired by position.
-        if isinstance(form, dict) and len(form) == len(value):
-            return {key: _aligned_json(item, other, other_python) for (key, item), other, other_python
-                    in zip(form.items(), value.values(), python.values())}
-        if isinstance(form, list) and len(form) == len(value):
-            return [[entry[0], _aligned_json(entry[1], other, other_python)]
-                    if isinstance(entry, list) and len(entry) == 2 else entry
-                    for entry, other, other_python in zip(form, value.values(), python.values())]
-        return form
+    if isinstance(value, dict) and isinstance(python, dict) and isinstance(form, (dict, list)):
+        return _aligned_json_mapping(form, value, python)
     if isinstance(form, list) and isinstance(value, (list, tuple)) and len(form) == len(value):
         pythons = python if isinstance(python, (list, tuple)) and len(python) == len(value) else [None] * len(value)
         return [_aligned_json(a, b, c) for a, b, c in zip(form, value, pythons)]

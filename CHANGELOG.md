@@ -106,10 +106,13 @@ opens from then.
     agent returns text blocks, since the task makes that value after the
     check. A set gives one text in every process; a list a serializer
     returns keeps its order, which is the order the caller gets, also
-    when the serializer runs in JSON mode only (`when_used="json"`). The
-    original value is handed on, and a computed field or serializer is
-    read once, when it is checked: one that reads state that changes
-    later can give other text afterwards.
+    when the serializer runs in JSON mode only (`when_used="json"`), is
+    attached to an item type, or writes under an alias. The original
+    value is handed on. A computed field or serializer is read while the
+    output is checked, and more than once (a computed field when the
+    fields are read and in each serialization mode, a serializer in each
+    mode it runs in): one that has side effects, or reads state that
+    changes, can give other text afterwards.
   - `QWEDVerifiedCrew(block_on_failure=...)` (by default on when an agent
     blocks) raises when QWED did not verify the crew's final output, and
     `verified_task(block_on_failure=True)` raises before the callback runs.
