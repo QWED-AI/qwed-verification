@@ -91,12 +91,27 @@ opens from then.
     text (`pydantic`, `json_dict`), which another model call may have made,
     is checked too, every field of it: fields excluded from serialisation,
     extra and computed fields, root models, dataclass fields, and the text
-    a serializer adds in Python or JSON mode. A task with `output_pydantic` or `output_json` whose
+    a serializer adds in Python or JSON mode. QWED reads a bounded set of
+    types: text, numbers, booleans, `None`, lists, tuples, sets, mappings,
+    pydantic models, dataclasses, enums, `bytes`, dates and times,
+    `Decimal`, `UUID`, paths, IP addresses, pydantic URLs and secrets
+    (as their mask). A value of any other type (a plain object, a lock, a
+    NumPy array), or a value that raises while it is read (a computed
+    field, a serializer, a model that contains itself), cannot be shown to
+    be checked: the output blocks with `UNVERIFIABLE` or `ERROR`, the
+    original error on the exception chain (`UnreadableOutput`). A task with `output_pydantic` or `output_json` whose
     agent returns text blocks, since the task makes that value after the
     check.
   - `QWEDVerifiedCrew(block_on_failure=...)` (by default on when an agent
     blocks) raises when QWED did not verify the crew's final output, and
     `verified_task(block_on_failure=True)` raises before the callback runs.
+    Both take `base_url`, the QWED server (by default
+    `http://localhost:8000`), as the agent does.
+  - From CrewAI 1.5, whose `kickoff` gives the model tools of its own,
+    the gate needs CrewAI's tool hooks; a release that should have them
+    and does not is refused. Releases before 1.5 give the model only the
+    agent's tools and those of `mcps` and `apps`, which are checked before
+    each run.
   - `auto_correct=True` warns (`DeprecationWarning`) and has no effect.
   - Not covered: an output a task guardrail of the caller's own replaces
     after the check; the outputs of agents that are not QWED agents (in a
@@ -149,8 +164,10 @@ opens from then.
   API key. Its check, which replaces an output QWED did not verify with an
   error message, also runs on `aexecute_task` (`Crew.akickoff`) and on the
   agent's own `kickoff`, which it skipped. On `kickoff` it checks the
-  structured answer too, and a refused result keeps no text of the model
-  (its messages, a plan, the structured answer).
+  structured answer too (one it cannot read is replaced as well), and a
+  refused result keeps no text of the model (its messages, a plan, the
+  structured answer). With verification off, `kickoff` returns the result
+  as it is.
 - The `crewai` extra is `crewai>=1.0.0`, the oldest release tested. CI runs
   the CrewAI tests in a job of their own against crewai 1.0.0 and the
   newest release, through a real crew.

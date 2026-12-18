@@ -28,7 +28,7 @@ except ImportError:
     # Fallback for local dev
     from ..client import QWEDClient
 
-from ..crewai import structured_text
+from ..crewai import UnreadableOutput, structured_text
 
 # CrewAI Imports
 try:
@@ -130,13 +130,18 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
         return self._checked_output(await super().kickoff_async(*args, **kwargs))
 
     def _checked_output(self, output: Any) -> Any:
+        if not self.verification_config.enabled:
+            return output
         raw = getattr(output, "raw", None)
         texts = [raw if isinstance(raw, str) else str(output)]
         # A structured answer (response_format) may come from another model
         # call, and say something else than the text.
         structured = getattr(output, "pydantic", None)
         if structured is not None:
-            texts.append(structured_text(structured))
+            try:
+                texts.append(structured_text(structured))
+            except UnreadableOutput as error:
+                return _replaced_output(output, f"Error: Output could not be verified. {error.reason}")
         for text in texts:
             checked = self._checked(text)
             if checked is not text:

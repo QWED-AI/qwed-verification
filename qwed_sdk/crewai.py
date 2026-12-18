@@ -18,10 +18,16 @@ Usage:
 import asyncio
 import contextvars
 import dataclasses
+import datetime
+import decimal
+import enum
 import inspect
+import ipaddress
 import json
 import operator
+import pathlib
 import threading
+import uuid
 import warnings
 from typing import Any, Dict, List, Optional, Callable
 from dataclasses import dataclass, field
@@ -292,6 +298,48 @@ def _output_text(result: Any) -> str:
     return str(result)
 
 
+class UnreadableOutput(Exception):
+    """A structured output QWED cannot read in full, so it cannot say it
+    checked it: a value of a type outside the ones it reads
+    (``status`` UNVERIFIABLE), or an error while reading it (``status``
+    ERROR, the error on the exception chain). Under ``block_on_failure``
+    it becomes ``QWEDVerificationBlocked``."""
+
+    def __init__(self, status: str, reason: str):
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+# The structured types QWED reads, beside text, numbers, booleans, None,
+# lists, tuples, sets, mappings, pydantic models and dataclasses. Each has
+# one text, the same in every process. Any other type is refused: its str
+# or repr need not hold all of it, and may hold a memory address.
+_AS_TEXT: tuple = (decimal.Decimal, uuid.UUID, pathlib.PurePath,
+                   ipaddress.IPv4Address, ipaddress.IPv6Address,
+                   ipaddress.IPv4Network, ipaddress.IPv6Network,
+                   ipaddress.IPv4Interface, ipaddress.IPv6Interface,
+                   datetime.timedelta)
+try:
+    import pydantic.networks as _networks
+    from pydantic import SecretBytes, SecretStr
+    from pydantic_core import MultiHostUrl, Url
+    # A secret's text is its mask, as it serializes. Pydantic's URL types
+    # (AnyUrl, HttpUrl and the others) share a base class.
+    _AS_TEXT += (Url, MultiHostUrl, SecretStr, SecretBytes) + tuple(
+        getattr(_networks, name) for name in ("_BaseUrl", "_BaseMultiHostUrl") if hasattr(_networks, name)
+    )
+except ImportError:  # pragma: no cover - pydantic is a dependency
+    pass
+
+_CYCLE = "<cycle>"
+
+
+class _Unordered(list):
+    """The items of a set, sorted: their order in the set follows the hash
+    seed, so it carries nothing."""
+
+
 def _model_fields(value: Any) -> Dict[str, Any]:
     """Every field of a pydantic model, read from the instance and not
     from model_dump, which leaves out a field declared with exclude=True,
@@ -318,26 +366,15 @@ def _dataclass_fields(value: Any) -> Dict[str, Any]:
     return data
 
 
-_CYCLE = "<cycle>"
-
-
 def _serialized(value: Any) -> List[Any]:
     """What the model gives when serialized, in Python and in JSON mode: a
     field_serializer or model_serializer can change or add to it, in one
-    mode only (when_used="json")."""
+    mode only (when_used="json"). A mode that fails raises: what a caller
+    would get from it was not checked."""
     dump = getattr(value, "model_dump", None)
     if not callable(dump):
         return []
-    forms = []
-    for mode in ("python", "json"):
-        try:
-            forms.append(dump(mode=mode))
-        except ValueError:
-            # Pydantic refuses to serialize a model that contains itself (or
-            # a value JSON cannot hold); no caller can serialize it that way
-            # either, and its fields are read.
-            continue
-    return forms
+    return [dump(mode=mode) for mode in ("python", "json")]
 
 
 def _covered(serialized: Any, read: Any) -> bool:
@@ -347,11 +384,27 @@ def _covered(serialized: Any, read: Any) -> bool:
             key in read and _covered(item, read[key]) for key, item in serialized.items()
         )
     if isinstance(serialized, list):
-        return (isinstance(read, list) and len(serialized) == len(read)
-                and all(_covered(a, b) for a, b in zip(serialized, read)))
+        if not isinstance(read, list) or len(serialized) != len(read):
+            return False
+        if isinstance(read, _Unordered):
+            # A set serialized in JSON mode is a list in the set's order.
+            return sorted(map(_canonical, serialized)) == sorted(map(_canonical, read))
+        return all(_covered(a, b) for a, b in zip(serialized, read))
     # Compared as the text that is checked: == can return something other
-    # than a bool (an array), and 1 == True although the texts differ.
+    # than a bool, and 1 == True although the texts differ.
     return _canonical(serialized) == _canonical(read)
+
+
+def _aligned(serialized: Any, read: Any) -> Any:
+    """A serialized form, with the items of a list that was a set sorted,
+    so that it gives the same text in every process."""
+    if isinstance(serialized, dict) and isinstance(read, dict):
+        return {key: _aligned(item, read.get(key)) for key, item in serialized.items()}
+    if isinstance(serialized, list) and isinstance(read, _Unordered):
+        return sorted(serialized, key=_canonical)
+    if isinstance(serialized, list) and isinstance(read, list) and len(serialized) == len(read):
+        return [_aligned(a, b) for a, b in zip(serialized, read)]
+    return serialized
 
 
 def _model(value: Any, path: frozenset) -> Any:
@@ -365,6 +418,7 @@ def _model(value: Any, path: frozenset) -> Any:
     for form in _serialized(value):
         form = _every_field(form, path)
         if not _covered(form, target):
+            form = _aligned(form, target)
             extra.setdefault(_canonical(form), form)
     if not extra:
         return read
@@ -379,50 +433,83 @@ def _mapping(value: Dict[Any, Any], path: frozenset) -> Any:
     return [[_every_field(key, path), _every_field(item, path)] for key, item in value.items()]
 
 
+def _leaf(value: Any) -> Any:
+    """A value of a type that holds no other value, as plain data."""
+    if isinstance(value, enum.Enum):
+        return _leaf(value.value)
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "backslashreplace")
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, _AS_TEXT):
+        return str(value)
+    raise UnreadableOutput(
+        "UNVERIFIABLE",
+        f"a value of type {type(value).__qualname__} is not one of the structured types QWED reads",
+    )
+
+
 def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
     """A structured value as plain data, with every field of it. A value
     that contains itself is read once; the inner reference becomes a
-    marker instead of recursing without end."""
-    if isinstance(value, (str, bytes, int, float, bool)) or value is None:
-        return value
+    marker instead of recursing without end. A value of any other type
+    raises UnreadableOutput."""
     if id(value) in path:
         return _CYCLE
-    path = path | {id(value)}
     if isinstance(getattr(type(value), "model_fields", None), dict):
-        return _model(value, path)
+        return _model(value, path | {id(value)})
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _mapping(_dataclass_fields(value), path)
+        return _mapping(_dataclass_fields(value), path | {id(value)})
     if isinstance(value, dict):
-        return _mapping(value, path)
+        return _mapping(value, path | {id(value)})
     if isinstance(value, (set, frozenset)):
-        # A set's order follows the hash seed and the order items went in;
-        # the same set gives the same text in every process.
-        return sorted((_every_field(item, path) for item in value), key=_canonical)
+        inner = path | {id(value)}
+        return _Unordered(sorted((_every_field(item, inner) for item in value), key=_canonical))
     if isinstance(value, (list, tuple)):
-        return [_every_field(item, path) for item in value]
-    return value
+        inner = path | {id(value)}
+        return [_every_field(item, inner) for item in value]
+    return _leaf(value)
 
 
 def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str)
+    # No default: anything that is not plain data by now raises.
+    return json.dumps(value, sort_keys=True)
 
 
 def structured_text(value: Any) -> str:
-    """The text of a structured value, every field of it."""
-    return _canonical(_every_field(value))
+    """The text of a structured value, every field of it. Raises
+    UnreadableOutput when a value is not one of the types QWED reads, or
+    reading it fails."""
+    try:
+        return _canonical(_every_field(value))
+    except UnreadableOutput:
+        raise
+    except Exception as error:
+        raise UnreadableOutput(
+            "ERROR", f"the structured output could not be read ({type(error).__name__})",
+        ) from error
 
 
 def _output_texts(result: Any) -> List[str]:
     """Every text an output carries: its text, and the structured value
     CrewAI keeps beside it (``pydantic``, ``json_dict``), which a separate
     model call may have produced and so may say something else."""
-    texts = [_output_text(result)]
-    structured = getattr(result, "pydantic", None)
-    if structured is not None:
-        texts.append(structured_text(structured))
-    as_json = getattr(result, "json_dict", None)
-    if as_json:
-        texts.append(structured_text(as_json))
+    try:
+        texts = [_output_text(result)]
+        structured = getattr(result, "pydantic", None)
+        if structured is not None:
+            texts.append(structured_text(structured))
+        as_json = getattr(result, "json_dict", None)
+        if as_json:
+            texts.append(structured_text(as_json))
+    except UnreadableOutput:
+        raise
+    except Exception as error:
+        raise UnreadableOutput(
+            "ERROR", f"the output could not be read ({type(error).__name__})",
+        ) from error
     return texts
 
 
@@ -473,14 +560,38 @@ def _refuse_other_tools(context: Any) -> Optional[bool]:
     return False
 
 
+# The first CrewAI release with tool hooks.
+_FIRST_WITH_HOOKS = (1, 5)
+
+
+def _crewai_version() -> tuple:
+    try:
+        from importlib.metadata import version
+
+        parts = version("crewai").split(".")[:2]
+        return tuple(int("".join(ch for ch in part if ch.isdigit()) or 0) for part in parts)
+    except Exception:
+        # Unknown: treated as a release that has the hooks.
+        return _FIRST_WITH_HOOKS
+
+
 def _register_tool_hook() -> None:
     if _TOOL_HOOK["registered"]:
         return
     try:
         from crewai.hooks import register_before_tool_call_hook
     except ImportError:
-        # Older CrewAI has no hooks; the tools an agent runs with are still
-        # checked before each run.
+        if _crewai_version() >= _FIRST_WITH_HOOKS:
+            # From this release on, kickoff gives the model tools of its own
+            # (files) that only the hook stops.
+            raise ValueError(
+                "block_on_failure=True needs CrewAI's tool hooks "
+                "(crewai.hooks.register_before_tool_call_hook), which this "
+                "CrewAI release should have and does not"
+            ) from None
+        # Releases before it have no hooks, and give the model no tools but
+        # the agent's own and those of mcps and apps, which are checked
+        # before each run.
         return
     register_before_tool_call_hook(_refuse_other_tools)
     _TOOL_HOOK["registered"] = True
@@ -544,7 +655,12 @@ if CREWAI_AVAILABLE:
             gate = self._qwed()
             if refused:
                 gate._refuse("the model called tools that are not QWED tools: " + ", ".join(refused))
-            for text in _output_texts(result):
+            texts: List[str] = []
+            try:
+                texts = _output_texts(result)
+            except UnreadableOutput as error:
+                gate._refuse(error.reason, status=error.status, cause=error)
+            for text in texts:
                 gate.verify_output(text)
             return result
 
@@ -752,11 +868,11 @@ class QWEDVerifiedAgent:
                 "is not verified. Got " + "; ".join(problems)
             )
 
-    def _refuse(self, reason: str) -> None:
+    def _refuse(self, reason: str, status: str = "UNVERIFIABLE", cause: Optional[BaseException] = None) -> None:
         """Records a run that could not be checked, and raises."""
-        result = {"output": "", "verified": False, "status": "UNVERIFIABLE", "reason": reason, "checks": []}
+        result = {"output": "", "verified": False, "status": status, "reason": reason, "checks": []}
         self.verification_results.append(result)
-        raise QWEDVerificationBlocked(result)
+        raise QWEDVerificationBlocked(result) from cause
     
     def verify_output(self, output: str) -> Dict[str, Any]:
         """Verify an agent output. Under ``block_on_failure=True`` an output
@@ -842,9 +958,10 @@ class QWEDVerifiedCrew:
         api_key: Optional[str] = None,
         verify_final_output: bool = True,
         block_on_failure: Optional[bool] = None,
+        base_url: Optional[str] = None,
         **crew_kwargs
     ):
-        self._client = QWEDClient(api_key=api_key or "")
+        self._client = QWEDClient(api_key=api_key or "", base_url=base_url or "http://localhost:8000")
         self.verified_agents = agents
         self.verify_final_output = verify_final_output
         if block_on_failure is None:
@@ -937,7 +1054,17 @@ def _check_task_output(client: Any, output: Any, block_on_failure: bool) -> None
     raises ``QWEDVerificationBlocked``."""
     # CrewAI calls a task callback with a TaskOutput, whose structured value
     # is checked beside its text.
-    for text in _output_texts(output):
+    try:
+        texts = _output_texts(output)
+    except UnreadableOutput as error:
+        if block_on_failure:
+            raise QWEDVerificationBlocked({
+                "output": "", "verified": False, "status": error.status, "reason": error.reason,
+            }) from error
+        print(f"[QWED] Task output could not be read in full: {error.reason}")
+        raw = getattr(output, "raw", output)
+        texts = [raw] if isinstance(raw, str) else []
+    for text in texts:
         try:
             result = client.verify(text)
         except Exception as error:
@@ -959,12 +1086,15 @@ def verified_task(
     verify_output: bool = True,
     api_key: Optional[str] = None,
     block_on_failure: bool = False,
+    base_url: Optional[str] = None,
 ):
     """
     Decorator to add verification to a CrewAI task callback.
 
     With ``block_on_failure=True`` an output QWED did not verify raises
-    ``QWEDVerificationBlocked`` and the callback does not run.
+    ``QWEDVerificationBlocked`` and the callback does not run; so does a
+    structured output QWED cannot read in full (``UnreadableOutput``).
+    ``base_url`` is the QWED server (by default http://localhost:8000).
     
     Example:
         @verified_task(verify_output=True)
@@ -972,7 +1102,7 @@ def verified_task(
             return output.upper()
     """
     def decorator(func: Callable) -> Callable:
-        client = QWEDClient(api_key=api_key or "")
+        client = QWEDClient(api_key=api_key or "", base_url=base_url or "http://localhost:8000")
         
         def wrapper(output: str, *args, **kwargs):
             # Verify before processing
@@ -999,6 +1129,7 @@ __all__ = [
     "CrewVerifiedResult",
     "VerificationConfig",
     "QWEDVerificationBlocked",
+    "UnreadableOutput",
     "verified_task",
     "CREWAI_AVAILABLE",
 ]

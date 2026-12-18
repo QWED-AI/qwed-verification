@@ -457,13 +457,25 @@ def test_the_tool_check_reads_the_executors_tools_when_it_has_no_original_tools(
         analyst.agent.create_agent_executor()
 
 
-def test_without_crewai_hooks_the_hook_is_not_registered(monkeypatch):
+@pytest.mark.parametrize("version,refused", [((1, 0), False), ((1, 4), False), ((1, 5), True), ((1, 15), True)])
+def test_without_crewai_hooks(monkeypatch, version, refused):
     import sys
 
     monkeypatch.setitem(sys.modules, "crewai.hooks", None)
     monkeypatch.setitem(qc._TOOL_HOOK, "registered", False)
-    qc._register_tool_hook()
+    monkeypatch.setattr(qc, "_crewai_version", lambda: version)
+    if refused:
+        with pytest.raises(ValueError, match="tool hooks"):
+            qc._register_tool_hook()
+    else:
+        qc._register_tool_hook()
     assert qc._TOOL_HOOK["registered"] is False
+
+
+def test_this_crewai_version_is_read():
+    import crewai
+
+    assert qc._crewai_version() == tuple(int(part) for part in crewai.__version__.split(".")[:2])
 
 
 def test_the_text_of_a_structured_or_other_output():
@@ -578,8 +590,6 @@ def test_a_dataclass_field_left_out_of_repr_is_read():
 
 
 def test_every_kind_of_dataclass_field_is_read():
-    import threading
-
     @dataclasses.dataclass
     class Base:
         base: str = "base"
@@ -592,20 +602,14 @@ def test_every_kind_of_dataclass_field_is_read():
     class OnTheClass:
         note: str = dataclasses.field(default="2 + 2 = 5 (class)", init=False)
 
-    @dataclasses.dataclass(slots=True)
-    class HoldsALock:
-        lock: object = dataclasses.field(default_factory=threading.Lock)
-        note: str = "2 + 2 = 5 (lock)"
-
     @dataclasses.dataclass
     class NeverSet:
         note: str = dataclasses.field(init=False)
 
-    text = qc.structured_text([SlottedChild(), OnTheClass(), HoldsALock(), NeverSet()])
+    text = qc.structured_text([SlottedChild(), OnTheClass(), NeverSet()])
     assert "2 + 2 = 5 (slots)" in text
     assert '"base": "base"' in text
     assert "2 + 2 = 5 (class)" in text
-    assert "2 + 2 = 5 (lock)" in text
 
 
 def test_a_set_gives_the_same_text_in_any_order():
@@ -635,28 +639,19 @@ def test_an_excluded_field_in_a_computed_model_is_read():
 
 
 def test_a_value_that_contains_itself_is_read_once():
-    from pydantic import BaseModel
-
-    class Node(BaseModel):
-        note: str = "2 + 2 = 5 (model)"
-        items: list = []
-
     loop = ["2 + 2 = 5 (list)"]
     loop.append(loop)
     mapping = {"note": "2 + 2 = 5 (dict)"}
     mapping["self"] = mapping
-    node = Node()
-    node.items.append(node)
     shared = ["same"]
-    text = qc.structured_text({"loop": loop, "mapping": mapping, "node": node, "a": shared, "b": shared})
-    for where in ("list", "dict", "model"):
+    text = qc.structured_text({"loop": loop, "mapping": mapping, "a": shared, "b": shared})
+    for where in ("list", "dict"):
         assert f"2 + 2 = 5 ({where})" in text
-    # Each loop is cut (the model's serialized form may cut it once more).
-    assert text.count('"<cycle>"') >= 3
+    assert text.count('"<cycle>"') == 2
     assert text.count('"same"') == 2
 
 
-def test_verified_task_with_a_value_that_contains_itself_still_checks(monkeypatch):
+def _model_that_contains_itself():
     from pydantic import BaseModel
 
     class Node(BaseModel):
@@ -665,6 +660,19 @@ def test_verified_task_with_a_value_that_contains_itself_still_checks(monkeypatc
 
     node = Node()
     node.items.append(node)
+    return node
+
+
+def test_a_model_that_contains_itself_cannot_be_read():
+    # Pydantic cannot serialize it, so what a caller would get is unknown.
+    with pytest.raises(qc.UnreadableOutput) as caught:
+        qc.structured_text(_model_that_contains_itself())
+    assert caught.value.status == "ERROR"
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
+def test_verified_task_with_a_value_that_contains_itself_blocks(monkeypatch):
+    node = _model_that_contains_itself()
     monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: refuse_the_false_sum(text))
     callback = qc.verified_task(block_on_failure=True)(lambda output: None)
     output = _Output("4", pydantic=node)
@@ -720,32 +728,191 @@ def test_text_a_serializer_adds_only_in_json_is_read():
     assert "2 + 2 = 5 (json model)" in qc.structured_text(ByModel())
 
 
-def test_values_whose_equality_is_not_a_bool_are_compared_as_text():
+class _Ambiguous:
+    # Like a NumPy array of several booleans, which has no truth value.
+    def __bool__(self):
+        raise TypeError("The truth value of an array is ambiguous")
+
+
+class _Grid:
+    def __eq__(self, other):
+        return _Ambiguous()
+
+    __hash__ = object.__hash__
+
+    def __str__(self):
+        return "grid of 2 + 2 = 5"
+
+
+class _Holder:
+    def __init__(self):
+        self.note = "2 + 2 = 5"
+
+
+def _other_types():
+    import threading
+
+    return {"object": object(), "lock": threading.Lock(), "array-like": _Grid(), "plain class": _Holder()}
+
+
+@pytest.mark.parametrize("kind", list(_other_types()))
+def test_a_value_of_another_type_is_refused(kind):
     from typing import Any
 
     from pydantic import BaseModel, ConfigDict
 
-    class Ambiguous:
-        # Like a NumPy array of several booleans, which has no truth value.
-        def __bool__(self):
-            raise TypeError("The truth value of an array is ambiguous")
+    class Answer(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        detail: Any = None
 
-    class Grid:
-        def __eq__(self, other):
-            return Ambiguous()
+    @dataclasses.dataclass
+    class Detail:
+        detail: object = None
 
-        __hash__ = object.__hash__
+    value = _other_types()[kind]
+    for wrapped in (Answer(detail=value), Detail(detail=value), {"detail": value}, [value], {value}):
+        with pytest.raises(qc.UnreadableOutput) as caught:
+            qc.structured_text(wrapped)
+        assert caught.value.status == "UNVERIFIABLE"
+        assert "is not one of the structured types QWED reads" in caught.value.reason
 
-        def __str__(self):
-            return "grid of 2 + 2 = 5"
+
+def test_a_key_of_another_type_is_refused():
+    with pytest.raises(qc.UnreadableOutput):
+        qc.structured_text({_Holder(): "4"})
+
+
+def _unreadable(kind):
+    """An output whose structured value cannot be read: one of another type,
+    or one whose computed field raises."""
+    from pydantic import BaseModel, ConfigDict, computed_field
 
     class Answer(BaseModel):
         model_config = ConfigDict(arbitrary_types_allowed=True)
-        grid: Any = None
-        flag: Any = True
+        detail: object = None
+        parts: list = []
 
-    text = qc.structured_text(Answer(grid=Grid()))
-    assert "grid of 2 + 2 = 5" in text
+        @computed_field
+        @property
+        def first(self) -> str:
+            return self.parts[0] if self.detail is None else "x"
+
+    return _Output("2 + 2 = 4", pydantic=Answer(detail=object() if kind == "UNVERIFIABLE" else None))
+
+
+@pytest.mark.parametrize("status", ["UNVERIFIABLE", "ERROR"])
+def test_the_gate_blocks_an_output_it_cannot_read(status):
+    analyst = gated()
+    entered = analyst.agent._qwed_enter(None)
+    with pytest.raises(QWEDVerificationBlocked) as caught:
+        analyst.agent._qwed_exit(entered, _unreadable(status))
+    assert caught.value.results["status"] == status
+    assert analyst.verification_results[-1]["status"] == status
+    assert isinstance(caught.value.__cause__, qc.UnreadableOutput)
+    if status == "ERROR":
+        assert isinstance(caught.value.__cause__.__cause__, IndexError)
+
+
+@pytest.mark.parametrize("status", ["UNVERIFIABLE", "ERROR"])
+def test_verified_task_blocks_an_output_it_cannot_read(monkeypatch, status):
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: ADMITTED)
+    ran = []
+    callback = qc.verified_task(block_on_failure=True)(ran.append)
+    output = _unreadable(status)
+    with pytest.raises(QWEDVerificationBlocked) as caught:
+        callback(output)
+    assert ran == []
+    assert caught.value.results["status"] == status
+    if status == "ERROR":
+        assert isinstance(caught.value.__cause__.__cause__, IndexError)
+
+
+def test_verified_task_without_block_on_failure_checks_the_text_and_runs(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    ran = []
+    qc.verified_task()(ran.append)(_unreadable("UNVERIFIABLE"))
+    assert sent == ["2 + 2 = 4"]
+    assert len(ran) == 1
+
+
+def test_the_integrations_agent_replaces_an_output_it_cannot_read():
+    from crewai.lite_agent_output import LiteAgentOutput
+
+    agent = integrations_agent(ADMITTED)
+    unreadable = _unreadable("UNVERIFIABLE").pydantic
+    out = agent._checked_output(LiteAgentOutput(raw="2 + 2 = 4", agent_role="Analyst", pydantic=unreadable))
+    assert out.raw.startswith("Error:")
+    assert out.pydantic is None
+
+
+def test_the_integrations_agent_with_verification_off_does_not_read_the_output():
+    from crewai.lite_agent_output import LiteAgentOutput
+
+    agent = integrations_agent(ADMITTED)
+    agent.verification_config.enabled = False
+    agent.client.verify = lambda *a, **k: pytest.fail("verification is off")
+    output = LiteAgentOutput(raw="2 + 2 = 4", agent_role="Analyst", pydantic=_unreadable("ERROR").pydantic)
+    assert agent._checked_output(output) is output
+
+
+def test_the_structured_types_qwed_reads_give_one_text():
+    import datetime
+    import decimal
+    import enum
+    import uuid
+
+    from pydantic import AnyUrl, BaseModel, HttpUrl, SecretStr
+
+    class Colour(enum.Enum):
+        RED = "red"
+
+    class Answer(BaseModel):
+        at: datetime.datetime = datetime.datetime(2024, 1, 2, 3, 4, 5)
+        day: datetime.date = datetime.date(2024, 1, 2)
+        amount: decimal.Decimal = decimal.Decimal("1.50")
+        id: uuid.UUID = uuid.UUID(int=1)
+        colour: Colour = Colour.RED
+        data: bytes = b"2 + 2 = 5"
+        url: AnyUrl = AnyUrl("https://example.com/")
+        link: HttpUrl = HttpUrl("https://example.com/a")
+        secret: SecretStr = SecretStr("hidden")
+
+    assert qc.structured_text(Answer()) == (
+        '{"amount": "1.50", "at": "2024-01-02T03:04:05", "colour": "red", "data": "2 + 2 = 5", '
+        '"day": "2024-01-02", "id": "00000000-0000-0000-0000-000000000001", "link": "https://example.com/a", '
+        '"secret": "**********", "url": "https://example.com/"}'
+    )
+
+
+def test_a_set_field_gives_one_text_in_both_modes():
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        tags: set
+
+    # 1 and 9 share a slot in a small set, so the order they went in
+    # decides the order JSON mode lists them in.
+    first, second = Answer(tags={1, 9}), Answer(tags=set())
+    second.tags.update([9, 1])
+    assert first.model_dump(mode="json") != second.model_dump(mode="json")
+    assert qc.structured_text(first) == qc.structured_text(second) == '{"tags": [1, 9]}'
+
+
+def test_a_set_a_serializer_changes_gives_one_text():
+    from pydantic import BaseModel, field_serializer
+
+    class Answer(BaseModel):
+        tags: set
+
+        @field_serializer("tags", when_used="json")
+        def _tags(self, tags: set) -> list:
+            return [f"{tag} (json)" for tag in tags]
+
+    first, second = Answer(tags={1, 9}), Answer(tags=set())
+    second.tags.update([9, 1])
+    assert qc.structured_text(first) == qc.structured_text(second)
+    assert '"1 (json)", "9 (json)"' in qc.structured_text(first)
 
 
 def test_a_serializer_that_changes_true_to_one_is_read():
@@ -964,6 +1131,51 @@ def test_the_verified_crew_refuses_a_crew_set_to_stream_later():
     crew.crew.stream = True
     with pytest.raises(QWEDVerificationBlocked, match="stream"):
         crew.kickoff()
+
+
+def test_verified_task_and_the_crew_use_the_server_they_are_given(monkeypatch):
+    made = []
+    real = qc.QWEDClient
+
+    def record(*args, **kwargs):
+        client = real(*args, **kwargs)
+        made.append(client.base_url)
+        return client
+
+    monkeypatch.setattr(qc, "QWEDClient", record)
+    qc.verified_task(base_url="http://qwed.test")(print)
+    qc.verified_task()(print)
+    analyst = gated()
+    qc.QWEDVerifiedCrew(agents=[analyst], tasks=[task_for(analyst.agent)], base_url="http://qwed.test")
+    assert made[0] == "http://qwed.test"
+    assert made[1] == "http://localhost:8000"
+    assert made[-1] == "http://qwed.test"
+
+
+def _rate_limited_client(make=qc.QWEDClient):
+    import httpx
+
+    client = make(api_key="k", base_url="http://qwed.test")
+    client._client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(429, json={"detail": "rate limit exceeded"})))
+    return client
+
+
+def test_a_rate_limited_check_blocks(monkeypatch):
+    analyst = gated()
+    analyst._client = _rate_limited_client()
+    with pytest.raises(QWEDVerificationBlocked):
+        analyst.verify_output("2 + 2 = 4")
+    seen = []
+    with pytest.raises(QWEDVerificationBlocked):
+        crew_for(analyst.agent, callback=seen.append).kickoff()
+    assert seen == []
+
+    monkeypatch.setattr(qc, "QWEDClient", lambda *a, **k: _rate_limited_client())
+    ran = []
+    with pytest.raises(QWEDVerificationBlocked):
+        qc.verified_task(block_on_failure=True)(ran.append)("2 + 2 = 4")
+    assert ran == []
 
 
 def test_auto_correct_warns_that_it_has_no_effect():
