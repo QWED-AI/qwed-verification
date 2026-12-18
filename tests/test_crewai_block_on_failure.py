@@ -608,6 +608,22 @@ def test_every_kind_of_dataclass_field_is_read():
     assert "2 + 2 = 5 (lock)" in text
 
 
+def test_a_set_gives_the_same_text_under_any_hash_seed():
+    import subprocess
+    import sys
+
+    probe = (
+        "from qwed_sdk.crewai import structured_text; "
+        "print(structured_text({'tags': frozenset({'alpha', 'beta', 'gamma', 'delta', 'epsilon'}), 'list': ['b', 'a']}))"
+    )
+    texts = {
+        subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,
+                       env={**os.environ, "PYTHONHASHSEED": seed}).stdout.strip()
+        for seed in ("1", "2", "3")
+    }
+    assert texts == {'{"list": ["b", "a"], "tags": ["alpha", "beta", "delta", "epsilon", "gamma"]}'}
+
+
 def test_keys_that_collide_as_text_keep_both_values():
     text = qc.structured_text({1: "2 + 2 = 5", "1": "safe"})
     assert "2 + 2 = 5" in text

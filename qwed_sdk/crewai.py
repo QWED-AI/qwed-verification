@@ -340,14 +340,22 @@ def _every_field(value: Any) -> Any:
         return _mapping(_dataclass_fields(value))
     if isinstance(value, dict):
         return _mapping(value)
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, (set, frozenset)):
+        # A set's order follows the hash seed; the same set gives the same
+        # text in every process.
+        return sorted((_every_field(item) for item in value), key=_canonical)
+    if isinstance(value, (list, tuple)):
         return [_every_field(item) for item in value]
     return value
 
 
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
 def structured_text(value: Any) -> str:
     """The text of a structured value, every field of it."""
-    return json.dumps(_every_field(value), sort_keys=True, default=str)
+    return _canonical(_every_field(value))
 
 
 def _output_texts(result: Any) -> List[str]:
