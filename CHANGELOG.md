@@ -89,7 +89,9 @@ opens from then.
     the model's text during the run.
   - **Structured output:** the structured value CrewAI keeps beside the
     text (`pydantic`, `json_dict`), which another model call may have made,
-    is checked too. A task with `output_pydantic` or `output_json` whose
+    is checked too, every field of it: fields excluded from serialisation,
+    extra and computed fields, root models, dataclass fields, and the text
+    a serializer adds in Python or JSON mode. A task with `output_pydantic` or `output_json` whose
     agent returns text blocks, since the task makes that value after the
     check.
   - `QWEDVerifiedCrew(block_on_failure=...)` (by default on when an agent
