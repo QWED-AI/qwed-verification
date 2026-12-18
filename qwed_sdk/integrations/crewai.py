@@ -136,10 +136,11 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
         texts = [raw if isinstance(raw, str) else str(output)]
         # A structured answer (response_format) may come from another model
         # call, and say something else than the text.
-        structured = getattr(output, "pydantic", None)
-        if structured is not None:
+        structured = [value for value in (getattr(output, "pydantic", None), getattr(output, "json_dict", None))
+                      if value is not None]
+        for value in structured:
             try:
-                texts.append(structured_text(structured))
+                texts.append(structured_text(value))
             except UnreadableOutput as error:
                 return _replaced_output(output, f"Error: Output could not be verified. {error.reason}")
         for text in texts:

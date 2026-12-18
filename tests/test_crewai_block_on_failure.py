@@ -941,6 +941,55 @@ def test_sets_under_number_keys_and_in_nested_models_give_one_text():
     assert "2 + 2 = 5 (json)" in qc.structured_text(first)
 
 
+def test_sets_under_keys_pydantic_writes_its_own_way_give_one_text():
+    from pydantic import BaseModel, field_serializer
+
+    class Answer(BaseModel):
+        by_key: dict
+        label: str = "x"
+
+        @field_serializer("label", when_used="json")
+        def _label(self, label: str) -> str:
+            return "2 + 2 = 5 (json)"
+
+    def build(order):
+        answer = Answer(by_key={None: set(), (1, 2): set(), 1.5: set()})
+        for tags in answer.by_key.values():
+            tags.update(order)
+        return answer
+
+    first, second = build([1, 9]), build([9, 1])
+    assert first.model_dump(mode="json") != second.model_dump(mode="json")
+    assert qc.structured_text(first) == qc.structured_text(second)
+
+
+def test_fields_named_like_the_internal_wrapper_give_one_text():
+    from pydantic import BaseModel, field_serializer
+
+    class Answer(BaseModel):
+        fields: str = "x"
+        serialized: set
+
+        @field_serializer("fields", when_used="json")
+        def _fields(self, fields: str) -> str:
+            return "2 + 2 = 5 (json)"
+
+    first, second = Answer(serialized=set()), Answer(serialized=set())
+    first.serialized.update([1, 9])
+    second.serialized.update([9, 1])
+    assert first.model_dump(mode="json") != second.model_dump(mode="json")
+    assert qc.structured_text(first) == qc.structured_text(second)
+    assert "2 + 2 = 5 (json)" in qc.structured_text(first)
+
+
+def test_the_integrations_agent_checks_a_json_dict_answer():
+    # CrewAI's kickoff result has no json_dict today; one that does is read.
+    agent = integrations_agent(ADMITTED)
+    agent.client.verify = refuse_structured
+    out = agent._checked_output(_Output("2 + 2 = 4", json_dict={"total": 5}))
+    assert out.startswith("Error:")
+
+
 def test_a_set_a_serializer_changes_gives_one_text():
     from pydantic import BaseModel, field_serializer
 

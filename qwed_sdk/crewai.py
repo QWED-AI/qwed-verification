@@ -402,28 +402,24 @@ def _covered(serialized: Any, read: Any) -> bool:
     return _canonical(serialized) == _canonical(read)
 
 
-def _aligned(serialized: Any, read: Any) -> Any:
-    """A serialized form, with the items of a list that was a set sorted,
-    so that it gives the same text in every process."""
-    if isinstance(read, dict) and set(read) == {"fields", "serialized"}:
-        # A nested model whose own serialized form differs.
-        read = read["fields"]
-    if isinstance(serialized, dict) and isinstance(read, list):
-        # A mapping with keys that are not all text is read as pairs; JSON
-        # mode writes its keys as text.
-        pairs = {_key_text(pair[0]): pair[1] for pair in read if isinstance(pair, list) and len(pair) == 2}
-        return {key: _aligned(item, pairs.get(key)) for key, item in serialized.items()}
-    if isinstance(serialized, dict) and isinstance(read, dict):
-        return {key: _aligned(item, read.get(key)) for key, item in serialized.items()}
-    if isinstance(serialized, list) and isinstance(read, _Unordered):
-        return sorted(serialized, key=_canonical)
-    if isinstance(serialized, list) and isinstance(read, list) and len(serialized) == len(read):
-        return [_aligned(a, b) for a, b in zip(serialized, read)]
-    return serialized
-
-
-def _key_text(key: Any) -> str:
-    return key if isinstance(key, str) else _canonical(key)
+def _aligned(as_json: Any, as_python: Any) -> Any:
+    """The JSON-mode form, with each list that is a set in the Python-mode
+    form sorted, so that it gives the same text in every process. Pydantic
+    gives both forms the same shape, and walks a mapping in the same order
+    in both; JSON mode writes keys as text and sets as lists."""
+    if isinstance(as_python, (set, frozenset)) and isinstance(as_json, list):
+        return sorted(as_json, key=_canonical)
+    if isinstance(as_json, dict) and isinstance(as_python, dict):
+        if all(isinstance(key, str) for key in as_python):
+            return {key: _aligned(item, as_python.get(key)) for key, item in as_json.items()}
+        if len(as_json) == len(as_python):
+            # Keys that are not text: paired by position, not by their text.
+            return {key: _aligned(item, other)
+                    for (key, item), other in zip(as_json.items(), as_python.values())}
+        return as_json
+    if isinstance(as_json, list) and isinstance(as_python, (list, tuple)) and len(as_json) == len(as_python):
+        return [_aligned(a, b) for a, b in zip(as_json, as_python)]
+    return as_json
 
 
 def _model(value: Any, path: frozenset) -> Any:
@@ -434,11 +430,13 @@ def _model(value: Any, path: frozenset) -> Any:
     else:
         target = read
     extra: Dict[str, Any] = {}
-    for form in _serialized(value):
-        form = _every_field(form, path)
-        if not _covered(form, target):
-            form = _aligned(form, target)
-            extra.setdefault(_canonical(form), form)
+    forms = _serialized(value)
+    for form in forms:
+        plain = _every_field(form, path)
+        if not _covered(plain, target):
+            if form is not forms[0]:
+                plain = _aligned(plain, forms[0])
+            extra.setdefault(_canonical(plain), plain)
     if not extra:
         return read
     return {"fields": read, "serialized": list(extra.values())}
