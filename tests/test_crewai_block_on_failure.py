@@ -25,6 +25,7 @@ import importlib
 import importlib.util
 import json
 import os
+from typing import Annotated
 
 import pytest
 
@@ -1125,7 +1126,10 @@ def test_the_integrations_agent_skips_an_empty_json_dict_as_the_gate_does():
     assert seen == ["2 + 2 = 4"]
 
 
-def test_a_set_a_serializer_changes_gives_one_text():
+def test_a_list_a_json_only_serializer_makes_from_a_set_is_checked_as_delivered():
+    # The Python form does not show what a JSON-only serializer returns, so
+    # its list is checked in the order the caller gets, also when that is
+    # the set's order.
     from pydantic import BaseModel, field_serializer
 
     class Answer(BaseModel):
@@ -1137,8 +1141,35 @@ def test_a_set_a_serializer_changes_gives_one_text():
 
     first, second = Answer(tags={1, 9}), Answer(tags=set())
     second.tags.update([9, 1])
-    assert qc.structured_text(first) == qc.structured_text(second)
-    assert '"1 (json)", "9 (json)"' in qc.structured_text(first)
+    for answer in (first, second):
+        delivered = answer.model_dump(mode="json")["tags"]
+        assert json.dumps(delivered) in qc.structured_text(answer)
+
+
+def _ranked():
+    from pydantic import BaseModel, PlainSerializer, field_serializer
+
+    class ByDecorator(BaseModel):
+        tags: set
+
+        @field_serializer("tags", when_used="json")
+        def _tags(self, tags: set) -> list:
+            return ["deny", "approve"]
+
+    class ByAnnotation(BaseModel):
+        tags: Annotated[set, PlainSerializer(lambda tags: ["deny", "approve"], when_used="json")]
+
+    class Outer(BaseModel):
+        inner: ByDecorator
+
+    tags = {"approve", "deny"}
+    return [ByDecorator(tags=tags), ByAnnotation(tags=tags), Outer(inner=ByDecorator(tags=tags))]
+
+
+@pytest.mark.parametrize("answer", _ranked(), ids=["decorator", "annotation", "nested"])
+def test_an_ordered_list_a_json_only_serializer_returns_for_a_set_keeps_its_order(answer):
+    assert '["deny", "approve"]' in json.dumps(answer.model_dump(mode="json"))
+    assert '["deny", "approve"]' in qc.structured_text(answer)
 
 
 def test_a_serializer_that_changes_true_to_one_is_read():
@@ -1376,6 +1407,18 @@ def test_verified_task_and_the_crew_use_the_server_they_are_given(monkeypatch):
     assert made[0] == "http://qwed.test"
     assert made[1] == "http://localhost:8000"
     assert made[-1] == "http://qwed.test"
+
+
+def test_a_shared_config_changed_after_the_agent_is_built_does_not_unblock_it():
+    config = qc.VerificationConfig(block_on_failure=True, log_results=False)
+    analyst = gated(verdict=REFUSED, verification_config=config)
+    config.block_on_failure = False
+    config.enabled = False
+    with pytest.raises(QWEDVerificationBlocked):
+        analyst.verify_output("2 + 2 = 5")
+    # A crew built after the change still takes the agent's own policy.
+    crew = qc.QWEDVerifiedCrew(agents=[analyst], tasks=[task_for(analyst.agent)])
+    assert crew.block_on_failure is True
 
 
 def test_the_crew_checks_its_final_output_on_the_server_its_agents_use():

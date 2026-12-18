@@ -17,6 +17,7 @@ Usage:
 
 import asyncio
 import contextvars
+import copy
 import dataclasses
 import datetime
 import decimal
@@ -464,6 +465,92 @@ def _aligned(form: Any, source: Any) -> Any:
     return form
 
 
+_JSON_ONLY = ("json", "json-unless-none")
+
+
+def _serializer_modes(cls: type) -> tuple:
+    """Which serializers of a pydantic class run in JSON mode only
+    (when_used="json"), and which in both modes: of the model ("json",
+    "both" or None), and of each field, by name. pydantic has no
+    serializer that runs in Python mode only."""
+    def mode(info: Any) -> str:
+        return "json" if getattr(info, "when_used", "always") in _JSON_ONLY else "both"
+
+    decorators = getattr(cls, "__pydantic_decorators__", None)
+    model_mode = None
+    fields: Dict[str, str] = {}
+    declared = getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None) or {}
+    for item in getattr(decorators, "model_serializers", {}).values():
+        model_mode = "both" if model_mode == "both" else mode(item.info)
+    for item in getattr(decorators, "field_serializers", {}).values():
+        names = declared if "*" in item.info.fields else item.info.fields
+        for name in names:
+            fields[name] = "both" if fields.get(name) == "both" else mode(item.info)
+    for name, info in declared.items():
+        for meta in getattr(info, "metadata", ()):
+            if type(meta).__name__ in ("PlainSerializer", "WrapSerializer"):
+                fields[name] = "both" if fields.get(name) == "both" else mode(meta)
+    return model_mode, fields
+
+
+def _aligned_json(form: Any, value: Any, python: Any) -> Any:
+    """The JSON form of a value, matched with the instance and with its
+    Python form, so that each list JSON mode made from a set is sorted and
+    each list a serializer returned keeps its order. What a JSON-only
+    serializer returns is kept as it is: the Python form does not show it,
+    and the caller gets it in that order. What a serializer returns in both
+    modes is matched with the Python form, which keeps a set a set."""
+    if isinstance(value, enum.Enum):
+        return _aligned_json(form, value.value, python)
+    cls = type(value)
+    pydantic_class = isinstance(getattr(cls, "model_fields", None), dict) or hasattr(cls, "__pydantic_fields__")
+    if pydantic_class or (dataclasses.is_dataclass(value) and not isinstance(value, type)):
+        model_mode, field_modes = _serializer_modes(cls)
+        if model_mode == "json":
+            return form
+        if model_mode == "both":
+            return _aligned(form, python)
+        fields = _model_fields(value) if isinstance(getattr(cls, "model_fields", None), dict) else _dataclass_fields(value)
+        if getattr(cls, "__pydantic_root_model__", False):
+            root_mode = field_modes.get("root")
+            if root_mode == "json":
+                return form
+            return _aligned(form, python) if root_mode else _aligned_json(form, fields.get("root"), python)
+        if not isinstance(form, dict):
+            return _aligned(form, python)
+        python = python if isinstance(python, dict) else {}
+        aligned = {}
+        for key, item in form.items():
+            field_mode = field_modes.get(key)
+            if field_mode == "json":
+                aligned[key] = item
+            elif field_mode == "both" or key not in fields:
+                aligned[key] = _aligned(item, python.get(key))
+            else:
+                aligned[key] = _aligned_json(item, fields[key], python.get(key))
+        return aligned
+    if isinstance(value, (set, frozenset)) and isinstance(form, list):
+        return sorted(form, key=_canonical)
+    if isinstance(value, dict) and isinstance(python, dict):
+        if isinstance(form, dict) and all(isinstance(key, str) for key in value):
+            return {key: _aligned_json(item, value.get(key), python.get(key)) if key in value else item
+                    for key, item in form.items()}
+        # Keys that are not text: pydantic writes them its own way, in the
+        # mapping's order, so they are paired by position.
+        if isinstance(form, dict) and len(form) == len(value):
+            return {key: _aligned_json(item, other, other_python) for (key, item), other, other_python
+                    in zip(form.items(), value.values(), python.values())}
+        if isinstance(form, list) and len(form) == len(value):
+            return [[entry[0], _aligned_json(entry[1], other, other_python)]
+                    if isinstance(entry, list) and len(entry) == 2 else entry
+                    for entry, other, other_python in zip(form, value.values(), python.values())]
+        return form
+    if isinstance(form, list) and isinstance(value, (list, tuple)) and len(form) == len(value):
+        pythons = python if isinstance(python, (list, tuple)) and len(python) == len(value) else [None] * len(value)
+        return [_aligned_json(a, b, c) for a, b, c in zip(form, value, pythons)]
+    return form
+
+
 def _model(value: Any, path: frozenset) -> Any:
     read = _mapping(_model_fields(value), path)
     # A RootModel serializes to its root value alone.
@@ -476,10 +563,11 @@ def _model(value: Any, path: frozenset) -> Any:
     for form in forms:
         # The Python form keeps a set a set, which _every_field sorts. A
         # list in it, under a set field too, came from a serializer and
-        # keeps its order. The JSON form is matched with the Python form.
+        # keeps its order. The JSON form is matched with the instance and
+        # the Python form.
         plain = _every_field(form, path)
         if form is not forms[0]:
-            plain = _aligned(plain, forms[0])
+            plain = _aligned_json(plain, value, forms[0])
         if not _covered(plain, target):
             extra.setdefault(_canonical(plain), plain)
     if not extra:
@@ -872,7 +960,10 @@ class QWEDVerifiedAgent:
             api_key=api_key or "",
             base_url=base_url or DEFAULT_BASE_URL
         )
-        self.config = verification_config or VerificationConfig()
+        # A copy: a config shared with other agents and changed later does
+        # not change this agent, which is a gate or not from here on.
+        self.config = copy.copy(verification_config) if verification_config else VerificationConfig()
+        self._blocks = self.config.block_on_failure
         if self.config.block_on_failure:
             self._refuse_unverifiable_setup(self.config, tools, agent_kwargs)
 
@@ -976,7 +1067,8 @@ class QWEDVerifiedAgent:
             result["error"] = str(e)
 
         self.verification_results.append(result)
-        if self.config.block_on_failure and result["verified"] is not True:
+        # Bound when the agent was built, as its gate was.
+        if self._blocks and result["verified"] is not True:
             raise QWEDVerificationBlocked(result)
         return result
     
@@ -1035,7 +1127,7 @@ class QWEDVerifiedCrew:
         self.verified_agents = agents
         self.verify_final_output = verify_final_output
         if block_on_failure is None:
-            block_on_failure = any(a.config.block_on_failure for a in agents)
+            block_on_failure = any(getattr(a, "_blocks", a.config.block_on_failure) for a in agents)
         self.block_on_failure = block_on_failure
         if block_on_failure and crew_kwargs.get("stream"):
             raise ValueError(

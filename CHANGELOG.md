@@ -68,7 +68,9 @@ opens from then.
   `auto_correct` and never read them, since the module was added (2.0.0):
   `QWEDVerifiedAgent` built a plain CrewAI agent, so nothing it produced
   was checked, and `verify_output` only recorded a failure. Now, under
-  `block_on_failure=True`, the agent is a gate:
+  `block_on_failure=True`, the agent is a gate (the agent keeps a copy of
+  its config, so a config shared with other agents and changed later
+  does not change it):
   - **Outputs:** every output of its tasks (`Crew.kickoff`, `akickoff`,
     `kickoff_for_each`) and of the agent's own `kickoff`, `kickoff_async`
     and `akickoff` is sent to QWED. One QWED did not verify (BLOCKED,
@@ -103,7 +105,8 @@ opens from then.
     original error on the exception chain (`UnreadableOutput`). A task with `output_pydantic` or `output_json` whose
     agent returns text blocks, since the task makes that value after the
     check. A set gives one text in every process; a list a serializer
-    returns keeps its order, which is the order the caller gets. The
+    returns keeps its order, which is the order the caller gets, also
+    when the serializer runs in JSON mode only (`when_used="json"`). The
     original value is handed on, and a computed field or serializer is
     read once, when it is checked: one that reads state that changes
     later can give other text afterwards.
