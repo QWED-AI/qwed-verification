@@ -92,11 +92,12 @@ opens from then.
     is checked too, every field of it: fields excluded from serialisation,
     extra and computed fields, root models, dataclass fields, and the text
     a serializer adds in Python or JSON mode. QWED reads a bounded set of
-    types: text, numbers, booleans, `None`, lists, tuples, sets, mappings,
+    types: text, numbers, booleans, `None`, lists, tuples, sets, `dict`s,
     pydantic models, dataclasses, enums, `bytes`, dates and times,
-    `Decimal`, `UUID`, paths, IP addresses, pydantic URLs and secrets
-    (as their mask). A value of any other type (a plain object, a lock, a
-    NumPy array), or a value that raises while it is read (a computed
+    `Decimal`, `UUID`, paths, IP addresses and pydantic URLs. A value of
+    any other type (a plain object, a lock, a NumPy array, a mapping that
+    is not a `dict`, a pydantic secret, of which only the mask could be
+    checked), or a value that raises while it is read (a computed
     field, a serializer, a model that contains itself), cannot be shown to
     be checked: the output blocks with `UNVERIFIABLE` or `ERROR`, the
     original error on the exception chain (`UnreadableOutput`). A task with `output_pydantic` or `output_json` whose

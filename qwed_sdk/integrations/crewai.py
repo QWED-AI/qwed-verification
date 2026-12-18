@@ -136,8 +136,11 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
         texts = [raw if isinstance(raw, str) else str(output)]
         # A structured answer (response_format) may come from another model
         # call, and say something else than the text.
-        structured = [value for value in (getattr(output, "pydantic", None), getattr(output, "json_dict", None))
-                      if value is not None]
+        # An empty json_dict says nothing to check, as in the gate.
+        pydantic_value, json_dict = getattr(output, "pydantic", None), getattr(output, "json_dict", None)
+        structured = [value for value in (pydantic_value,) if value is not None]
+        if json_dict:
+            structured.append(json_dict)
         for value in structured:
             try:
                 texts.append(structured_text(value))

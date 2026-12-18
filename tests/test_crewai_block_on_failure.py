@@ -865,7 +865,7 @@ def test_the_structured_types_qwed_reads_give_one_text():
     import enum
     import uuid
 
-    from pydantic import AnyUrl, BaseModel, HttpUrl, SecretStr
+    from pydantic import AnyUrl, BaseModel, HttpUrl
 
     class Colour(enum.Enum):
         RED = "red"
@@ -879,13 +879,28 @@ def test_the_structured_types_qwed_reads_give_one_text():
         data: bytes = b"2 + 2 = 5"
         url: AnyUrl = AnyUrl("https://example.com/")
         link: HttpUrl = HttpUrl("https://example.com/a")
-        secret: SecretStr = SecretStr("hidden")
 
     assert qc.structured_text(Answer()) == (
         '{"amount": "1.50", "at": "2024-01-02T03:04:05", "colour": "red", "data": "2 + 2 = 5", '
         '"day": "2024-01-02", "id": "00000000-0000-0000-0000-000000000001", "link": "https://example.com/a", '
-        '"secret": "**********", "url": "https://example.com/"}'
+        '"url": "https://example.com/"}'
     )
+
+
+@pytest.mark.parametrize("secret", ["SecretStr", "SecretBytes"])
+def test_a_secret_in_a_structured_output_is_unverifiable(secret):
+    # Only its mask would be checked, and the caller can still read the
+    # value it hides.
+    import pydantic
+
+    kind = getattr(pydantic, secret)
+    value = kind("2 + 2 = 5" if secret == "SecretStr" else b"2 + 2 = 5")
+    Answer = pydantic.create_model("Answer", secret=(kind, value))
+    for structured in (Answer(), {"secret": value}):
+        with pytest.raises(qc.UnreadableOutput) as caught:
+            qc.structured_text(structured)
+        assert caught.value.status == "UNVERIFIABLE"
+        assert "secret" in caught.value.reason
 
 
 def test_a_set_field_gives_one_text_in_both_modes():
@@ -1031,6 +1046,34 @@ def test_a_set_under_a_key_a_serializer_renames_gives_one_text():
     assert "2 + 2 = 5" in qc.structured_text(first)
 
 
+def test_a_set_under_a_key_a_json_only_serializer_renames_gives_one_text():
+    # The Python form keeps the field's own name, so neither form has the
+    # renamed key: the list is matched with the set by its items.
+    from pydantic import BaseModel, model_serializer
+
+    class Answer(BaseModel):
+        tags: set
+
+        @model_serializer(when_used="json")
+        def _all(self) -> dict:
+            return {"labels": self.tags, "claim": "2 + 2 = 5"}
+
+    first, second = Answer(tags=set()), Answer(tags=set())
+    first.tags.update([1, 9])
+    second.tags.update([9, 1])
+    assert "labels" not in first.model_dump()
+    assert first.model_dump(mode="json") != second.model_dump(mode="json")
+    assert qc.structured_text(first) == qc.structured_text(second)
+    assert "2 + 2 = 5" in qc.structured_text(first)
+
+
+def test_a_list_under_a_renamed_key_unlike_any_set_keeps_its_order():
+    tags = set()
+    tags.update([9, 1])
+    assert qc._aligned({"labels": [9, 2]}, {"tags": tags}) == {"labels": [9, 2]}
+    assert qc._aligned({"labels": [9, 1]}, {"tags": tags}) == {"labels": [1, 9]}
+
+
 def test_an_entry_of_a_pair_list_that_is_not_a_pair_is_aligned():
     # A serializer may write a mapping with keys that are not text as a
     # list whose entries are not [key, value] pairs.
@@ -1047,6 +1090,14 @@ def test_the_integrations_agent_checks_a_json_dict_answer():
     agent.client.verify = refuse_structured
     out = agent._checked_output(_Output("2 + 2 = 4", json_dict={"total": 5}))
     assert out.startswith("Error:")
+
+
+def test_the_integrations_agent_skips_an_empty_json_dict_as_the_gate_does():
+    agent = integrations_agent(ADMITTED)
+    agent.client.verify = lambda text, *a, **k: REFUSED if text == "{}" else ADMITTED
+    output = _Output("2 + 2 = 4", json_dict={})
+    assert qc._output_texts(output) == ["2 + 2 = 4"]
+    assert agent._checked_output(output) is output
 
 
 def test_a_set_a_serializer_changes_gives_one_text():

@@ -316,7 +316,7 @@ class UnreadableOutput(Exception):
 
 
 # The structured types QWED reads, beside text, numbers, booleans, None,
-# lists, tuples, sets, mappings, pydantic models and dataclasses. Each has
+# lists, tuples, sets, dicts, pydantic models and dataclasses. Each has
 # one text, the same in every process. Any other type is refused: its str
 # or repr need not hold all of it, and may hold a memory address.
 _AS_TEXT: tuple = (decimal.Decimal, uuid.UUID, pathlib.PurePath,
@@ -324,12 +324,21 @@ _AS_TEXT: tuple = (decimal.Decimal, uuid.UUID, pathlib.PurePath,
                    ipaddress.IPv4Network, ipaddress.IPv6Network,
                    ipaddress.IPv4Interface, ipaddress.IPv6Interface,
                    datetime.timedelta)
+# A secret is refused too: only its mask could be checked, and the caller
+# could still read the value it hides with get_secret_value().
+_SECRETS: tuple = ()
 try:
     from pydantic import SecretBytes, SecretStr
     from pydantic_core import MultiHostUrl, Url
-    # A secret's text is its mask, as it serializes.
-    _AS_TEXT += (Url, MultiHostUrl, SecretStr, SecretBytes)
+    _AS_TEXT += (Url, MultiHostUrl)
+    _SECRETS += (SecretStr, SecretBytes)
 except ImportError:  # pragma: no cover - pydantic is a dependency
+    pass
+try:
+    # The base of every pydantic secret, Secret[T] too (pydantic 2.7+).
+    from pydantic.types import _SecretBase
+    _SECRETS += (_SecretBase,)
+except ImportError:  # pragma: no cover - older pydantic has no Secret[T]
     pass
 try:
     # Pydantic's URL types (AnyUrl, HttpUrl and the others) share these
@@ -416,9 +425,26 @@ def _source_value(source: Any) -> Any:
     return source
 
 
+def _aligned_by_items(form: Any, source: Dict[str, Any]) -> Any:
+    """A form under a key the source does not have (a serializer renamed
+    it): a list with the items of one of the source's sets is sorted."""
+    if not isinstance(form, list):
+        return form
+    items = sorted(map(_canonical, form))
+    for other in source.values():
+        if isinstance(other, (set, frozenset)) and len(other) == len(form) and items == sorted(
+            _canonical(_every_field(item)) for item in other
+        ):
+            return sorted(form, key=_canonical)
+    return form
+
+
 def _aligned_mapping(form: Dict[str, Any], source: Dict[Any, Any]) -> Dict[str, Any]:
     if all(isinstance(key, str) for key in source):
-        return {key: _aligned(item, source.get(key)) for key, item in form.items()}
+        return {
+            key: _aligned(item, source[key]) if key in source else _aligned_by_items(item, source)
+            for key, item in form.items()
+        }
     if len(form) != len(source):
         return form
     # Keys that are not text: pydantic writes them as text, its own way, in
@@ -491,6 +517,11 @@ def _leaf(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, _AS_TEXT):
         return str(value)
+    if isinstance(value, _SECRETS):
+        raise UnreadableOutput(
+            "UNVERIFIABLE",
+            f"a {type(value).__qualname__} is a secret: QWED would check only its mask",
+        )
     raise UnreadableOutput(
         "UNVERIFIABLE",
         f"a value of type {type(value).__qualname__} is not one of the structured types QWED reads",
@@ -551,6 +582,7 @@ def _output_texts(result: Any) -> List[str]:
         if structured is not None:
             texts.append(structured_text(structured))
         as_json = getattr(result, "json_dict", None)
+        # An empty json_dict says nothing to check.
         if as_json:
             texts.append(structured_text(as_json))
     except UnreadableOutput:
