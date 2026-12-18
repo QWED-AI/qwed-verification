@@ -1174,7 +1174,11 @@ def _mode_aware():
 @pytest.mark.parametrize("answer", _mode_aware(), ids=["annotation", "decorator"])
 def test_a_serializer_that_reads_the_mode_keeps_its_json_order(answer):
     assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
-    assert '["deny", "approve"]' in qc.structured_text(answer)
+    # The fields read hold the set, sorted; each serialized form holds
+    # what the serializer returned, in its order, and never re-sorted.
+    serialized = json.loads(qc.structured_text(answer))["serialized"]
+    assert {"tags": ["deny", "approve"]} in serialized
+    assert {"tags": ["approve", "deny"]} not in serialized
 
 
 def test_a_set_under_keys_that_are_not_text_beside_a_serializer_is_sorted():
