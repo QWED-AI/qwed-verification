@@ -88,7 +88,9 @@ opens from then.
     runs, since a streamed token reaches the caller before the output can
     be checked. So is a `step_callback` or `callbacks` on the agent (a
     crew's `step_callback` is set on its agents when it starts): they get
-    the model's text during the run.
+    the model's text during the run. So are memory (the agent's, or the
+    crew's) and a `kickoff(artifact=...)`: CrewAI saves the output to them
+    before it returns it, so before it is checked.
   - **Structured output:** the structured value CrewAI keeps beside the
     text (`pydantic`, `json_dict`), which another model call may have made,
     is checked too, every field of it: fields excluded from serialisation,
@@ -99,15 +101,15 @@ opens from then.
     `Decimal`, `UUID`, paths, IP addresses and pydantic URLs. A value of
     any other type (a plain object, a lock, a NumPy array, a mapping that
     is not a `dict`, a pydantic secret, of which only the mask could be
-    checked), or a value that raises while it is read (a computed
-    field, a serializer, a model that contains itself), cannot be shown to
+    checked, a value that contains itself), or a value that raises while
+    it is read (a computed field, a serializer), cannot be shown to
     be checked: the output blocks with `UNVERIFIABLE` or `ERROR`, the
     original error on the exception chain (`UnreadableOutput`). A task with `output_pydantic` or `output_json` whose
     agent returns text blocks, since the task makes that value after the
     check. A set gives one text in every process. What a serializer
     returns keeps its order, which is the order the caller gets, in any
     mode (a serializer can read the mode), wherever it is attached (an
-    item type too) and under an alias; so a set a serializer returns may
+    item type, a type alias) and under an alias; so a set a serializer returns may
     give a different text in another process. The original
     value is handed on. A computed field or serializer is read while the
     output is checked, and more than once (a computed field when the
@@ -118,9 +120,11 @@ opens from then.
     blocks) raises when QWED did not verify the crew's final output, and
     `verified_task(block_on_failure=True)` raises before the callback runs.
     Both take `base_url`, the QWED server (by default
-    `http://localhost:8000`), as the agent does. When its agents all use
-    one server and key, the crew takes the server it is not given from
-    them, and the key too, but only for that same server.
+    `http://localhost:8000`), as the agent does. The crew uses only the
+    server and key it is given, never its agents': its output holds the
+    whole crew's work. A blocking crew whose agents use another server
+    than the default, given no `base_url`, raises `ValueError`; an output
+    it cannot read raises `QWEDVerificationBlocked` with `ERROR`.
   - From CrewAI 1.5, whose `kickoff` gives the model tools of its own,
     the gate needs CrewAI's tool hooks; a release that should have them
     and does not is refused. Releases before 1.5 give the model only the

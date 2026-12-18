@@ -641,17 +641,34 @@ def test_an_excluded_field_in_a_computed_model_is_read():
     assert "2 + 2 = 5 (excluded)" in qc.structured_text(Answer())
 
 
-def test_a_value_that_contains_itself_is_read_once():
+def test_a_value_that_contains_itself_is_unverifiable():
+    # A marker in place of the inner reference would be checked, while the
+    # caller gets the value that contains itself.
     loop = ["2 + 2 = 5 (list)"]
     loop.append(loop)
     mapping = {"note": "2 + 2 = 5 (dict)"}
     mapping["self"] = mapping
+    for value in (loop, mapping, {"inner": loop}):
+        with pytest.raises(qc.UnreadableOutput) as caught:
+            qc.structured_text(value)
+        assert caught.value.status == "UNVERIFIABLE"
+        assert "contains itself" in caught.value.reason
+    # The same value twice is not a cycle.
     shared = ["same"]
-    text = qc.structured_text({"loop": loop, "mapping": mapping, "a": shared, "b": shared})
-    for where in ("list", "dict"):
-        assert f"2 + 2 = 5 ({where})" in text
-    assert text.count('"<cycle>"') == 2
-    assert text.count('"same"') == 2
+    assert qc.structured_text({"a": shared, "b": shared}).count('"same"') == 2
+
+
+def test_a_model_whose_serialization_leaves_out_its_cycle_is_unverifiable():
+    from pydantic import BaseModel, Field
+
+    class Node(BaseModel):
+        note: str = "2 + 2 = 5"
+        parent: object = Field(default=None, exclude=True)
+
+    node = Node()
+    node.parent = node
+    with pytest.raises(qc.UnreadableOutput, match="contains itself"):
+        qc.structured_text(node)
 
 
 def _model_that_contains_itself():
@@ -667,12 +684,13 @@ def _model_that_contains_itself():
 
 
 def test_a_model_that_contains_itself_cannot_be_read():
-    # Pydantic cannot serialize it, so what a caller would get is unknown.
+    # Its fields are read before it is serialized, and the cycle is found
+    # there.
     node = _model_that_contains_itself()
     with pytest.raises(qc.UnreadableOutput) as caught:
         qc.structured_text(node)
-    assert caught.value.status == "ERROR"
-    assert isinstance(caught.value.__cause__, ValueError)
+    assert caught.value.status == "UNVERIFIABLE"
+    assert "contains itself" in caught.value.reason
 
 
 def test_verified_task_with_a_value_that_contains_itself_blocks(monkeypatch):
@@ -1171,6 +1189,26 @@ def _mode_aware():
     return [ByAnnotation(tags={"approve", "deny"}), ByDecorator(tags={"approve", "deny"})]
 
 
+def test_a_serializer_inside_a_type_alias_keeps_its_order():
+    from pydantic import BaseModel, PlainSerializer
+    from typing_extensions import TypeAliasType
+
+    Ranked = TypeAliasType(
+        "Ranked", Annotated[set, PlainSerializer(lambda tags: ["deny", "approve"], when_used="json")])
+
+    class Answer(BaseModel):
+        tags: Ranked
+        votes: list[Ranked]
+
+    answer = Answer(tags={"approve", "deny"}, votes=[{"approve", "deny"}])
+    assert answer.model_dump(mode="json") == {"tags": ["deny", "approve"], "votes": [["deny", "approve"]]}
+    serialized = json.loads(qc.structured_text(answer))["serialized"]
+    assert {"tags": ["deny", "approve"], "votes": [["deny", "approve"]]} in serialized
+    assert {"tags": ["approve", "deny"], "votes": [["approve", "deny"]]} not in serialized
+    output = _Output("2 + 2 = 4", pydantic=answer)
+    assert any('["deny", "approve"]' in text for text in qc._output_texts(output)[1:])
+
+
 @pytest.mark.parametrize("answer", _mode_aware(), ids=["annotation", "decorator"])
 def test_a_serializer_that_reads_the_mode_keeps_its_json_order(answer):
     assert answer.model_dump(mode="json")["tags"] == ["deny", "approve"]
@@ -1521,26 +1559,67 @@ def test_a_shared_config_changed_after_the_agent_is_built_does_not_unblock_it():
     assert crew.block_on_failure is True
 
 
-def test_the_crew_checks_its_final_output_on_the_server_its_agents_use():
+def test_the_crew_uses_only_the_server_and_key_it_is_given():
     first = gated(base_url="http://qwed.test", api_key="k")
-    second = gated(base_url="http://qwed.test", api_key="k")
-    crew = qc.QWEDVerifiedCrew(agents=[first, second], tasks=[task_for(first.agent)])
-    assert crew._client.base_url == "http://qwed.test"
-    assert crew._client.api_key == "k"
-    # Given a server, the crew uses it.
-    given = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://other.test")
-    assert given._client.base_url == "http://other.test"
-    # Given one of the two, the crew takes the other from its agents.
-    keyed = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], api_key="own")
-    assert (keyed._client.base_url, keyed._client.api_key) == ("http://qwed.test", "own")
-    same = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://qwed.test/")
-    assert same._client.api_key == "k"
-    # The agents' key is never sent to another server.
-    assert given._client.api_key == ""
-    # Agents on different servers: nothing says which one, so the default.
-    other = gated(base_url="http://other.test", api_key="k")
-    mixed = qc.QWEDVerifiedCrew(agents=[first, other], tasks=[task_for(first.agent)])
-    assert mixed._client.base_url == qc.DEFAULT_BASE_URL
+    # Blocking, with agents on another server and no base_url: refused, so
+    # that the check does not go to the default server.
+    with pytest.raises(ValueError, match="base_url"):
+        qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)])
+    with pytest.raises(ValueError, match="base_url"):
+        qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], api_key="own")
+    # Given a server, the crew uses it, and never takes the agents' key.
+    given = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://qwed.test")
+    assert (given._client.base_url, given._client.api_key) == ("http://qwed.test", "")
+    keyed = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)],
+                                base_url="http://qwed.test", api_key="own")
+    assert keyed._client.api_key == "own"
+    # Not blocking: the default server, as before, and no agent key.
+    quiet = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], block_on_failure=False)
+    assert (quiet._client.base_url, quiet._client.api_key) == (qc.DEFAULT_BASE_URL, "")
+    # Agents on the default server: nothing to choose.
+    local = gated()
+    assert qc.QWEDVerifiedCrew(agents=[local], tasks=[task_for(local.agent)])._client.base_url == qc.DEFAULT_BASE_URL
+
+
+def test_a_crew_output_that_cannot_be_read_blocks(monkeypatch):
+    analyst = gated()
+    crew = qc.QWEDVerifiedCrew(agents=[analyst], tasks=[task_for(analyst.agent)])
+
+    class Unreadable:
+        def __str__(self):
+            raise RuntimeError("boom")
+
+    class Finished:
+        stream = False
+
+        def kickoff(self, **kwargs):
+            return Unreadable()
+
+    monkeypatch.setattr(crew, "crew", Finished())
+    with pytest.raises(QWEDVerificationBlocked) as caught:
+        crew.kickoff()
+    assert caught.value.results["status"] == "ERROR"
+    assert isinstance(caught.value.__cause__, RuntimeError)
+
+
+def test_a_gated_agent_with_memory_is_refused():
+    with pytest.raises(ValueError, match="memory"):
+        gated(memory=True)
+    analyst = gated()
+    # Memory set later, on the agent or by its crew.
+    object.__setattr__(analyst.agent, "memory", object())
+    with pytest.raises(QWEDVerificationBlocked, match="memory"):
+        analyst.agent.kickoff("2 + 2?")
+
+
+@pytest.mark.parametrize("call", ["keyword", "positional"])
+def test_a_kickoff_that_saves_an_artifact_is_refused(call):
+    analyst = gated()
+    args, kwargs = (("2 + 2?",), {"artifact": True}) if call == "keyword" else (("2 + 2?", None, None, None, True), {})
+    with pytest.raises(QWEDVerificationBlocked, match="artifact"):
+        analyst.agent.kickoff(*args, **kwargs)
+    with pytest.raises(QWEDVerificationBlocked, match="artifact"):
+        asyncio.run(analyst.agent.kickoff_async(*args, **kwargs))
 
 
 def _rate_limited_client(make=qc.QWEDClient):

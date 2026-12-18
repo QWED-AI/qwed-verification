@@ -279,6 +279,16 @@ _NOT_QWED_TOOLS = "tools that are not QWED tools: "
 # run, before the output is checked.
 _EARLY_OUTPUT_OPTIONS = ("step_callback", "callbacks")
 _EARLY_OUTPUT = "callbacks that get the model's text before it is checked: "
+# CrewAI saves the model's text to memory, and an artifact of kickoff,
+# before it returns the output, so before it is checked.
+_EARLY_SAVE = "CrewAI saves the output before it is checked: "
+# kickoff(messages, response_format, input_files, from_checkpoint, artifact)
+_KICKOFF_ARTIFACT_POSITION = 4
+
+
+def _writable_memory(memory: Any) -> bool:
+    # memory=False and a read-only memory save nothing.
+    return memory is not None and memory is not False and not getattr(memory, "read_only", False)
 
 
 def _is_qwed_tool(tool: Any) -> bool:
@@ -351,7 +361,6 @@ try:
 except ImportError:  # pragma: no cover - older pydantic uses pydantic_core's Url
     pass
 
-_CYCLE = "<cycle>"
 
 
 class _Unordered(list):
@@ -483,6 +492,17 @@ def _stricter(first: Optional[str], second: str) -> str:
     return first if order.index(first) > order.index(second) else second
 
 
+def _alias_body(annotation: Any) -> Any:
+    """The type a type alias (type X = ..., TypeAliasType) stands for; a
+    generic alias (X[int]) by its origin's body."""
+    origin = typing.get_origin(annotation)
+    if type(origin).__name__ == "TypeAliasType":
+        return origin.__value__
+    if type(annotation).__name__ == "TypeAliasType":
+        return annotation.__value__
+    return annotation
+
+
 def _holds_serializer(annotation: Any, seen: frozenset = frozenset()) -> bool:
     """Whether a serializer is attached anywhere in a type, an item type
     too (list[Annotated[set, PlainSerializer(...)]])."""
@@ -490,6 +510,7 @@ def _holds_serializer(annotation: Any, seen: frozenset = frozenset()) -> bool:
         return True
     if id(annotation) in seen:
         return False
+    annotation = _alias_body(annotation)
     args = getattr(annotation, "__metadata__", ()) + typing.get_args(annotation)
     return any(_holds_serializer(arg, seen | {id(annotation)}) for arg in args)
 
@@ -575,6 +596,11 @@ def _aligned_typed(form: Any, value: Any, python: Any, annotation: Any) -> Any:
     whose serializer cannot be placed keeps its order."""
     if not _holds_serializer(annotation):
         return _aligned_json(form, value, python)
+    if _alias_body(annotation) is not annotation:
+        if typing.get_args(annotation):
+            # A generic alias's parameters cannot be placed in its body.
+            return form
+        return _aligned_typed(form, value, python, _alias_body(annotation))
     origin = typing.get_origin(annotation)
     if origin is typing.Annotated:
         return _aligned_annotated(form, value, python, annotation)
@@ -731,11 +757,11 @@ def _leaf(value: Any) -> Any:
 
 def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
     """A structured value as plain data, with every field of it. A value
-    that contains itself is read once; the inner reference becomes a
-    marker instead of recursing without end. A value of any other type
-    raises UnreadableOutput."""
+    that contains itself, or of any other type, raises UnreadableOutput:
+    a marker in place of the inner reference would be checked, while the
+    caller gets the value that contains itself."""
     if id(value) in path:
-        return _CYCLE
+        raise UnreadableOutput("UNVERIFIABLE", f"a {type(value).__qualname__} that contains itself")
     if isinstance(value, enum.Enum):
         # Its value may be a tuple or another container.
         return _every_field(value.value, path | {id(value)})
@@ -922,6 +948,9 @@ if CREWAI_AVAILABLE:
             early = [name for name in _EARLY_OUTPUT_OPTIONS if fields.get(name)]
             if early:
                 gate._refuse(_EARLY_OUTPUT + ", ".join(early))
+            crew = fields.get("crew")
+            if _writable_memory(fields.get("memory")) or _writable_memory(getattr(crew, "_memory", None)):
+                gate._refuse(_EARLY_SAVE + "memory")
             run = _Run()
             return _RUNS.set({**runs, id(self): run}), run
 
@@ -991,7 +1020,15 @@ if CREWAI_AVAILABLE:
                 raise
             return self._qwed_task_exit(run, task, result)
 
+        def _qwed_refuse_artifact(self, args: tuple, kwargs: Dict[str, Any]) -> None:
+            artifact = kwargs.get("artifact")
+            if artifact is None and len(args) > _KICKOFF_ARTIFACT_POSITION:
+                artifact = args[_KICKOFF_ARTIFACT_POSITION]
+            if artifact:
+                self._qwed()._refuse(_EARLY_SAVE + "artifact")
+
         def kickoff(self, *args: Any, **kwargs: Any) -> Any:
+            self._qwed_refuse_artifact(args, kwargs)
             run = self._qwed_enter(None)
             if run is None:
                 return super().kickoff(*args, **kwargs)
@@ -1008,6 +1045,7 @@ if CREWAI_AVAILABLE:
             return self._qwed_exit(run, result)
 
         async def kickoff_async(self, *args: Any, **kwargs: Any) -> Any:
+            self._qwed_refuse_artifact(args, kwargs)
             run = self._qwed_enter(None)
             if run is None:
                 return await super().kickoff_async(*args, **kwargs)
@@ -1021,6 +1059,7 @@ if CREWAI_AVAILABLE:
         if hasattr(Agent, "akickoff"):
 
             async def akickoff(self, *args: Any, **kwargs: Any) -> Any:
+                self._qwed_refuse_artifact(args, kwargs)
                 run = self._qwed_enter(None)
                 if run is None:
                     return await super().akickoff(*args, **kwargs)
@@ -1146,6 +1185,8 @@ class QWEDVerifiedAgent:
         early = [option for option in _EARLY_OUTPUT_OPTIONS if agent_kwargs.get(option)]
         if early:
             problems.append(_EARLY_OUTPUT + ", ".join(early))
+        if _writable_memory(agent_kwargs.get("memory")):
+            problems.append(_EARLY_SAVE + "memory")
         if problems:
             raise ValueError(
                 "block_on_failure=True allows only the QWED tools, which check "
@@ -1247,12 +1288,12 @@ class QWEDVerifiedCrew:
         base_url: Optional[str] = None,
         **crew_kwargs
     ):
-        self._client = self._final_output_client(agents, api_key, base_url)
         self.verified_agents = agents
         self.verify_final_output = verify_final_output
         if block_on_failure is None:
             block_on_failure = any(getattr(a, "_blocks", a.config.block_on_failure) for a in agents)
         self.block_on_failure = block_on_failure
+        self._client = self._final_output_client(agents, api_key, base_url, block_on_failure)
         if block_on_failure and crew_kwargs.get("stream"):
             raise ValueError(
                 "block_on_failure=True refuses stream=True: a streamed token "
@@ -1271,19 +1312,22 @@ class QWEDVerifiedCrew:
             self.crew = None
     
     @staticmethod
-    def _final_output_client(agents: List[Any], api_key: Optional[str], base_url: Optional[str]) -> Any:
-        """The client that checks the final output. When its agents all use
-        one server and key, the crew takes what it is not given from them:
-        the server, and the key, but the key only for that same server, so
-        that it is never sent to another one. Else the default server."""
-        clients = [getattr(agent, "_client", None) for agent in agents]
-        servers = {(getattr(c, "base_url", None), getattr(c, "api_key", None)) for c in clients}
-        if len(servers) == 1:
-            shared_url, shared_key = next(iter(servers))
-            if base_url is None:
-                base_url = shared_url
-            if api_key is None and shared_url and base_url.rstrip("/") == shared_url:
-                api_key = shared_key
+    def _final_output_client(agents: List[Any], api_key: Optional[str], base_url: Optional[str],
+                             blocks: bool) -> Any:
+        """The client that checks the final output: the server and key the
+        crew is given. They are not taken from the agents: the crew's
+        output holds the whole crew's work, which the agents' server was
+        not chosen for, and their key would be used for it. A blocking
+        crew whose agents use another server than the default needs its
+        own base_url, so that its check does not go to the default one."""
+        default = DEFAULT_BASE_URL.rstrip("/")
+        elsewhere = sorted({getattr(getattr(a, "_client", None), "base_url", default) for a in agents} - {default})
+        if blocks and base_url is None and elsewhere:
+            raise ValueError(
+                "block_on_failure=True checks the crew's final output on base_url, which "
+                f"is not given, while its agents use {', '.join(map(str, elsewhere))}: pass "
+                "base_url (and api_key) for the crew's check"
+            )
         return QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
 
     def kickoff(self, **kwargs) -> "CrewVerifiedResult":
@@ -1297,8 +1341,16 @@ class QWEDVerifiedCrew:
                 "reason": "a streamed token reaches the caller before the output can be checked",
             })
         result = self.crew.kickoff(**kwargs)
-        result_text = str(result)
-        
+        try:
+            result_text = str(result)
+        except Exception as error:
+            if not self.block_on_failure:
+                raise
+            raise QWEDVerificationBlocked({
+                "output": "", "verified": False, "status": "ERROR",
+                "reason": f"the crew's output could not be read ({type(error).__name__})",
+            }) from error
+
         # Verify final output
         verification = {"verified": False, "status": "SKIPPED"}
         if self.verify_final_output or self.block_on_failure:
