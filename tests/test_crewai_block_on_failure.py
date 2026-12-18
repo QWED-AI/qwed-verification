@@ -1013,6 +1013,34 @@ def test_a_set_a_serializer_writes_as_a_list_in_both_modes_gives_one_text():
     assert '"1 (serialized)", "9 (serialized)"' in qc.structured_text(first)
 
 
+def test_a_set_under_a_key_a_serializer_renames_gives_one_text():
+    from pydantic import BaseModel, model_serializer
+
+    class Answer(BaseModel):
+        tags: set
+
+        @model_serializer
+        def _all(self) -> dict:
+            return {"labels": self.tags, "claim": "2 + 2 = 5"}
+
+    first, second = Answer(tags=set()), Answer(tags=set())
+    first.tags.update([1, 9])
+    second.tags.update([9, 1])
+    assert first.model_dump(mode="json") != second.model_dump(mode="json")
+    assert qc.structured_text(first) == qc.structured_text(second)
+    assert "2 + 2 = 5" in qc.structured_text(first)
+
+
+def test_an_entry_of_a_pair_list_that_is_not_a_pair_is_aligned():
+    # A serializer may write a mapping with keys that are not text as a
+    # list whose entries are not [key, value] pairs.
+    tags = set()
+    tags.update([9, 1])
+    assert list(tags) == [9, 1]
+    assert qc._aligned([[[9, 1]]], {None: [tags]}) == [[[1, 9]]]
+    assert qc._aligned([[None, [9, 1]]], {None: tags}) == [[None, [1, 9]]]
+
+
 def test_the_integrations_agent_checks_a_json_dict_answer():
     # CrewAI's kickoff result has no json_dict today; one that does is read.
     agent = integrations_agent(ADMITTED)
