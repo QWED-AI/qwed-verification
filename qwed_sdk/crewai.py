@@ -17,6 +17,7 @@ Usage:
 
 import asyncio
 import contextvars
+import dataclasses
 import inspect
 import json
 import threading
@@ -299,18 +300,39 @@ def _model_fields(value: Any) -> Dict[str, Any]:
     data.update(getattr(value, "__pydantic_extra__", None) or {})
     dump = getattr(value, "model_dump", None)
     if callable(dump):
-        for name, item in dump(mode="python").items():
-            data.setdefault(name, item)
+        dumped = dump(mode="python")
+        # A RootModel dumps its root value, which is not a dict; that value
+        # is already in the instance as "root".
+        if isinstance(dumped, dict):
+            for name, item in dumped.items():
+                data.setdefault(name, item)
     return data
+
+
+def _dataclass_fields(value: Any) -> Dict[str, Any]:
+    # Not repr: a field declared with repr=False is left out of it.
+    if hasattr(value, "__dict__"):
+        return dict(vars(value))
+    return dataclasses.asdict(value)
+
+
+def _mapping(value: Dict[Any, Any]) -> Any:
+    if all(isinstance(key, str) for key in value):
+        return {key: _every_field(item) for key, item in value.items()}
+    # Keys of other types are kept as pairs: 1 and "1" would collide as
+    # text, and one value would not be checked.
+    return [[_every_field(key), _every_field(item)] for key, item in value.items()]
 
 
 def _every_field(value: Any) -> Any:
     """A structured value as plain data, with every field of it."""
     if isinstance(getattr(type(value), "model_fields", None), dict):
-        return {str(name): _every_field(item) for name, item in _model_fields(value).items()}
+        return _mapping(_model_fields(value))
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _mapping(_dataclass_fields(value))
     if isinstance(value, dict):
-        return {str(key): _every_field(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
+        return _mapping(value)
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_every_field(item) for item in value]
     return value
 

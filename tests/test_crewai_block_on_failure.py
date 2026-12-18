@@ -20,6 +20,7 @@ CrewAI fails these tests instead of skipping them.
 
 import asyncio
 import contextvars
+import dataclasses
 import importlib
 import importlib.util
 import os
@@ -547,6 +548,54 @@ def _with_extra_and_computed_fields():
             return "2 + 2 = 5 (computed)"
 
     return Sum(note="2 + 2 = 5 (extra)")
+
+
+def test_a_root_model_is_read():
+    from pydantic import BaseModel, RootModel
+
+    class Parts(RootModel[list]):
+        pass
+
+    class Answer(BaseModel):
+        parts: Parts
+
+    assert "2 + 2 = 5" in qc.structured_text(Parts(["2 + 2 = 5"]))
+    assert "2 + 2 = 5" in qc.structured_text(Answer(parts=Parts(["2 + 2 = 5"])))
+
+
+def test_a_dataclass_field_left_out_of_repr_is_read():
+    @dataclasses.dataclass
+    class Detail:
+        note: str = dataclasses.field(default="2 + 2 = 5", repr=False)
+
+    @dataclasses.dataclass(slots=True)
+    class Slotted:
+        note: str = dataclasses.field(default="2 + 2 = 5 (slots)", repr=False)
+
+    text = qc.structured_text({"detail": Detail(), "slotted": Slotted()})
+    assert "2 + 2 = 5" in text
+    assert "2 + 2 = 5 (slots)" in text
+
+
+def test_keys_that_collide_as_text_keep_both_values():
+    text = qc.structured_text({1: "2 + 2 = 5", "1": "safe"})
+    assert "2 + 2 = 5" in text
+    assert "safe" in text
+    assert qc.structured_text({"total": 4}) == '{"total": 4}'
+
+
+def test_verified_task_with_a_root_model_does_not_crash(monkeypatch):
+    from pydantic import RootModel
+
+    class Totals(RootModel[list]):
+        pass
+
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    ran = []
+    qc.verified_task()(ran.append)(_Output("[4]", pydantic=Totals([4])))
+    assert ran
+    assert sent == ["[4]", '{"root": [4]}']
 
 
 def test_extra_and_computed_fields_are_read():
