@@ -38,6 +38,7 @@ os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 from crewai import Agent, Crew, Task  # noqa: E402
 from crewai.llms.base_llm import BaseLLM  # noqa: E402
 from crewai.tools import BaseTool  # noqa: E402
+import pydantic  # noqa: E402
 
 from qwed_sdk import crewai as qc  # noqa: E402
 from qwed_sdk.crewai import QWEDVerificationBlocked  # noqa: E402
@@ -887,14 +888,16 @@ def test_the_structured_types_qwed_reads_give_one_text():
     )
 
 
-@pytest.mark.parametrize("secret", ["SecretStr", "SecretBytes"])
-def test_a_secret_in_a_structured_output_is_unverifiable(secret):
+_SECRETS = [(pydantic.SecretStr, "2 + 2 = 5"), (pydantic.SecretBytes, b"2 + 2 = 5")]
+if hasattr(pydantic, "Secret"):  # pydantic 2.7+
+    _SECRETS.append((pydantic.Secret[int], 5))
+
+
+@pytest.mark.parametrize("kind, hidden", _SECRETS, ids=["SecretStr", "SecretBytes", "Secret[int]"][:len(_SECRETS)])
+def test_a_secret_in_a_structured_output_is_unverifiable(kind, hidden):
     # Only its mask would be checked, and the caller can still read the
     # value it hides.
-    import pydantic
-
-    kind = getattr(pydantic, secret)
-    value = kind("2 + 2 = 5" if secret == "SecretStr" else b"2 + 2 = 5")
+    value = kind(hidden)
     Answer = pydantic.create_model("Answer", secret=(kind, value))
     for structured in (Answer(), {"secret": value}):
         with pytest.raises(qc.UnreadableOutput) as caught:
@@ -1046,32 +1049,22 @@ def test_a_set_under_a_key_a_serializer_renames_gives_one_text():
     assert "2 + 2 = 5" in qc.structured_text(first)
 
 
-def test_a_set_under_a_key_a_json_only_serializer_renames_gives_one_text():
-    # The Python form keeps the field's own name, so neither form has the
-    # renamed key: the list is matched with the set by its items.
+def test_a_list_under_a_key_a_json_only_serializer_adds_keeps_its_order():
+    # Neither the instance nor the Python form has the key, so nothing says
+    # the list came from a set: a ranking of a set's items is checked in
+    # the order the caller gets it.
     from pydantic import BaseModel, model_serializer
 
     class Answer(BaseModel):
-        tags: set
+        candidates: set
 
         @model_serializer(when_used="json")
         def _all(self) -> dict:
-            return {"labels": self.tags, "claim": "2 + 2 = 5"}
+            return {"ranking": ["Bob", "Alice"]}
 
-    first, second = Answer(tags=set()), Answer(tags=set())
-    first.tags.update([1, 9])
-    second.tags.update([9, 1])
-    assert "labels" not in first.model_dump()
-    assert first.model_dump(mode="json") != second.model_dump(mode="json")
-    assert qc.structured_text(first) == qc.structured_text(second)
-    assert "2 + 2 = 5" in qc.structured_text(first)
-
-
-def test_a_list_under_a_renamed_key_unlike_any_set_keeps_its_order():
-    tags = set()
-    tags.update([9, 1])
-    assert qc._aligned({"labels": [9, 2]}, {"tags": tags}) == {"labels": [9, 2]}
-    assert qc._aligned({"labels": [9, 1]}, {"tags": tags}) == {"labels": [1, 9]}
+    answer = Answer(candidates={"Alice", "Bob"})
+    assert "ranking" not in answer.model_dump()
+    assert '"ranking": ["Bob", "Alice"]' in qc.structured_text(answer)
 
 
 def test_an_entry_of_a_pair_list_that_is_not_a_pair_is_aligned():
@@ -1094,10 +1087,12 @@ def test_the_integrations_agent_checks_a_json_dict_answer():
 
 def test_the_integrations_agent_skips_an_empty_json_dict_as_the_gate_does():
     agent = integrations_agent(ADMITTED)
-    agent.client.verify = lambda text, *a, **k: REFUSED if text == "{}" else ADMITTED
+    seen = []
+    agent.client.verify = lambda text, *a, **k: seen.append(text) or ADMITTED
     output = _Output("2 + 2 = 4", json_dict={})
     assert qc._output_texts(output) == ["2 + 2 = 4"]
     assert agent._checked_output(output) is output
+    assert seen and "{}" not in seen
 
 
 def test_a_set_a_serializer_changes_gives_one_text():

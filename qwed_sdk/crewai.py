@@ -425,26 +425,13 @@ def _source_value(source: Any) -> Any:
     return source
 
 
-def _aligned_by_items(form: Any, source: Dict[str, Any]) -> Any:
-    """A form under a key the source does not have (a serializer renamed
-    it): a list with the items of one of the source's sets is sorted."""
-    if not isinstance(form, list):
-        return form
-    items = sorted(map(_canonical, form))
-    for other in source.values():
-        if isinstance(other, (set, frozenset)) and len(other) == len(form) and items == sorted(
-            _canonical(_every_field(item)) for item in other
-        ):
-            return sorted(form, key=_canonical)
-    return form
-
-
 def _aligned_mapping(form: Dict[str, Any], source: Dict[Any, Any]) -> Dict[str, Any]:
     if all(isinstance(key, str) for key in source):
-        return {
-            key: _aligned(item, source[key]) if key in source else _aligned_by_items(item, source)
-            for key, item in form.items()
-        }
+        # A key the source does not have (a serializer renamed it in JSON
+        # mode only) keeps its list as serialized: a list with a set's
+        # items may still be in an order that means something (a ranking),
+        # so it is checked in the order the caller gets.
+        return {key: _aligned(item, source.get(key)) for key, item in form.items()}
     if len(form) != len(source):
         return form
     # Keys that are not text: pydantic writes them as text, its own way, in
@@ -515,13 +502,14 @@ def _leaf(value: Any) -> Any:
         return bytes(value).decode("utf-8", "backslashreplace")
     if isinstance(value, (datetime.date, datetime.time)):
         return value.isoformat()
-    if isinstance(value, _AS_TEXT):
-        return str(value)
+    # Before the types read as text, so that no secret is read as one.
     if isinstance(value, _SECRETS):
         raise UnreadableOutput(
             "UNVERIFIABLE",
             f"a {type(value).__qualname__} is a secret: QWED would check only its mask",
         )
+    if isinstance(value, _AS_TEXT):
+        return str(value)
     raise UnreadableOutput(
         "UNVERIFIABLE",
         f"a value of type {type(value).__qualname__} is not one of the structured types QWED reads",
