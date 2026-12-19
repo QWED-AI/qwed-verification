@@ -257,11 +257,11 @@ class VerificationConfig:
     # (#608). Without a schema, its SQL checks are UNVERIFIABLE.
     sql_schema_ddl: str = ""
     sql_dialect: str = "sqlite"
-    # A structured output's fields declared with exclude=True are left out
-    # of its normal serialization, and may hold what should not leave the
-    # process. They are sent to the QWED server only when this is True;
-    # otherwise an output with one blocks, since it cannot be checked in
-    # full (#821).
+    # A structured output's fields its normal serialization leaves out
+    # (exclude=True, or an exclude_if true for the value) may hold what
+    # should not leave the process. They are sent to the QWED server only
+    # when this is True; otherwise an output with one blocks, since it
+    # cannot be checked in full (#821).
     send_excluded_fields: bool = False
 
     def __post_init__(self):
@@ -375,7 +375,7 @@ except ImportError:  # pragma: no cover - older pydantic uses pydantic_core's Ur
 
 
 
-# What happens to a field declared with exclude=True (#821).
+# What happens to a field serialization leaves out (#821).
 EXCLUDED_REFUSE = "refuse"  # the output cannot be checked in full
 EXCLUDED_OMIT = "omit"      # left out of the text, when nothing blocks
 EXCLUDED_SEND = "send"      # sent, with the caller's consent
@@ -392,23 +392,47 @@ def _excluded_policy(send_excluded_fields: bool, block_on_failure: bool) -> str:
 
 def _is_excluded(info: Any, value: Any) -> bool:
     """Whether serialization leaves a field out: exclude=True, or an
-    exclude_if (pydantic 2.11+) that is true for its value, as pydantic
-    calls it when it serializes."""
+    exclude_if (pydantic 2.12+) that is true for its value, as pydantic
+    calls it when it serializes. A predicate that raises counts as true."""
     if getattr(info, "exclude", None) is True:
         return True
     exclude_if = getattr(info, "exclude_if", None)
-    return callable(exclude_if) and bool(exclude_if(value))
+    if not callable(exclude_if):
+        return False
+    try:
+        return bool(exclude_if(value))
+    except Exception:
+        return True
+
+
+def _declared_fields(cls: type) -> List[Dict[str, Any]]:
+    """The fields each pydantic class in ``cls``'s MRO declares. A parent
+    model serializes a subclass instance by the schema of the field's
+    declared type, which may be any of these, so a field excluded in one of
+    them may be left out of what the parent sends."""
+    found = []
+    for klass in cls.__mro__:
+        own = vars(klass)
+        fields = own.get("__pydantic_fields__") or own.get("model_fields")
+        if isinstance(fields, dict) and fields:
+            found.append(fields)
+    # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
+    # does is treated the same.
+    computed = getattr(cls, "model_computed_fields", None)
+    if isinstance(computed, dict) and computed:
+        found.append(computed)
+    return found
 
 
 def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
     """The fields of a pydantic model or dataclass as the policy allows: a
-    field its serialization leaves out (exclude=True, exclude_if) is kept
-    only with consent."""
-    declared = dict(getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None) or {})
-    # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
-    # does is treated the same.
-    declared.update(getattr(cls, "model_computed_fields", None) or {})
-    excluded = [name for name, info in declared.items() if name in data and _is_excluded(info, data[name])]
+    field serialization leaves out (exclude=True, exclude_if), in this class
+    or a pydantic base class, is kept only with consent."""
+    excluded = []
+    for fields in _declared_fields(cls):
+        for name, info in fields.items():
+            if name in data and name not in excluded and _is_excluded(info, data[name]):
+                excluded.append(name)
     if not excluded:
         return data
     policy = _EXCLUDED_POLICY.get()
@@ -905,9 +929,10 @@ def _canonical(value: Any) -> str:
 def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
     """The text of a structured value, every field of it. Raises
     UnreadableOutput when a value is not one of the types QWED reads, or
-    reading it fails. A field declared with exclude=True raises too
-    (``excluded`` EXCLUDED_REFUSE), is left out (EXCLUDED_OMIT), or is
-    read (EXCLUDED_SEND)."""
+    reading it fails. A field serialization leaves out (exclude=True, or an
+    exclude_if true for its value) raises too (``excluded``
+    EXCLUDED_REFUSE), is left out (EXCLUDED_OMIT), or is read
+    (EXCLUDED_SEND)."""
     if excluded not in (EXCLUDED_REFUSE, EXCLUDED_OMIT, EXCLUDED_SEND):
         raise ValueError(f"excluded must be one of refuse, omit, send; got {excluded!r}")
     token = _EXCLUDED_POLICY.set(excluded)
@@ -1577,9 +1602,10 @@ def verified_task(
     ``QWEDVerificationBlocked`` and the callback does not run; so does a
     structured output QWED cannot read in full (``UnreadableOutput``).
     ``base_url`` is the QWED server (by default http://localhost:8000).
-    A structured output's fields declared with ``exclude=True`` are sent
-    to it only with ``send_excluded_fields=True``; without it they are
-    left out, and under ``block_on_failure`` the output blocks (#821).
+    A structured output's fields its serialization leaves out
+    (``exclude=True``, or an ``exclude_if`` true for the value) are sent to
+    it only with ``send_excluded_fields=True``; without it they are left
+    out, and under ``block_on_failure`` the output blocks (#821).
     
     Example:
         @verified_task(verify_output=True)

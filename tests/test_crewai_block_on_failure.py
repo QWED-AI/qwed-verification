@@ -1590,7 +1590,15 @@ def test_an_excluded_value_in_a_serialized_form_is_not_sent_without_consent(monk
     assert not any("internal" in text for text in sent)
 
 
+def _needs_exclude_if():
+    from pydantic.fields import FieldInfo
+
+    if "exclude_if" not in FieldInfo.__slots__:
+        pytest.skip("exclude_if needs pydantic 2.12 or later")
+
+
 def test_a_field_exclude_if_leaves_out_is_treated_as_excluded():
+    _needs_exclude_if()
     from pydantic import BaseModel, Field
 
     class Answer(BaseModel):
@@ -1605,6 +1613,44 @@ def test_a_field_exclude_if_leaves_out_is_treated_as_excluded():
     assert "internal" in qc.structured_text(hidden, qc.EXCLUDED_SEND)
     # Where exclude_if is false the field is serialized, so it is read.
     assert qc.structured_text(shown) == '{"note": "2 + 2 = 5", "total": 4}'
+
+
+def test_an_exclude_if_that_raises_counts_as_excluded():
+    _needs_exclude_if()
+    from pydantic import BaseModel, Field
+
+    def broken(value):
+        raise RuntimeError("cannot decide")
+
+    class Answer(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal", exclude_if=broken)
+
+    with pytest.raises(qc.UnreadableOutput, match="excluded from serialization"):
+        qc.structured_text(Answer())
+    assert qc.structured_text(Answer(), qc.EXCLUDED_OMIT) == '{"total": 4}'
+
+
+def test_a_field_a_base_class_excludes_is_excluded_in_a_subclass():
+    from pydantic import BaseModel, Field
+
+    class Base(BaseModel):
+        note: str = Field(default="internal (base)", exclude=True)
+
+    class Child(Base):
+        # Redeclared without exclude; a parent that declares Base dumps it
+        # by Base's schema, which leaves it out.
+        note: str = "internal (child)"
+
+    class Outer(BaseModel):
+        detail: Base
+
+    value = Outer(detail=Child())
+    assert "internal" not in value.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="Child.note is excluded"):
+        qc.structured_text(value)
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+    assert "internal (child)" in qc.structured_text(value, qc.EXCLUDED_SEND)
 
 
 def test_a_field_with_exclude_false_is_read():
