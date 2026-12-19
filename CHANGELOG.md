@@ -101,7 +101,10 @@ opens from then.
     which the model's normal serialization leaves out and which may hold what should not
     leave the process, is sent to the QWED server only with
     `send_excluded_fields=True` (`VerificationConfig`, `verified_task`, the
-    integrations agent's config). Without it the gate and a blocking
+    integrations agent's config). A standard dataclass's exclusions are
+    read from pydantic's schema for it (through any validator around its
+    fields) and from that of every model it is read in; one that no schema
+    describes is refused without consent, and the next check asks again. Without it the gate and a blocking
     `verified_task` raise, since the output cannot be checked in full, the
     integrations agent replaces the output with an error message, and a
     `verified_task` that only records sends neither the field nor any
@@ -111,11 +114,7 @@ opens from then.
     sends nothing (#821). Known limitation: with `output_json`, CrewAI's
     `json_dict` already leaves excluded fields out, but the output carries
     no model class, so a value the model wrote for such a field into the
-    text is not recognized. A standard dataclass's exclusions are read
-    from pydantic's schema for it (through any validator around its
-    fields), or from that of the model it is read in; where neither
-    describes it, it is sent only with consent, and the next check tries
-    again.
+    text is not recognized.
     QWED reads a bounded set of
     types: text, numbers, booleans, `None`, lists, tuples, sets, `dict`s,
     pydantic models, dataclasses, enums, `bytes`, dates and times,

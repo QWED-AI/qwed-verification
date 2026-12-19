@@ -437,10 +437,19 @@ class _AnyOf:
         self.exclude_if = (lambda value: any(bool(check(value)) for check in predicates)) if predicates else None
 
 
-# The core schemas of the pydantic models being read, innermost last: a
-# standard dataclass nested in one may resolve only there (a type alias
-# defined beside both, in a function).
-_ENCLOSING: contextvars.ContextVar[tuple] = contextvars.ContextVar("qwed_enclosing_schemas", default=())
+# The built core schemas of the pydantic classes read so far in one
+# structured_text call. A standard dataclass nested in one may resolve only
+# there (a type alias defined beside both, in a function); a parent's
+# fields are always read before what they hold, on every path.
+_SEEN_SCHEMAS: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("qwed_seen_schemas", default=None)
+
+
+def _note_schema(cls: type) -> None:
+    seen = _SEEN_SCHEMAS.get()
+    schema = vars(cls).get("__pydantic_core_schema__")
+    # Not built (a mock), not a pydantic class, or outside structured_text.
+    if seen is not None and isinstance(schema, dict) and not any(schema is other for other in seen):
+        seen.append(schema)
 
 
 def _dataclass_args(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -458,8 +467,10 @@ def _dataclass_args(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _exclusions_in(schema: Any, klass: type) -> Optional[Dict[str, Any]]:
     """The exclude and exclude_if of a standard dataclass's fields as a
     core schema has them, which is what serialization uses; None when the
-    schema does not hold the dataclass's fields."""
-    pending = [schema]
+    schema does not hold the dataclass's fields. Every node for the class
+    counts (inline and under definitions); one whose fields cannot be read
+    adds nothing, and the class is known only if one can be read."""
+    pending, found = [schema], None
     while pending:
         node = pending.pop()
         if isinstance(node, list):
@@ -467,15 +478,24 @@ def _exclusions_in(schema: Any, klass: type) -> Optional[Dict[str, Any]]:
             continue
         if not isinstance(node, dict):
             continue
-        if node.get("type") == "dataclass" and node.get("cls") is klass:
-            args = _dataclass_args(node)
-            if args is None:
-                # Its fields are not where they can be read: not known.
-                return None
-            return {item["name"]: _Declared(item.get("serialization_exclude"), item.get("serialization_exclude_if"))
-                    for item in args.get("fields", ())}
+        args = _dataclass_args(node) if node.get("type") == "dataclass" and node.get("cls") is klass else None
+        if args is not None:
+            found = _merged(found, {item["name"]: _Declared(item.get("serialization_exclude"),
+                                                             item.get("serialization_exclude_if"))
+                                    for item in args.get("fields", ())})
         pending.extend(node.values())
-    return None
+    return found
+
+
+def _merged(first: Optional[Dict[str, Any]], second: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Two descriptions of one dataclass's fields: a field is excluded if
+    either excludes it."""
+    if first is None or second is None:
+        return second if first is None else first
+    merged = dict(first)
+    for name, declared in second.items():
+        merged[name] = _AnyOf([merged[name], declared]) if name in merged else declared
+    return merged
 
 
 def _schema_exclusions(klass: type) -> Optional[Dict[str, Any]]:
@@ -524,32 +544,37 @@ class _Undescribed(Exception):
 
 
 @functools.lru_cache(maxsize=256)
-def _described_declarations(klass: type) -> Dict[str, Any]:
+def _cached_own_exclusions(klass: type) -> Dict[str, Any]:
     # Raises when pydantic cannot describe the class, so that a failure is
-    # not cached: a forward reference may resolve before the next check.
+    # not cached (lru_cache keeps no raise): a forward reference may
+    # resolve before the next check.
     schema = _schema_exclusions(klass)
     if schema is None:
         raise _Undescribed(klass.__qualname__)
-    return _combined_declarations(klass, schema)
+    return schema
+
+
+def _own_exclusions(klass: type) -> Optional[Dict[str, Any]]:
+    """What a standard dataclass's own schema excludes; None, and asked
+    again next time, when pydantic cannot describe it."""
+    try:
+        return _cached_own_exclusions(klass)
+    except _Undescribed:
+        return None
 
 
 def _stdlib_dataclass_declarations(klass: type) -> Tuple[bool, Dict[str, Any]]:
     """Whether pydantic could describe a standard dataclass, and what it
-    excludes of its fields. Its own schema first (cached once it builds),
-    else the schema of a model it is read in, which may resolve what its
-    own cannot (not cached: it depends on where it is read)."""
-    try:
-        return True, _described_declarations(klass)
-    except _Undescribed:
-        pass
-    for schema in reversed(_ENCLOSING.get()):
-        found = _exclusions_in(schema, klass)
-        if found is not None:
-            return True, _combined_declarations(klass, found)
-    return False, _combined_declarations(klass, None)
+    excludes of its fields: by its own schema and by the schema of every
+    model read so far that holds it, which may resolve what its own cannot,
+    so that a field one of them excludes counts."""
+    found = _own_exclusions(klass)
+    for schema in _SEEN_SCHEMAS.get() or ():
+        found = _merged(found, _exclusions_in(schema, klass))
+    return found is not None, _combined_declarations(klass, found)
 
 
-_stdlib_dataclass_declarations.cache_clear = _described_declarations.cache_clear  # type: ignore[attr-defined]
+_stdlib_dataclass_declarations.cache_clear = _cached_own_exclusions.cache_clear  # type: ignore[attr-defined]
 
 
 def _declared_fields(cls: type) -> List[Dict[str, Any]]:
@@ -586,6 +611,9 @@ def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
     """The fields of a pydantic model or dataclass as the policy allows: a
     field serialization leaves out (exclude=True, exclude_if), in this class
     or a pydantic base class, is kept only with consent."""
+    # Noted before what the fields hold is read, on every path that reads
+    # them, so a dataclass nested in this class can be described by it.
+    _note_schema(cls)
     excluded = []
     for fields in _declared_fields(cls):
         for name, info in fields.items():
@@ -1054,20 +1082,6 @@ def _leaf(value: Any) -> Any:
     )
 
 
-def _within_schema(cls: type, read: Callable, value: Any, path: frozenset) -> Any:
-    """read(value, path), with the class's built core schema among the
-    enclosing ones while its fields are read."""
-    schema = vars(cls).get("__pydantic_core_schema__")
-    if not isinstance(schema, dict):
-        # Not built (a mock), or not a pydantic class.
-        return read(value, path)
-    token = _ENCLOSING.set(_ENCLOSING.get() + (schema,))
-    try:
-        return read(value, path)
-    finally:
-        _ENCLOSING.reset(token)
-
-
 def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
     """A structured value as plain data, with every field of it. A value
     that contains itself, or of any other type, raises UnreadableOutput:
@@ -1079,10 +1093,9 @@ def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
         # Its value may be a tuple or another container.
         return _every_field(value.value, path | {id(value)})
     if isinstance(getattr(type(value), "model_fields", None), dict):
-        return _within_schema(type(value), _model, value, path | {id(value)})
+        return _model(value, path | {id(value)})
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _within_schema(type(value), lambda item, inner: _mapping(_dataclass_fields(item), inner),
-                              value, path | {id(value)})
+        return _mapping(_dataclass_fields(value), path | {id(value)})
     if isinstance(value, dict):
         return _mapping(value, path | {id(value)})
     if isinstance(value, (set, frozenset)):
@@ -1116,6 +1129,7 @@ def _structured_text_counted(value: Any, excluded: str = EXCLUDED_REFUSE) -> Tup
     token = _EXCLUDED_POLICY.set(excluded)
     omitted = [0]
     counted = _OMITTED.set(omitted)
+    seen = _SEEN_SCHEMAS.set([])
     try:
         return _canonical(_every_field(value)), omitted[0]
     except UnreadableOutput:
@@ -1125,6 +1139,7 @@ def _structured_text_counted(value: Any, excluded: str = EXCLUDED_REFUSE) -> Tup
             "ERROR", f"the structured output could not be read ({type(error).__name__})",
         ) from error
     finally:
+        _SEEN_SCHEMAS.reset(seen)
         _OMITTED.reset(counted)
         _EXCLUDED_POLICY.reset(token)
 

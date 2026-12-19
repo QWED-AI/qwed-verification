@@ -1850,12 +1850,52 @@ def test_a_dataclass_exclusion_behind_a_validator_wrapper_is_read():
     assert qc.structured_text(wrapped, qc.EXCLUDED_OMIT) == '{"total": 4}'
 
 
+def _dataclass_node(klass, **fields):
+    return {"type": "dataclass", "cls": klass, "schema": {"type": "function-before", "schema": {
+        "type": "dataclass-args",
+        "fields": [{"name": name, "serialization_exclude": exclude} for name, exclude in fields.items()]}}}
+
+
 def test_a_dataclass_schema_with_no_fields_node_is_not_known():
     @dataclasses.dataclass
     class Detail:
         total: int = 4
 
     assert qc._exclusions_in({"type": "dataclass", "cls": Detail, "schema": {"type": "any"}}, Detail) is None
+
+
+def test_every_node_of_a_dataclass_in_a_schema_counts():
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        secret: str = "2 + 2 = 5"
+
+    unreadable = {"type": "dataclass", "cls": Detail, "schema": {"type": "any"}}
+    # One node whose fields cannot be read does not hide a readable one.
+    # (In either order of the walk.)
+    for schema in ({"definitions": [_dataclass_node(Detail, secret=True)], "inline": unreadable},
+                   {"inline": unreadable, "definitions": [_dataclass_node(Detail, secret=True)]}):
+        assert qc._exclusions_in(schema, Detail)["secret"].exclude is True
+    # Two readable nodes: a field either excludes is excluded.
+    for nodes in ([_dataclass_node(Detail, secret=True), _dataclass_node(Detail, secret=None)],
+                  [_dataclass_node(Detail, secret=None), _dataclass_node(Detail, secret=True)]):
+        assert qc._AnyOf([qc._exclusions_in(nodes, Detail)["secret"]]).exclude is True
+
+
+def test_every_schema_that_describes_a_dataclass_counts(monkeypatch):
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        secret: str = "2 + 2 = 5"
+
+    monkeypatch.setattr(qc, "_own_exclusions", lambda klass: None)
+    token = qc._SEEN_SCHEMAS.set([_dataclass_node(Detail, secret=None), _dataclass_node(Detail, secret=True)])
+    try:
+        described, declared = qc._stdlib_dataclass_declarations(Detail)
+    finally:
+        qc._SEEN_SCHEMAS.reset(token)
+    assert described is True
+    assert declared["secret"].exclude is True
 
 
 def _late_dataclass():
@@ -1881,7 +1921,8 @@ def test_a_dataclass_pydantic_could_not_describe_yet_is_retried():
 
 
 def _same_factory():
-    Alias = int  # noqa: N806, F841 - resolved only in the parent's schema
+    # Alias resolves only here, so only the parent's schema has it.
+    Alias = int  # noqa: N806
 
     @dataclasses.dataclass
     class Detail:
@@ -1890,11 +1931,28 @@ def _same_factory():
     class Parent(pydantic.BaseModel):
         detail: Detail
 
-    return Parent, Detail
+    class Base(pydantic.BaseModel):
+        note: str = "2 + 2 = 4"
+
+    class Sub(Base):
+        detail: Detail
+
+    class Holder(pydantic.BaseModel):
+        # Declared as Base: the holder's schema does not hold Detail.
+        item: Base
+
+    return Parent, Detail, Alias, Sub, Holder
+
+
+def test_a_dataclass_in_a_subclass_instance_is_described_by_the_subclass_schema():
+    _, detail, _, sub, holder = _same_factory()
+    answer = holder(item=sub(detail=detail()))
+    assert '"total": 4' in qc.structured_text(answer)
 
 
 def test_a_nested_dataclass_is_described_by_its_parents_schema():
-    parent, detail = _same_factory()
+    parent, detail, alias, _, _ = _same_factory()
+    assert alias is int
     answer = parent(detail=detail())
     assert answer.model_dump() == {"detail": {"total": 4}}
     assert qc.structured_text(answer) == '{"detail": {"total": 4}}'
