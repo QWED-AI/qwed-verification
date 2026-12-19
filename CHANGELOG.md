@@ -108,7 +108,10 @@ opens from then.
     serialized form of a model that holds it, at any depth; it sends that
     model's other fields, and not the output's text or `json_dict`, which
     may hold the same value; beside a structured value it cannot read, it
-    sends nothing (#821).
+    sends nothing (#821). Known limitation: with `output_json`, CrewAI's
+    `json_dict` already leaves excluded fields out, but the output carries
+    no model class, so a value the model wrote for such a field into the
+    text is not recognized.
     QWED reads a bounded set of
     types: text, numbers, booleans, `None`, lists, tuples, sets, `dict`s,
     pydantic models, dataclasses, enums, `bytes`, dates and times,

@@ -32,7 +32,7 @@ import threading
 import typing
 import uuid
 import warnings
-from typing import Any, Dict, List, Optional, Callable
+from typing import Any, Dict, List, Optional, Callable, Tuple
 from dataclasses import dataclass, field
 
 from ._tool_answers import (
@@ -421,6 +421,15 @@ def _declared_fields(cls: type) -> List[Dict[str, Any]]:
         fields = own.get("__pydantic_fields__") or own.get("model_fields")
         if isinstance(fields, dict) and fields:
             found.append(fields)
+            continue
+        # A standard dataclass that pydantic serializes reads a pydantic
+        # Field given as a field's default.
+        stdlib = own.get("__dataclass_fields__")
+        if isinstance(stdlib, dict):
+            found.append({
+                name: item.default for name, item in stdlib.items()
+                if type(item.default).__name__ == "FieldInfo"
+            })
     # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
     # does is treated the same.
     computed = getattr(cls, "model_computed_fields", None)
@@ -932,16 +941,17 @@ def _canonical(value: Any) -> str:
 
 
 def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
-    return _structured_text_counted(value, excluded)[0]
-
-
-def _structured_text_counted(value: Any, excluded: str = EXCLUDED_REFUSE) -> tuple:
     """The text of a structured value, every field of it. Raises
     UnreadableOutput when a value is not one of the types QWED reads, or
     reading it fails. A field serialization leaves out (exclude=True, or an
     exclude_if true for its value) raises too (``excluded``
     EXCLUDED_REFUSE), is left out (EXCLUDED_OMIT), or is read
-    (EXCLUDED_SEND)."""
+    (EXCLUDED_SEND). Any other ``excluded`` raises ValueError."""
+    return _structured_text_counted(value, excluded)[0]
+
+
+def _structured_text_counted(value: Any, excluded: str = EXCLUDED_REFUSE) -> Tuple[str, int]:
+    """structured_text, and how many excluded fields it left out."""
     if excluded not in (EXCLUDED_REFUSE, EXCLUDED_OMIT, EXCLUDED_SEND):
         raise ValueError(f"excluded must be one of refuse, omit, send; got {excluded!r}")
     token = _EXCLUDED_POLICY.set(excluded)
@@ -965,27 +975,30 @@ def _output_texts(result: Any, excluded: str = EXCLUDED_REFUSE) -> List[str]:
     CrewAI keeps beside it (``pydantic``, ``json_dict``), which a separate
     model call may have produced and so may say something else."""
     try:
-        texts = [_output_text(result)]
-        structured = getattr(result, "pydantic", None)
-        if structured is not None:
-            projected, omitted = _structured_text_counted(structured, excluded)
-            if omitted:
-                # The text and json_dict may hold what the model's excluded
-                # fields hold, and cannot be projected the same way; only
-                # the projection is sent (#821).
-                return [projected]
-            texts.append(projected)
+        text = _output_text(result)
+        structured = [value for value in (getattr(result, "pydantic", None),) if value is not None]
         as_json = getattr(result, "json_dict", None)
         # An empty json_dict says nothing to check.
         if as_json:
-            texts.append(structured_text(as_json, excluded))
+            structured.append(as_json)
+        projections, projected_without = [], []
+        for value in structured:
+            projected, omitted = _structured_text_counted(value, excluded)
+            projections.append(projected)
+            if omitted:
+                projected_without.append(projected)
     except UnreadableOutput:
         raise
     except Exception as error:
         raise UnreadableOutput(
             "ERROR", f"the output could not be read ({type(error).__name__})",
         ) from error
-    return texts
+    if projected_without:
+        # The text, and a structured value nothing was left out of, may
+        # hold what the excluded fields hold; only the projections that
+        # left them out are sent (#821).
+        return projected_without
+    return [text] + projections
 
 
 def _current_owner() -> tuple:
@@ -1570,6 +1583,21 @@ class CrewVerifiedResult:
 # Task Decorator
 # ============================================================================
 
+def _unreadable_fallback(output: Any, send_excluded_fields: bool) -> List[str]:
+    """What a recording verified_task sends of an output it could not read
+    in full: its text, unless a structured value beside it (``pydantic``,
+    ``json_dict``) may have excluded fields the text holds too (#821),
+    which could not be told apart."""
+    raw = getattr(output, "raw", output)
+    if not isinstance(raw, str):
+        return []
+    if send_excluded_fields:
+        return [raw]
+    if getattr(output, "pydantic", None) is not None or getattr(output, "json_dict", None):
+        return []
+    return [raw]
+
+
 def _check_task_output(client: Any, output: Any, block_on_failure: bool, send_excluded_fields: bool = False) -> None:
     """Verifies a task output for ``verified_task``; under
     ``block_on_failure`` an output QWED did not verify, or could not check,
@@ -1584,12 +1612,7 @@ def _check_task_output(client: Any, output: Any, block_on_failure: bool, send_ex
                 "output": "", "verified": False, "status": error.status, "reason": error.reason,
             }) from error
         print(f"[QWED] Task output could not be read in full: {error.reason}")
-        raw = getattr(output, "raw", output)
-        texts = [raw] if isinstance(raw, str) else []
-        # The text may hold what a structured value's excluded fields hold
-        # (#821), which could not be told apart here.
-        if getattr(output, "pydantic", None) is not None and not send_excluded_fields:
-            texts = []
+        texts = _unreadable_fallback(output, send_excluded_fields)
     for text in texts:
         try:
             result = client.verify(text)

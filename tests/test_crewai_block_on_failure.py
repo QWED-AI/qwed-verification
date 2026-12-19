@@ -1709,9 +1709,50 @@ def test_the_blocking_paths_send_nothing_when_the_text_holds_an_excluded_value(m
     sent = []
     monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
     output = _Output('{"total":4,"note":"internal"}', pydantic=_Secret.model()())
+    callback = qc.verified_task(block_on_failure=True)(lambda output: None)
     with pytest.raises(QWEDVerificationBlocked):
-        qc.verified_task(block_on_failure=True)(lambda output: None)(output)
+        callback(output)
     assert sent == []
+
+
+def test_a_recording_verified_task_sends_no_text_beside_a_json_dict_with_an_excluded_field(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"total":4,"note":"internal"}', json_dict={"detail": _Secret.model()()})
+    qc.verified_task()(lambda output: None)(output)
+    assert sent == ['{"detail": {"total": 4}}']
+
+
+def test_a_recording_verified_task_sends_no_text_beside_an_unreadable_json_dict(monkeypatch):
+    import threading
+
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"note":"internal"}', json_dict={"detail": _Secret.model()(), "lock": threading.Lock()})
+    qc.verified_task()(lambda output: None)(output)
+    assert sent == []
+    qc.verified_task()(lambda output: None)(_Output("2 + 2 = 4"))
+    assert sent == ["2 + 2 = 4"]
+
+
+def test_a_standard_dataclass_with_an_excluded_pydantic_field_is_excluded():
+    import dataclasses
+    from pydantic import BaseModel, Field
+
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        note: str = Field(default="internal (default)", exclude=True)
+
+    class Outer(BaseModel):
+        detail: Detail
+
+    value = Outer(detail=Detail(note="internal (set)"))
+    assert "internal" not in value.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="Detail.note is excluded"):
+        qc.structured_text(value)
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+    assert "internal (set)" in qc.structured_text(value, qc.EXCLUDED_SEND)
 
 
 def test_a_field_with_exclude_false_is_read():
