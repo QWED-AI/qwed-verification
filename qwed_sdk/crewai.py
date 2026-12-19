@@ -465,8 +465,11 @@ def _schema_exclusions(klass: type) -> Optional[Dict[str, Any]]:
 def _field_declarations(item: Any, hint: Any) -> List[Any]:
     """Every place a standard dataclass field can declare exclude or
     exclude_if: a Field as its default, each Field in Annotated, and its
-    metadata."""
+    metadata. An annotation written as a string is not evaluated here;
+    pydantic's schema has it."""
     found = []
+    if _FieldInfo is None:
+        return found
     if isinstance(item.default, _FieldInfo):
         found.append(item.default)
     if typing.get_origin(hint) is typing.Annotated:
@@ -484,14 +487,9 @@ def _stdlib_dataclass_declarations(klass: type) -> Tuple[bool, Dict[str, Any]]:
     uses, and by every declaration of each field, so one missed by another
     still counts."""
     schema = _schema_exclusions(klass)
-    try:
-        # Resolves annotations written as strings (from __future__ import annotations).
-        hints = typing.get_type_hints(klass, include_extras=True)
-    except Exception:
-        hints = {}
     found = {}
     for name, item in vars(klass)["__dataclass_fields__"].items():
-        declarations = _field_declarations(item, hints.get(name, item.type))
+        declarations = _field_declarations(item, item.type)
         if schema and name in schema:
             declarations.append(schema[name])
         if declarations:
@@ -511,7 +509,8 @@ def _declared_fields(cls: type) -> List[Dict[str, Any]]:
         if isinstance(fields, dict) and fields:
             found.append(fields)
             continue
-        if isinstance(own.get("__dataclass_fields__"), dict) and _FieldInfo is not None:
+        if isinstance(own.get("__dataclass_fields__"), dict):
+            # Without pydantic no schema builds, so this refuses too.
             described, declared = _stdlib_dataclass_declarations(klass)
             if not described and _EXCLUDED_POLICY.get() != EXCLUDED_SEND:
                 raise UnreadableOutput(

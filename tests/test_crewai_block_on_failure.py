@@ -1805,15 +1805,12 @@ def test_an_annotation_written_as_a_string_is_resolved():
         note: "Annotated[str, pydantic.Field(exclude=True)]" = "internal"
 
     assert isinstance(dataclasses.fields(Detail)[0].type, str)
+    # The string is not evaluated here; pydantic's schema resolves it.
+    item = dataclasses.fields(Detail)[0]
+    assert qc._field_declarations(item, item.type) == []
     described, declared = qc._stdlib_dataclass_declarations(Detail)
     assert described
     assert declared["note"].exclude is True
-    # Without pydantic's schema, the declaration alone is found.
-    item = dataclasses.fields(Detail)[0]
-    assert qc._field_declarations(item, item.type) == []
-    import typing
-    resolved = typing.get_type_hints(Detail, include_extras=True)["note"]
-    assert qc._AnyOf(qc._field_declarations(item, resolved)).exclude is True
 
 
 def test_a_standard_dataclass_pydantic_cannot_describe_is_sent_only_with_consent():
@@ -1824,11 +1821,29 @@ def test_a_standard_dataclass_pydantic_cannot_describe_is_sent_only_with_consent
         total: int = 4
         later: "NotDefinedAnywhere" = None  # noqa: F821
 
+    detail = Detail()
     with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
-        qc.structured_text(Detail())
+        qc.structured_text(detail)
     with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
-        qc.structured_text(Detail(), qc.EXCLUDED_OMIT)
-    assert qc.structured_text(Detail(), qc.EXCLUDED_SEND) == '{"later": null, "total": 4}'
+        qc.structured_text(detail, qc.EXCLUDED_OMIT)
+    assert qc.structured_text(detail, qc.EXCLUDED_SEND) == '{"later": null, "total": 4}'
+
+
+def test_without_pydantic_a_standard_dataclass_is_sent_only_with_consent(monkeypatch):
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+
+    monkeypatch.setattr(qc, "_TypeAdapter", None)
+    monkeypatch.setattr(qc, "_FieldInfo", None)
+    qc._stdlib_dataclass_declarations.cache_clear()
+    detail = Detail()
+    try:
+        with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+            qc.structured_text(detail)
+        assert qc.structured_text(detail, qc.EXCLUDED_SEND) == '{"total": 4}'
+    finally:
+        qc._stdlib_dataclass_declarations.cache_clear()
 
 
 def test_a_standard_dataclass_with_an_excluded_pydantic_field_is_excluded():
