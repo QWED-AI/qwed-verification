@@ -15,6 +15,23 @@ Usage:
     )
 """
 
+import asyncio
+import contextvars
+import copy
+import dataclasses
+import datetime
+import decimal
+import enum
+import functools
+import inspect
+import ipaddress
+import json
+import operator
+import pathlib
+import threading
+import typing
+import uuid
+import warnings
 from typing import Any, Dict, List, Optional, Callable
 from dataclasses import dataclass, field
 
@@ -40,6 +57,7 @@ except ImportError:
 try:
     from crewai import Agent, Crew
     from crewai.tools import BaseTool
+    from pydantic import PrivateAttr
     CREWAI_AVAILABLE = True
 except ImportError:
     CREWAI_AVAILABLE = False
@@ -50,6 +68,25 @@ except ImportError:
         pass
     class BaseTool:
         pass
+
+
+# The QWED server used when no base_url is given.
+DEFAULT_BASE_URL = "http://localhost:8000"
+
+
+class QWEDVerificationBlocked(Exception):
+    """Raised under ``VerificationConfig(block_on_failure=True)`` when QWED
+    did not verify an output, UNVERIFIABLE included, or when a run could not
+    be checked (streaming, a tool that is not a QWED tool). ``results`` holds
+    the record of that output, as in ``verification_results``."""
+
+    def __init__(self, results: Dict[str, Any]):
+        self.results = results
+        reason = results.get("reason")
+        super().__init__(
+            f"QWED did not verify the output ({results.get('status')}"
+            + (f": {reason}" if reason else "") + ")"
+        )
 
 
 # ============================================================================
@@ -87,7 +124,7 @@ class QWEDVerificationTool(BaseTool if CREWAI_AVAILABLE else object):
             super().__init__()
         self._client = QWEDClient(
             api_key=api_key or "",
-            base_url=base_url or "http://localhost:8000"
+            base_url=base_url or DEFAULT_BASE_URL
         )
     
     def _run(self, query: str) -> str:
@@ -201,7 +238,14 @@ class QWEDSQLTool(QWEDVerificationTool):
 
 @dataclass
 class VerificationConfig:
-    """Configuration for agent verification."""
+    """Configuration for agent verification.
+
+    ``block_on_failure=True`` makes the agent a gate: each output of its
+    tasks and of ``kickoff`` is sent to QWED, and one QWED did not verify
+    raises ``QWEDVerificationBlocked`` instead of being returned. The agent
+    may then use only the QWED tools, and a run that streams is refused.
+    ``auto_correct`` has no effect.
+    """
     enabled: bool = True
     verify_math: bool = True
     verify_code: bool = True
@@ -214,12 +258,880 @@ class VerificationConfig:
     sql_schema_ddl: str = ""
     sql_dialect: str = "sqlite"
 
+    def __post_init__(self):
+        if self.auto_correct:
+            # Nothing ever read it: no output was corrected.
+            warnings.warn(
+                "VerificationConfig(auto_correct=True) has no effect: an output "
+                "is never replaced. Use block_on_failure=True to stop an output "
+                "QWED did not verify.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+
+
+_QWED_TOOL_TYPES = (QWEDVerificationTool, QWEDMathTool, QWEDCodeTool, QWEDSQLTool)
+
+# The agent options that give an agent tools other than the QWED ones.
+_OTHER_TOOL_OPTIONS = ("mcps", "apps", "allow_delegation", "allow_code_execution")
+_NOT_QWED_TOOLS = "tools that are not QWED tools: "
+# The agent options that hand the model's text to the caller's code during a
+# run, before the output is checked.
+_EARLY_OUTPUT_OPTIONS = ("step_callback", "callbacks")
+_EARLY_OUTPUT = "callbacks that get the model's text before it is checked: "
+# CrewAI saves the model's text to memory, and an artifact of kickoff,
+# before it returns the output, so before it is checked.
+_EARLY_SAVE = "CrewAI saves the output before it is checked: "
+# kickoff(messages, response_format, input_files, from_checkpoint, artifact)
+_KICKOFF_ARTIFACT_POSITION = 4
+
+
+def _any_memory(memory: Any) -> bool:
+    # An agent's own memory, read-only too: kickoff sends the output to
+    # its extract_memories (a model call) without looking at read_only.
+    return memory is not None and memory is not False
+
+
+def _writable_memory(memory: Any) -> bool:
+    # A crew's memory: the task executor saves nothing to a read-only one.
+    return _any_memory(memory) and not getattr(memory, "read_only", False)
+
+
+def _is_qwed_tool(tool: Any) -> bool:
+    # The exact classes: a subclass can run anything in its _run.
+    return type(tool) in _QWED_TOOL_TYPES
+
+
+def _other_tools(tools: Any) -> List[str]:
+    return [
+        str(getattr(tool, "name", type(tool).__name__))
+        for tool in (tools or [])
+        if not _is_qwed_tool(tool)
+    ]
+
+
+def _output_text(result: Any) -> str:
+    if isinstance(result, str):
+        return result
+    raw = getattr(result, "raw", None)
+    if isinstance(raw, str):
+        return raw
+    if hasattr(result, "model_dump_json"):
+        return result.model_dump_json()
+    return str(result)
+
+
+class UnreadableOutput(Exception):
+    """A structured output QWED cannot read in full, so it cannot say it
+    checked it: a value of a type outside the ones it reads
+    (``status`` UNVERIFIABLE), or an error while reading it (``status``
+    ERROR, the error on the exception chain). Under ``block_on_failure``
+    it becomes ``QWEDVerificationBlocked``."""
+
+    def __init__(self, status: str, reason: str):
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+# The structured types QWED reads, beside text, numbers, booleans, None,
+# lists, tuples, sets, dicts, pydantic models and dataclasses. Each has
+# one text, the same in every process. Any other type is refused: its str
+# or repr need not hold all of it, and may hold a memory address.
+_AS_TEXT: tuple = (decimal.Decimal, uuid.UUID, pathlib.PurePath,
+                   ipaddress.IPv4Address, ipaddress.IPv6Address,
+                   ipaddress.IPv4Network, ipaddress.IPv6Network,
+                   ipaddress.IPv4Interface, ipaddress.IPv6Interface,
+                   datetime.timedelta)
+# A secret is refused too: only its mask could be checked, and the caller
+# could still read the value it hides with get_secret_value().
+_SECRETS: tuple = ()
+try:
+    from pydantic import SecretBytes, SecretStr
+    from pydantic_core import MultiHostUrl, Url
+    _AS_TEXT += (Url, MultiHostUrl)
+    _SECRETS += (SecretStr, SecretBytes)
+except ImportError:  # pragma: no cover - pydantic is a dependency
+    pass
+try:
+    # The base of every pydantic secret, Secret[T] too (pydantic 2.7+).
+    from pydantic.types import _SecretBase
+    _SECRETS += (_SecretBase,)
+except ImportError:  # pragma: no cover - older pydantic has no Secret[T]
+    pass
+try:
+    # Pydantic's URL types (AnyUrl, HttpUrl and the others) share these
+    # base classes since pydantic 2.10.
+    from pydantic.networks import _BaseMultiHostUrl, _BaseUrl
+    _AS_TEXT += (_BaseUrl, _BaseMultiHostUrl)
+except ImportError:  # pragma: no cover - older pydantic uses pydantic_core's Url
+    pass
+
+
+
+class _Unordered(list):
+    """The items of a set, sorted: their order in the set follows the hash
+    seed, so it carries nothing."""
+
+
+def _model_fields(value: Any) -> Dict[str, Any]:
+    """Every field of a pydantic model, read from the instance and not
+    from model_dump, which leaves out a field declared with exclude=True,
+    in this model or in one nested in it: the declared ones (a RootModel's
+    as "root"), the extra ones (extra="allow") and the computed ones."""
+    data = dict(vars(value))
+    data.update(getattr(value, "__pydantic_extra__", None) or {})
+    for name in getattr(type(value), "model_computed_fields", None) or {}:
+        data.setdefault(name, operator.attrgetter(name)(value))
+    return data
+
+
+def _dataclass_fields(value: Any) -> Dict[str, Any]:
+    """Every field of a dataclass instance. Not its repr, which leaves out
+    a field declared with repr=False; not vars alone, which misses a field
+    kept in slots or on the class; not asdict, which copies every value."""
+    data = dict(vars(value)) if hasattr(value, "__dict__") else {}
+    for item in dataclasses.fields(value):
+        try:
+            data[item.name] = operator.attrgetter(item.name)(value)
+        except AttributeError:
+            # A field with init=False and no default that was never set.
+            continue
+    return data
+
+
+def _serialized(value: Any) -> List[Any]:
+    """What the model gives when serialized, in Python and in JSON mode: a
+    field_serializer or model_serializer can change or add to it, in one
+    mode only (when_used="json"). A mode that fails raises: what a caller
+    would get from it was not checked."""
+    dump = getattr(value, "model_dump", None)
+    if not callable(dump):
+        return []
+    return [dump(mode=mode) for mode in ("python", "json")]
+
+
+def _covered(serialized: Any, read: Any) -> bool:
+    """Whether every serialized value is already among the fields read."""
+    if isinstance(serialized, dict):
+        return isinstance(read, dict) and all(
+            key in read and _covered(item, read[key]) for key, item in serialized.items()
+        )
+    if isinstance(serialized, list):
+        if not isinstance(read, list) or len(serialized) != len(read):
+            return False
+        # In order, also against a set's sorted items: a list JSON mode
+        # makes from a set is sorted by now, and one a serializer returns
+        # keeps the order the caller gets, so it is checked in that order.
+        return all(_covered(a, b) for a, b in zip(serialized, read))
+    # Compared as the text that is checked: == can return something other
+    # than a bool, and 1 == True although the texts differ.
+    return _canonical(serialized) == _canonical(read)
+
+
+def _source_value(source: Any) -> Any:
+    """What a serialized form is made from, as plain containers: a model or
+    dataclass as its fields, an enum as its value, a RootModel as its root."""
+    if isinstance(source, enum.Enum):
+        return _source_value(source.value)
+    if isinstance(getattr(type(source), "model_fields", None), dict):
+        if getattr(type(source), "__pydantic_root_model__", False):
+            return _source_value(vars(source).get("root"))
+        return _model_fields(source)
+    if dataclasses.is_dataclass(source) and not isinstance(source, type):
+        return _dataclass_fields(source)
+    return source
+
+
+def _aligned_mapping(form: Dict[str, Any], source: Dict[Any, Any]) -> Dict[str, Any]:
+    if all(isinstance(key, str) for key in source):
+        # A key the Python form does not have (a serializer added it in
+        # JSON mode only) keeps its list as serialized: nothing ties it to
+        # a set, and its order may mean something (a ranking).
+        return {key: _aligned(item, source.get(key)) for key, item in form.items()}
+    if len(form) != len(source):
+        return form
+    # Keys that are not text: pydantic writes them as text, its own way, in
+    # the mapping's order, so they are paired by position.
+    return {key: _aligned(item, other) for (key, item), other in zip(form.items(), source.values())}
+
+
+def _aligned_pair(entry: Any, source: Any) -> Any:
+    # A mapping with keys that are not text is read as [key, value] pairs.
+    if isinstance(entry, list) and len(entry) == 2:
+        return [entry[0], _aligned(entry[1], source)]
+    return _aligned(entry, source)
+
+
+def _aligned(form: Any, source: Any) -> Any:
+    """The JSON form of a model, with each list JSON mode made from a set
+    sorted, so that it gives the same text in every process. It is matched
+    with the Python form, which keeps a set a set: a mapping by key, or by
+    position when its keys are not text. A list that is a list in the
+    Python form too came from a serializer, and keeps its order, which may
+    mean something; the caller gets it in that order."""
+    source = _source_value(source)
+    if isinstance(source, (set, frozenset)) and isinstance(form, list):
+        return sorted(form, key=_canonical)
+    if isinstance(form, dict) and isinstance(source, dict):
+        return _aligned_mapping(form, source)
+    if isinstance(form, list) and isinstance(source, dict) and len(form) == len(source):
+        return [_aligned_pair(entry, other) for entry, other in zip(form, source.values())]
+    if isinstance(form, list) and isinstance(source, (list, tuple)) and len(form) == len(source):
+        return [_aligned(a, b) for a, b in zip(form, source)]
+    return form
+
+
+# How the JSON form under a key is matched. A list is sorted only where it
+# is known that JSON mode made it from a set. Whatever a serializer
+# returns keeps its order, which is the order the caller gets: in any
+# mode, since a serializer can read info.mode and return a set in Python
+# mode and an ordered list in JSON mode.
+_PLAIN = "plain"  # no serializer: matched with the instance
+_KEEP = "keep"    # a serializer, or a key that cannot be placed: as is
+_TYPED = "typed"  # a serializer inside the field's type: walked by that type
+_SERIALIZER_TYPES = ("PlainSerializer", "WrapSerializer")
+
+
+def _stricter(first: Optional[str], second: str) -> str:
+    order = (None, _PLAIN, _TYPED, _KEEP)
+    return first if order.index(first) > order.index(second) else second
+
+
+# A generic type alias whose arguments cannot be put in its body.
+_UNRESOLVED = object()
+
+
+def _filled_alias(origin: Any, args: tuple) -> Any:
+    """A generic alias's body with each declared parameter replaced by its
+    own argument, or _UNRESOLVED."""
+    body, params = origin.__value__, tuple(getattr(origin, "__type_params__", ()) or ())
+    if not params:
+        return body
+    # The body takes its parameters in the order they appear in it, which
+    # need not be the alias's declared order.
+    order = tuple(getattr(body, "__parameters__", ()) or ())
+    if len(args) != len(params) or not set(order) <= set(params):
+        return _UNRESOLVED
+    given = dict(zip(params, args))
+    for param in params:
+        # By identity: the body need not be hashable (Annotated metadata).
+        if body is param:
+            # The body is one of the parameters itself (Identity[T] = T).
+            return given[param]
+    try:
+        return body[tuple(given[param] for param in order)] if order else body
+    except (TypeError, IndexError, KeyError):
+        return _UNRESOLVED
+
+
+def _alias_body(annotation: Any) -> Any:
+    """The type a type alias (type X = ..., TypeAliasType) stands for; a
+    generic alias (X[int]) by its filled-in body, or _UNRESOLVED when that
+    cannot be made, or would lose a serializer given in an argument."""
+    origin = typing.get_origin(annotation)
+    if type(origin).__name__ == "TypeAliasType":
+        args = typing.get_args(annotation)
+        resolved = _filled_alias(origin, args)
+        if resolved is not _UNRESOLVED and any(_holds_serializer(a) for a in args) and not _holds_serializer(resolved):
+            return _UNRESOLVED
+        return resolved
+    if type(annotation).__name__ == "TypeAliasType":
+        return annotation.__value__
+    return annotation
+
+
+def _holds_serializer(annotation: Any, seen: frozenset = frozenset()) -> bool:
+    """Whether a serializer is attached anywhere in a type, an item type
+    too (list[Annotated[set, PlainSerializer(...)]])."""
+    if type(annotation).__name__ in _SERIALIZER_TYPES:
+        return True
+    if id(annotation) in seen:
+        return False
+    origin = typing.get_origin(annotation)
+    if type(origin).__name__ == "TypeAliasType":
+        if id(origin) in seen:
+            # A generic alias that holds itself: each expansion is a new
+            # object, so it is not walked again; its order is kept.
+            return True
+        seen = seen | {id(origin)}
+    body = _alias_body(annotation)
+    if body is _UNRESOLVED:
+        # A generic alias whose arguments cannot be put in: its own
+        # arguments may hold a serializer, so look at both.
+        body = typing.get_origin(annotation).__value__
+        args = typing.get_args(body) + typing.get_args(annotation)
+        return any(_holds_serializer(arg, seen | {id(annotation)}) for arg in args)
+    annotation = body
+    args = getattr(annotation, "__metadata__", ()) + typing.get_args(annotation)
+    return any(_holds_serializer(arg, seen | {id(annotation)}) for arg in args)
+
+
+def _declared(cls: type) -> Dict[str, Any]:
+    """The declared and computed fields of a pydantic class, or the type
+    hints of a dataclass, by name."""
+    fields = getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None)
+    if isinstance(fields, dict):
+        return {**fields, **(getattr(cls, "model_computed_fields", None) or {})}
+    try:
+        return typing.get_type_hints(cls, include_extras=True)
+    except Exception:
+        return {item.name: _KEEP for item in dataclasses.fields(cls)}
+
+
+def _serializers_mode(metadata: Any) -> Optional[str]:
+    """_KEEP when a serializer is among a type's metadata, else None."""
+    return _KEEP if any(type(meta).__name__ in _SERIALIZER_TYPES for meta in metadata) else None
+
+
+def _field_mode(info: Any, decorated: Optional[str]) -> tuple:
+    """How a field's JSON form is matched, and the type to walk it by when
+    a serializer is attached inside its type (_TYPED)."""
+    if info == _KEEP:
+        return _KEEP, None
+    if not hasattr(info, "annotation") and not hasattr(info, "return_type"):
+        annotation, metadata = info, ()  # a dataclass's type hint
+    else:
+        annotation = getattr(info, "annotation", None) or getattr(info, "return_type", None)
+        metadata = getattr(info, "metadata", ())
+    mode = _stricter(decorated, _serializers_mode(metadata) or _PLAIN)
+    if mode == _PLAIN and _holds_serializer(annotation):
+        return _TYPED, annotation
+    return mode, None
+
+
+def _aligned_annotated(form: Any, value: Any, python: Any, annotation: Any) -> Any:
+    if _serializers_mode(annotation.__metadata__) == _KEEP:
+        return form
+    return _aligned_typed(form, value, python, typing.get_args(annotation)[0])
+
+
+def _item_types(annotation: Any, origin: Any, count: int) -> Optional[list]:
+    """The type of each item of a list or tuple, or None when they cannot
+    be placed."""
+    args = typing.get_args(annotation)
+    if origin is list and args:
+        return [args[0]] * count
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        return [args[0]] * count
+    if origin is tuple and len(args) == count:
+        return list(args)
+    return None
+
+
+def _aligned_typed_items(form: Any, value: Any, python: Any, annotation: Any, origin: Any) -> Any:
+    types = _item_types(annotation, origin, len(value))
+    if types is None or len(form) != len(value):
+        return form
+    pythons = python if isinstance(python, (list, tuple)) and len(python) == len(value) else [None] * len(value)
+    return [_aligned_typed(*parts) for parts in zip(form, value, pythons, types)]
+
+
+def _aligned_typed_mapping(form: Dict[str, Any], value: Dict[Any, Any], python: Any, annotation: Any) -> Any:
+    item_type = typing.get_args(annotation)[1]
+    python = python if isinstance(python, dict) else {}
+    if all(isinstance(key, str) for key in value):
+        return {key: _aligned_typed(item, value[key], python.get(key), item_type) if key in value else item
+                for key, item in form.items()}
+    if len(form) != len(value):
+        return form
+    # Keys that are not text: pydantic writes them its own way, in the
+    # mapping's order, so they are paired by position.
+    pythons = python.values() if len(python) == len(value) else [None] * len(value)
+    return {key: _aligned_typed(item, other, other_python, item_type)
+            for (key, item), other, other_python in zip(form.items(), value.values(), pythons)}
+
+
+def _aligned_typed(form: Any, value: Any, python: Any, annotation: Any) -> Any:
+    """A JSON form walked by its declared type, so that a serializer is
+    matched where it is attached and the rest is aligned as usual. A part
+    whose serializer cannot be placed keeps its order."""
+    if not _holds_serializer(annotation):
+        return _aligned_json(form, value, python)
+    body = _alias_body(annotation)
+    if body is not annotation:
+        # A generic alias whose arguments cannot be put in keeps its order.
+        return form if body is _UNRESOLVED else _aligned_typed(form, value, python, body)
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _aligned_annotated(form, value, python, annotation)
+    if origin in (set, frozenset) and type(value) in (set, frozenset) and isinstance(form, list):
+        # Its order is the set's, whatever its items' serializers write.
+        return sorted(form, key=_canonical)
+    if origin in (list, tuple) and isinstance(form, list) and isinstance(value, (list, tuple)):
+        return _aligned_typed_items(form, value, python, annotation, origin)
+    if origin is dict and isinstance(form, dict) and isinstance(value, dict):
+        return _aligned_typed_mapping(form, value, python, annotation)
+    return form
+
+
+@functools.lru_cache(maxsize=512)
+def _key_plan(cls: type) -> tuple:
+    """How each key of a class's JSON form is matched, and whether a model
+    serializer writes it (_KEEP, else None). A key is the field's name or
+    its alias; a key two fields could have written cannot be placed."""
+    decorators = getattr(cls, "__pydantic_decorators__", None)
+    declared = _declared(cls)
+    model_mode = _KEEP if getattr(decorators, "model_serializers", None) else None
+    decorated: Dict[str, str] = {}
+    for item in getattr(decorators, "field_serializers", {}).values():
+        for name in (declared if "*" in item.info.fields else item.info.fields):
+            decorated[name] = _KEEP
+    claims: Dict[str, List[tuple]] = {}
+    for name, info in declared.items():
+        mode = _field_mode(info, decorated.get(name))
+        keys = {name, getattr(info, "alias", None), getattr(info, "serialization_alias", None)} - {None}
+        for key in keys:
+            claims.setdefault(key, []).append((name, *mode))
+    plan = {key: entries[0] if len(entries) == 1 else (None, _KEEP, None) for key, entries in claims.items()}
+    return model_mode, plan
+
+
+def _aligned_entry(item: Any, entry: tuple, fields: Dict[str, Any], python: Any) -> Any:
+    name, mode, annotation = entry
+    if mode == _KEEP:
+        return item
+    if name not in fields:
+        # Matched with the Python form, which keeps a set a set.
+        return _aligned(item, python)
+    if mode == _TYPED:
+        return _aligned_typed(item, fields[name], python, annotation)
+    return _aligned_json(item, fields[name], python)
+
+
+def _aligned_model(form: Any, value: Any, python: Any) -> Any:
+    cls = type(value)
+    model_mode, plan = _key_plan(cls)
+    if model_mode == _KEEP:
+        return form
+    fields = _model_fields(value) if isinstance(getattr(cls, "model_fields", None), dict) else _dataclass_fields(value)
+    if getattr(cls, "__pydantic_root_model__", False):
+        return _aligned_entry(form, plan.get("root", ("root", _PLAIN, None)), fields, python)
+    if not isinstance(form, dict):
+        return form
+    python = python if isinstance(python, dict) else {}
+    # A key no field claims is an extra field (extra="allow"), by its name.
+    return {key: _aligned_entry(item, plan.get(key, (key, _PLAIN, None)), fields, python.get(key))
+            for key, item in form.items()}
+
+
+def _aligned_json_mapping(form: Any, value: Dict[Any, Any], python: Dict[Any, Any]) -> Any:
+    if isinstance(form, dict) and all(isinstance(key, str) for key in value):
+        return {key: _aligned_json(item, value[key], python.get(key)) if key in value else item
+                for key, item in form.items()}
+    if len(form) != len(value) or len(python) != len(value):
+        return form
+    # Keys that are not text: pydantic writes them its own way, in the
+    # mapping's order, so they are paired by position.
+    pairs = zip(value.values(), python.values())
+    if isinstance(form, dict):
+        return {key: _aligned_json(item, *pair) for (key, item), pair in zip(form.items(), pairs)}
+    return [[entry[0], _aligned_json(entry[1], *pair)] if isinstance(entry, list) and len(entry) == 2 else entry
+            for entry, pair in zip(form, pairs)]
+
+
+def _aligned_json(form: Any, value: Any, python: Any) -> Any:
+    """The JSON form of a value, matched with the instance and with its
+    Python form, so that a list JSON mode made from a set is sorted. What
+    a serializer returns, in any mode and wherever it is attached, keeps
+    its order: it is the order the caller gets."""
+    if isinstance(value, enum.Enum):
+        return _aligned_json(form, value.value, python)
+    cls = type(value)
+    if isinstance(getattr(cls, "model_fields", None), dict) or hasattr(cls, "__pydantic_fields__") or (
+            dataclasses.is_dataclass(value) and not isinstance(value, type)):
+        return _aligned_model(form, value, python)
+    # Only a set itself: a subclass may serialize its own way.
+    if type(value) in (set, frozenset) and isinstance(form, list):
+        return sorted(form, key=_canonical)
+    if isinstance(value, dict) and isinstance(python, dict) and isinstance(form, (dict, list)):
+        return _aligned_json_mapping(form, value, python)
+    if isinstance(form, list) and isinstance(value, (list, tuple)) and len(form) == len(value):
+        pythons = python if isinstance(python, (list, tuple)) and len(python) == len(value) else [None] * len(value)
+        return [_aligned_json(a, b, c) for a, b, c in zip(form, value, pythons)]
+    return form
+
+
+def _model(value: Any, path: frozenset) -> Any:
+    read = _mapping(_model_fields(value), path)
+    # A RootModel serializes to its root value alone.
+    if getattr(type(value), "__pydantic_root_model__", False) and isinstance(read, dict):
+        target = read.get("root")
+    else:
+        target = read
+    extra: Dict[str, Any] = {}
+    forms = _serialized(value)
+    for form in forms:
+        # The Python form keeps a set a set, which _every_field sorts. A
+        # list in it, under a set field too, came from a serializer and
+        # keeps its order. The JSON form is matched with the instance and
+        # the Python form.
+        plain = _every_field(form, path)
+        if form is not forms[0]:
+            plain = _aligned_json(plain, value, forms[0])
+        if not _covered(plain, target):
+            extra.setdefault(_canonical(plain), plain)
+    if not extra:
+        return read
+    return {"fields": read, "serialized": list(extra.values())}
+
+
+def _mapping(value: Dict[Any, Any], path: frozenset) -> Any:
+    if all(isinstance(key, str) for key in value):
+        return {key: _every_field(item, path) for key, item in value.items()}
+    # Keys of other types are kept as pairs: 1 and "1" would collide as
+    # text, and one value would not be checked.
+    return [[_every_field(key, path), _every_field(item, path)] for key, item in value.items()]
+
+
+def _leaf(value: Any) -> Any:
+    """A value of a type that holds no other value, as plain data."""
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "backslashreplace")
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    # Before the types read as text, so that no secret is read as one.
+    if isinstance(value, _SECRETS):
+        raise UnreadableOutput(
+            "UNVERIFIABLE",
+            f"a {type(value).__qualname__} is a secret: QWED would check only its mask",
+        )
+    if isinstance(value, _AS_TEXT):
+        return str(value)
+    raise UnreadableOutput(
+        "UNVERIFIABLE",
+        f"a value of type {type(value).__qualname__} is not one of the structured types QWED reads",
+    )
+
+
+def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
+    """A structured value as plain data, with every field of it. A value
+    that contains itself, or of any other type, raises UnreadableOutput:
+    a marker in place of the inner reference would be checked, while the
+    caller gets the value that contains itself."""
+    if id(value) in path:
+        raise UnreadableOutput("UNVERIFIABLE", f"a {type(value).__qualname__} that contains itself")
+    if isinstance(value, enum.Enum):
+        # Its value may be a tuple or another container.
+        return _every_field(value.value, path | {id(value)})
+    if isinstance(getattr(type(value), "model_fields", None), dict):
+        return _model(value, path | {id(value)})
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _mapping(_dataclass_fields(value), path | {id(value)})
+    if isinstance(value, dict):
+        return _mapping(value, path | {id(value)})
+    if isinstance(value, (set, frozenset)):
+        inner = path | {id(value)}
+        return _Unordered(sorted((_every_field(item, inner) for item in value), key=_canonical))
+    if isinstance(value, (list, tuple)):
+        inner = path | {id(value)}
+        return [_every_field(item, inner) for item in value]
+    return _leaf(value)
+
+
+def _canonical(value: Any) -> str:
+    # No default: anything that is not plain data by now raises.
+    return json.dumps(value, sort_keys=True)
+
+
+def structured_text(value: Any) -> str:
+    """The text of a structured value, every field of it. Raises
+    UnreadableOutput when a value is not one of the types QWED reads, or
+    reading it fails."""
+    try:
+        return _canonical(_every_field(value))
+    except UnreadableOutput:
+        raise
+    except Exception as error:
+        raise UnreadableOutput(
+            "ERROR", f"the structured output could not be read ({type(error).__name__})",
+        ) from error
+
+
+def _output_texts(result: Any) -> List[str]:
+    """Every text an output carries: its text, and the structured value
+    CrewAI keeps beside it (``pydantic``, ``json_dict``), which a separate
+    model call may have produced and so may say something else."""
+    try:
+        texts = [_output_text(result)]
+        structured = getattr(result, "pydantic", None)
+        if structured is not None:
+            texts.append(structured_text(structured))
+        as_json = getattr(result, "json_dict", None)
+        # An empty json_dict says nothing to check.
+        if as_json:
+            texts.append(structured_text(as_json))
+    except UnreadableOutput:
+        raise
+    except Exception as error:
+        raise UnreadableOutput(
+            "ERROR", f"the output could not be read ({type(error).__name__})",
+        ) from error
+    return texts
+
+
+def _current_owner() -> tuple:
+    """The thread and asyncio task a run belongs to."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    return threading.get_ident(), task
+
+
+class _Run:
+    """One gated run of an agent: who runs it, whether it is still running,
+    and the tools the hook refused during it."""
+
+    __slots__ = ("owner", "active", "refused")
+
+    def __init__(self) -> None:
+        self.owner = _current_owner()
+        self.active = True
+        self.refused: List[str] = []
+
+    def covers_this_call(self) -> bool:
+        # A call is inside this run only while it runs, and in the same
+        # thread and task: a task the run started gets the context too, and
+        # may call the agent after the run ends.
+        owner = _current_owner()
+        return self.active and owner[0] == self.owner[0] and owner[1] is self.owner[1]
+
+
+# The gated runs in this context, by the agent's id.
+_RUNS: contextvars.ContextVar[Optional[Dict[int, _Run]]] = contextvars.ContextVar("qwed_crewai_runs", default=None)
+_TOOL_HOOK = {"registered": False}
+
+
+def _refuse_other_tools(context: Any) -> Optional[bool]:
+    """A CrewAI before-tool-call hook: a gated agent's call of a tool that
+    is not a QWED tool does not run, and blocks the agent's output."""
+    agent = getattr(context, "agent", None)
+    if not CREWAI_AVAILABLE or not isinstance(agent, _QWEDGatedAgent):
+        return None
+    if _is_qwed_tool(getattr(getattr(context, "tool", None), "_original_tool", None)):
+        return None
+    run = (_RUNS.get() or {}).get(id(agent))
+    if run is not None and run.active:
+        run.refused.append(str(getattr(context, "tool_name", "a tool")))
+    return False
+
+
+# The first CrewAI release with tool hooks.
+_FIRST_WITH_HOOKS = (1, 5)
+
+
+def _crewai_version() -> tuple:
+    try:
+        from importlib.metadata import version
+
+        parts = version("crewai").split(".")[:2]
+        return tuple(int("".join(ch for ch in part if ch.isdigit()) or 0) for part in parts)
+    except Exception:
+        # Unknown: treated as a release that has the hooks.
+        return _FIRST_WITH_HOOKS
+
+
+def _register_tool_hook() -> None:
+    if _TOOL_HOOK["registered"]:
+        return
+    try:
+        from crewai.hooks import register_before_tool_call_hook
+    except ImportError:
+        if _crewai_version() >= _FIRST_WITH_HOOKS:
+            # From this release on, kickoff gives the model tools of its own
+            # (files) that only the hook stops.
+            raise ValueError(
+                "block_on_failure=True needs CrewAI's tool hooks "
+                "(crewai.hooks.register_before_tool_call_hook), which this "
+                "CrewAI release should have and does not"
+            ) from None
+        # Releases before it have no hooks, and give the model no tools but
+        # the agent's own and those of mcps and apps, which are checked
+        # before each run.
+        return
+    register_before_tool_call_hook(_refuse_other_tools)
+    _TOOL_HOOK["registered"] = True
+
+
+if CREWAI_AVAILABLE:
+
+    class _QWEDGatedAgent(Agent):
+        """The CrewAI agent of ``QWEDVerifiedAgent`` under
+        ``block_on_failure=True``: each output of a task or of ``kickoff``
+        passes only if QWED verified it."""
+
+        _qwed_gate: Any = PrivateAttr(default=None)
+
+        def copy(self):
+            # Crew.copy (kickoff_for_each) copies its agents.
+            new = super().copy()
+            new._qwed_gate = self._qwed_gate
+            return new
+
+        def _qwed(self) -> "QWEDVerifiedAgent":
+            gate = self._qwed_gate
+            if gate is None:
+                raise QWEDVerificationBlocked({
+                    "output": "", "verified": False, "status": "UNVERIFIABLE",
+                    "reason": "the agent has no QWED gate", "checks": [],
+                })
+            return gate
+
+        def _qwed_enter(self, tools: Any):
+            """Checks a run can be verified and marks it as running; None
+            when this agent's run is already gated further up."""
+            runs = _RUNS.get() or {}
+            outer = runs.get(id(self))
+            if outer is not None and outer.covers_this_call():
+                return None
+            gate = self._qwed()
+            if getattr(getattr(self, "llm", None), "stream", False) is True:
+                gate._refuse("a streamed token reaches the caller before the output can be checked")
+            other = _other_tools(list(tools or []) + list(self.tools or []))
+            fields = vars(self)
+            other += [name for name in ("mcps", "apps") if fields.get(name)]
+            if other:
+                gate._refuse(_NOT_QWED_TOOLS + ", ".join(other))
+            # A crew's step_callback is set on its agents when it starts.
+            early = [name for name in _EARLY_OUTPUT_OPTIONS if fields.get(name)]
+            if early:
+                gate._refuse(_EARLY_OUTPUT + ", ".join(early))
+            crew = fields.get("crew")
+            if _any_memory(fields.get("memory")) or _writable_memory(getattr(crew, "_memory", None)):
+                gate._refuse(_EARLY_SAVE + "memory")
+            run = _Run()
+            return _RUNS.set({**runs, id(self): run}), run
+
+        @staticmethod
+        def _qwed_leave(entered) -> None:
+            token, run = entered
+            run.active = False
+            _RUNS.reset(token)
+
+        def _qwed_exit(self, entered, result: Any) -> Any:
+            self._qwed_leave(entered)
+            refused = entered[1].refused
+            gate = self._qwed()
+            if refused:
+                gate._refuse("the model called tools that are not QWED tools: " + ", ".join(refused))
+            texts: List[str] = []
+            try:
+                texts = _output_texts(result)
+            except UnreadableOutput as error:
+                gate._refuse(error.reason, status=error.status, cause=error)
+            for text in texts:
+                gate.verify_output(text)
+            return result
+
+        def create_agent_executor(self, *args: Any, **kwargs: Any) -> Any:
+            result = super().create_agent_executor(*args, **kwargs)
+            executor = getattr(self, "agent_executor", None)
+            tools = getattr(executor, "original_tools", None)
+            if tools is None:
+                tools = getattr(executor, "tools", None) or []
+            # CrewAI adds tools of its own here (memory, files, skills).
+            other = _other_tools(tools)
+            if other:
+                message = _NOT_QWED_TOOLS + ", ".join(other)
+                if self._qwed_gate is None:
+                    raise ValueError(f"block_on_failure=True allows only the QWED tools; got {message}")
+                self._qwed_gate._refuse(message)
+            return result
+
+        def _qwed_task_exit(self, run, task: Any, result: Any) -> Any:
+            if isinstance(result, str) and (getattr(task, "output_pydantic", None) or getattr(task, "output_json", None)):
+                # The task turns the text into its structured output after it
+                # is checked, with a model call of its own.
+                self._qwed_leave(run)
+                self._qwed()._refuse("the task's structured output is made after the check")
+            return self._qwed_exit(run, result)
+
+        def execute_task(self, task: Any, context: Optional[str] = None, tools: Optional[List[Any]] = None) -> Any:
+            run = self._qwed_enter(tools)
+            if run is None:
+                return super().execute_task(task, context=context, tools=tools)
+            try:
+                result = super().execute_task(task, context=context, tools=tools)
+            except BaseException:
+                self._qwed_leave(run)
+                raise
+            return self._qwed_task_exit(run, task, result)
+
+        async def aexecute_task(self, task: Any, context: Optional[str] = None, tools: Optional[List[Any]] = None) -> Any:
+            run = self._qwed_enter(tools)
+            if run is None:
+                return await super().aexecute_task(task, context=context, tools=tools)
+            try:
+                result = await super().aexecute_task(task, context=context, tools=tools)
+            except BaseException:
+                self._qwed_leave(run)
+                raise
+            return self._qwed_task_exit(run, task, result)
+
+        def _qwed_refuse_artifact(self, args: tuple, kwargs: Dict[str, Any]) -> None:
+            artifact = kwargs.get("artifact")
+            if artifact is None and len(args) > _KICKOFF_ARTIFACT_POSITION:
+                artifact = args[_KICKOFF_ARTIFACT_POSITION]
+            if artifact:
+                self._qwed()._refuse(_EARLY_SAVE + "artifact")
+
+        def kickoff(self, *args: Any, **kwargs: Any) -> Any:
+            self._qwed_refuse_artifact(args, kwargs)
+            run = self._qwed_enter(None)
+            if run is None:
+                return super().kickoff(*args, **kwargs)
+            try:
+                result = super().kickoff(*args, **kwargs)
+            except BaseException:
+                self._qwed_leave(run)
+                raise
+            if inspect.isawaitable(result):
+                # Inside an event loop kickoff returns kickoff_async's
+                # coroutine, which gates itself when it is awaited.
+                self._qwed_leave(run)
+                return result
+            return self._qwed_exit(run, result)
+
+        async def kickoff_async(self, *args: Any, **kwargs: Any) -> Any:
+            self._qwed_refuse_artifact(args, kwargs)
+            run = self._qwed_enter(None)
+            if run is None:
+                return await super().kickoff_async(*args, **kwargs)
+            try:
+                result = await super().kickoff_async(*args, **kwargs)
+            except BaseException:
+                self._qwed_leave(run)
+                raise
+            return self._qwed_exit(run, result)
+
+        if hasattr(Agent, "akickoff"):
+
+            async def akickoff(self, *args: Any, **kwargs: Any) -> Any:
+                self._qwed_refuse_artifact(args, kwargs)
+                run = self._qwed_enter(None)
+                if run is None:
+                    return await super().akickoff(*args, **kwargs)
+                try:
+                    result = await super().akickoff(*args, **kwargs)
+                except BaseException:
+                    self._qwed_leave(run)
+                    raise
+                return self._qwed_exit(run, result)
+
 
 class QWEDVerifiedAgent:
     """
     Wrapper around CrewAI Agent that enforces verification.
     
-    All task outputs are verified before being accepted.
+    ``verify_output`` sends an output to QWED and records it. Under
+    ``VerificationConfig(block_on_failure=True)`` the agent is a gate:
+    every output of its tasks and of ``kickoff`` is verified, and one QWED
+    did not verify raises ``QWEDVerificationBlocked``. It may then use only
+    the QWED tools (a call of any other tool does not run and blocks the
+    output), and a run that streams is refused.
     
     Example:
         from crewai import Task, Crew
@@ -231,7 +1143,7 @@ class QWEDVerifiedAgent:
             backstory="Expert in financial modeling",
             verification_config=VerificationConfig(
                 verify_math=True,
-                auto_correct=True
+                block_on_failure=True
             )
         )
         
@@ -260,47 +1172,88 @@ class QWEDVerifiedAgent:
     ):
         self._client = QWEDClient(
             api_key=api_key or "",
-            base_url=base_url or "http://localhost:8000"
+            base_url=base_url or DEFAULT_BASE_URL
         )
-        self.config = verification_config or VerificationConfig()
-        
+        # A copy: a config shared with other agents and changed later does
+        # not change this agent, which is a gate or not from here on.
+        self.config = copy.copy(verification_config) if verification_config else VerificationConfig()
+        self._blocks = self.config.block_on_failure
+        if self.config.block_on_failure:
+            self._refuse_unverifiable_setup(self.config, tools, agent_kwargs)
+
         # Track verifications
         self.verification_results: List[Dict[str, Any]] = []
         
-        # Add QWED tools to agent
-        qwed_tools = []
-        if self.config.enabled:
-            qwed_tools = [
-                QWEDVerificationTool(api_key=api_key, base_url=base_url),
-            ]
-            if self.config.verify_math:
-                qwed_tools.append(QWEDMathTool(api_key=api_key, base_url=base_url))
-            if self.config.verify_code:
-                qwed_tools.append(QWEDCodeTool(api_key=api_key, base_url=base_url))
-            if self.config.verify_sql:
-                qwed_tools.append(QWEDSQLTool(
-                    api_key=api_key,
-                    base_url=base_url,
-                    schema_ddl=self.config.sql_schema_ddl,
-                    dialect=self.config.sql_dialect,
-                ))
-        
-        all_tools = (tools or []) + qwed_tools
-        
+        all_tools = (tools or []) + self._qwed_tools(api_key, base_url)
+
         # Create the underlying CrewAI agent
+        self.agent = None
         if CREWAI_AVAILABLE:
-            self.agent = Agent(
-                role=role,
-                goal=goal,
-                backstory=backstory or f"A {role} focused on {goal}",
-                tools=all_tools,
-                **agent_kwargs
+            self.agent = self._build_agent(role, goal, backstory, all_tools, agent_kwargs)
+
+    def _qwed_tools(self, api_key: Optional[str], base_url: Optional[str]) -> List[Any]:
+        """The QWED tools the config turns on."""
+        if not self.config.enabled:
+            return []
+        qwed_tools = [QWEDVerificationTool(api_key=api_key, base_url=base_url)]
+        if self.config.verify_math:
+            qwed_tools.append(QWEDMathTool(api_key=api_key, base_url=base_url))
+        if self.config.verify_code:
+            qwed_tools.append(QWEDCodeTool(api_key=api_key, base_url=base_url))
+        if self.config.verify_sql:
+            qwed_tools.append(QWEDSQLTool(
+                api_key=api_key,
+                base_url=base_url,
+                schema_ddl=self.config.sql_schema_ddl,
+                dialect=self.config.sql_dialect,
+            ))
+        return qwed_tools
+
+    def _build_agent(self, role: str, goal: str, backstory: str, tools: List[Any], agent_kwargs: Dict[str, Any]) -> Any:
+        gated = self.config.block_on_failure
+        if gated:
+            _register_tool_hook()
+        agent = (_QWEDGatedAgent if gated else Agent)(
+            role=role,
+            goal=goal,
+            backstory=backstory or f"A {role} focused on {goal}",
+            tools=tools,
+            **agent_kwargs
+        )
+        if gated:
+            agent._qwed_gate = self
+        return agent
+
+    @staticmethod
+    def _refuse_unverifiable_setup(config: VerificationConfig, tools: Optional[List[Any]], agent_kwargs: Dict[str, Any]) -> None:
+        problems = []
+        if not config.enabled:
+            problems.append("enabled=False, so no output would be checked")
+        other = _other_tools(tools)
+        if other:
+            problems.append(_NOT_QWED_TOOLS + ", ".join(other))
+        problems += [option for option in _OTHER_TOOL_OPTIONS if agent_kwargs.get(option)]
+        early = [option for option in _EARLY_OUTPUT_OPTIONS if agent_kwargs.get(option)]
+        if early:
+            problems.append(_EARLY_OUTPUT + ", ".join(early))
+        if _any_memory(agent_kwargs.get("memory")):
+            problems.append(_EARLY_SAVE + "memory")
+        if problems:
+            raise ValueError(
+                "block_on_failure=True allows only the QWED tools, which check "
+                "their own input; a tool that runs before the output is checked "
+                "is not verified. Got " + "; ".join(problems)
             )
-        else:
-            self.agent = None
+
+    def _refuse(self, reason: str, status: str = "UNVERIFIABLE", cause: Optional[BaseException] = None) -> None:
+        """Records a run that could not be checked, and raises."""
+        result = {"output": "", "verified": False, "status": status, "reason": reason, "checks": []}
+        self.verification_results.append(result)
+        raise QWEDVerificationBlocked(result) from cause
     
     def verify_output(self, output: str) -> Dict[str, Any]:
-        """Verify an agent output."""
+        """Verify an agent output. Under ``block_on_failure=True`` an output
+        QWED did not verify raises ``QWEDVerificationBlocked``."""
         # Not verified until a check says so (GHSA-83v6-6h23-pvp4): a
         # disabled config or an error leaves it unverified.
         result = {
@@ -330,6 +1283,9 @@ class QWEDVerifiedAgent:
             result["error"] = str(e)
 
         self.verification_results.append(result)
+        # Bound when the agent was built, as its gate was.
+        if self._blocks and result["verified"] is not True:
+            raise QWEDVerificationBlocked(result)
         return result
     
     def verification_summary(self) -> Dict[str, Any]:
@@ -367,6 +1323,10 @@ class QWEDVerifiedCrew:
         
         result = crew.kickoff()
         print(result.verified)
+
+    ``block_on_failure`` (by default True when any agent blocks) makes
+    ``kickoff`` raise ``QWEDVerificationBlocked`` when QWED did not verify
+    the crew's final output, and refuses a crew that streams.
     """
     
     def __init__(
@@ -375,11 +1335,21 @@ class QWEDVerifiedCrew:
         tasks: List[Any],
         api_key: Optional[str] = None,
         verify_final_output: bool = True,
+        block_on_failure: Optional[bool] = None,
+        base_url: Optional[str] = None,
         **crew_kwargs
     ):
-        self._client = QWEDClient(api_key=api_key or "")
         self.verified_agents = agents
         self.verify_final_output = verify_final_output
+        if block_on_failure is None:
+            block_on_failure = any(getattr(a, "_blocks", a.config.block_on_failure) for a in agents)
+        self.block_on_failure = block_on_failure
+        self._client = self._final_output_client(agents, api_key, base_url, block_on_failure)
+        if block_on_failure and crew_kwargs.get("stream"):
+            raise ValueError(
+                "block_on_failure=True refuses stream=True: a streamed token "
+                "reaches the caller before the output can be checked"
+            )
         
         # Create underlying Crew
         if CREWAI_AVAILABLE:
@@ -392,17 +1362,50 @@ class QWEDVerifiedCrew:
         else:
             self.crew = None
     
+    @staticmethod
+    def _final_output_client(agents: List[Any], api_key: Optional[str], base_url: Optional[str],
+                             blocks: bool) -> Any:
+        """The client that checks the final output: the server and key the
+        crew is given. They are not taken from the agents: the crew's
+        output holds the whole crew's work, which the agents' server was
+        not chosen for, and their key would be used for it. A blocking
+        crew whose agents use another server than the default needs its
+        own base_url, so that its check does not go to the default one."""
+        default = DEFAULT_BASE_URL.rstrip("/")
+        servers = {str(getattr(getattr(a, "_client", None), "base_url", default)).rstrip("/") for a in agents}
+        elsewhere = sorted(servers - {default})
+        if blocks and base_url is None and elsewhere:
+            raise ValueError(
+                "block_on_failure=True checks the crew's final output on base_url, which "
+                f"is not given, while its agents use {', '.join(map(str, elsewhere))}: pass "
+                "base_url (and api_key) for the crew's check"
+            )
+        return QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
+
     def kickoff(self, **kwargs) -> "CrewVerifiedResult":
         """Execute the crew with verification."""
         if not self.crew:
             raise RuntimeError("CrewAI not available")
         
+        if self.block_on_failure and getattr(self.crew, "stream", False):
+            raise QWEDVerificationBlocked({
+                "output": "", "verified": False, "status": "UNVERIFIABLE",
+                "reason": "a streamed token reaches the caller before the output can be checked",
+            })
         result = self.crew.kickoff(**kwargs)
-        result_text = str(result)
-        
+        try:
+            result_text = str(result)
+        except Exception as error:
+            if not self.block_on_failure:
+                raise
+            raise QWEDVerificationBlocked({
+                "output": "", "verified": False, "status": "ERROR",
+                "reason": f"the crew's output could not be read ({type(error).__name__})",
+            }) from error
+
         # Verify final output
         verification = {"verified": False, "status": "SKIPPED"}
-        if self.verify_final_output:
+        if self.verify_final_output or self.block_on_failure:
             try:
                 v = self._client.verify(result_text)
                 verification = {
@@ -411,6 +1414,8 @@ class QWEDVerifiedCrew:
                 }
             except Exception as e:
                 verification = {"verified": False, "status": "ERROR", "error": str(e)}
+        if self.block_on_failure and verification["verified"] is not True:
+            raise QWEDVerificationBlocked({"output": result_text[:100], **verification})
         
         # Collect agent verification summaries
         agent_summaries = [a.verification_summary() for a in self.verified_agents]
@@ -449,12 +1454,53 @@ class CrewVerifiedResult:
 # Task Decorator
 # ============================================================================
 
+def _check_task_output(client: Any, output: Any, block_on_failure: bool) -> None:
+    """Verifies a task output for ``verified_task``; under
+    ``block_on_failure`` an output QWED did not verify, or could not check,
+    raises ``QWEDVerificationBlocked``."""
+    # CrewAI calls a task callback with a TaskOutput, whose structured value
+    # is checked beside its text.
+    try:
+        texts = _output_texts(output)
+    except UnreadableOutput as error:
+        if block_on_failure:
+            raise QWEDVerificationBlocked({
+                "output": "", "verified": False, "status": error.status, "reason": error.reason,
+            }) from error
+        print(f"[QWED] Task output could not be read in full: {error.reason}")
+        raw = getattr(output, "raw", output)
+        texts = [raw] if isinstance(raw, str) else []
+    for text in texts:
+        try:
+            result = client.verify(text)
+        except Exception as error:
+            if not block_on_failure:
+                raise
+            # The error itself stays on the exception chain, not in the record.
+            raise QWEDVerificationBlocked({
+                "output": text[:100], "verified": False, "status": "ERROR",
+                "reason": f"the check could not run ({type(error).__name__})",
+            }) from error
+        if result.is_verified:
+            continue
+        if block_on_failure:
+            raise QWEDVerificationBlocked({"output": text[:100], "verified": False, "status": result.status})
+        print(f"[QWED] ⚠️ Task output verification failed: {result.status}")
+
+
 def verified_task(
     verify_output: bool = True,
     api_key: Optional[str] = None,
+    block_on_failure: bool = False,
+    base_url: Optional[str] = None,
 ):
     """
     Decorator to add verification to a CrewAI task callback.
+
+    With ``block_on_failure=True`` an output QWED did not verify raises
+    ``QWEDVerificationBlocked`` and the callback does not run; so does a
+    structured output QWED cannot read in full (``UnreadableOutput``).
+    ``base_url`` is the QWED server (by default http://localhost:8000).
     
     Example:
         @verified_task(verify_output=True)
@@ -462,14 +1508,12 @@ def verified_task(
             return output.upper()
     """
     def decorator(func: Callable) -> Callable:
-        client = QWEDClient(api_key=api_key or "")
+        client = QWEDClient(api_key=api_key or "", base_url=base_url or DEFAULT_BASE_URL)
         
         def wrapper(output: str, *args, **kwargs):
             # Verify before processing
-            if verify_output:
-                result = client.verify(output)
-                if not result.is_verified:
-                    print(f"[QWED] ⚠️ Task output verification failed: {result.status}")
+            if verify_output or block_on_failure:
+                _check_task_output(client, output, block_on_failure)
             
             return func(output, *args, **kwargs)
         
@@ -490,6 +1534,8 @@ __all__ = [
     "QWEDVerifiedCrew",
     "CrewVerifiedResult",
     "VerificationConfig",
+    "QWEDVerificationBlocked",
+    "UnreadableOutput",
     "verified_task",
     "CREWAI_AVAILABLE",
 ]

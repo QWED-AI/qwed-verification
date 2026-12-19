@@ -128,10 +128,25 @@ def test_the_llamaindex_tool_reads_is_verified(monkeypatch, result, expected):
 
 # ---------------------------------------------------------------- CrewAI
 
+def _model_never_called():
+    # With CrewAI installed the agent is built, and CrewAI 1.0 needs a model
+    # for that; these tests call verify_output only.
+    if not crewai.CREWAI_AVAILABLE:
+        return {}
+    from crewai.llms.base_llm import BaseLLM
+
+    class _NeverCalled(BaseLLM):
+        def call(self, *args, **kwargs):
+            raise AssertionError("the model is not called")
+
+    return {"llm": _NeverCalled(model="never-called")}
+
+
 def _agent(monkeypatch, verify, enabled=True):
     agent = crewai.QWEDVerifiedAgent(
         role="analyst", goal="check", api_key="x",
         verification_config=crewai.VerificationConfig(enabled=enabled, log_results=False),
+        **_model_never_called(),
     )
     monkeypatch.setattr(agent._client, "verify", verify)
     return agent
@@ -283,8 +298,9 @@ def test_the_integrations_engine_fails_closed_on_an_error(monkeypatch):
 
 @pytest.mark.parametrize(("verify", "verified"), [(lambda c: ADMITTED, True), (lambda c: REFUSED, False), (_raises, False)])
 def test_the_integrations_crewai_agent_reads_is_verified(verify, verified):
-    # The agent needs CrewAI to construct; its check does not.
-    agent = crewai_integration.QWEDVerifiedAgent.__new__(crewai_integration.QWEDVerifiedAgent)
-    agent.client = SimpleNamespace(verify=verify)
+    # The agent needs CrewAI and a model to construct; its check reads only
+    # the client. (CrewAI's Agent is a pydantic model, so an instance made
+    # with __new__ takes no attribute.)
+    agent = SimpleNamespace(client=SimpleNamespace(verify=verify))
 
-    assert agent._verify_safety("2 + 2 = 4")["verified"] is verified
+    assert crewai_integration.QWEDVerifiedAgent._verify_safety(agent, "2 + 2 = 4")["verified"] is verified
