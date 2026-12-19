@@ -855,13 +855,17 @@ def test_verified_task_blocks_an_output_it_cannot_read(monkeypatch, status):
         assert isinstance(caught.value.__cause__.__cause__, IndexError)
 
 
-def test_verified_task_without_block_on_failure_checks_the_text_and_runs(monkeypatch):
+def test_verified_task_without_block_on_failure_runs_beside_an_unreadable_model(monkeypatch):
     sent = []
     monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
     ran = []
     qc.verified_task()(ran.append)(_unreadable("UNVERIFIABLE"))
-    assert sent == ["2 + 2 = 4"]
+    # The text may hold what an excluded field of the model holds (#821).
+    assert sent == []
     assert len(ran) == 1
+    qc.verified_task(send_excluded_fields=True)(ran.append)(_unreadable("UNVERIFIABLE"))
+    assert sent == ["2 + 2 = 4"]
+    assert len(ran) == 2
 
 
 def test_the_integrations_agent_replaces_an_output_it_cannot_read():
@@ -1627,8 +1631,10 @@ def test_an_exclude_if_that_raises_counts_as_excluded():
         note: str = Field(default="internal", exclude_if=broken)
 
     answer = Answer()
-    with pytest.raises(qc.UnreadableOutput, match="excluded from serialization"):
+    with pytest.raises(qc.UnreadableOutput, match=r"exclude_if of .*Answer\.note") as caught:
         qc.structured_text(answer)
+    assert caught.value.status == "ERROR"
+    assert isinstance(caught.value.__cause__, RuntimeError)
     assert qc.structured_text(answer, qc.EXCLUDED_OMIT) == '{"total": 4}'
 
 
@@ -1652,6 +1658,60 @@ def test_a_field_a_base_class_excludes_is_excluded_in_a_subclass():
         qc.structured_text(value)
     assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
     assert "internal (child)" in qc.structured_text(value, qc.EXCLUDED_SEND)
+
+
+class _Secret:
+    @staticmethod
+    def model():
+        from pydantic import BaseModel, Field
+
+        class Answer(BaseModel):
+            total: int = 4
+            note: str = Field(default="internal", exclude=True)
+
+        return Answer
+
+
+def test_a_recording_verified_task_sends_no_text_that_may_hold_an_excluded_value(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    callback = qc.verified_task()(lambda output: None)
+    raw = '{"total":4,"note":"internal"}'
+    callback(_Output(raw, pydantic=_Secret.model()(), json_dict={"total": 4, "note": "internal"}))
+    assert sent == ['{"total": 4}']
+
+
+def test_a_recording_verified_task_sends_the_text_when_nothing_is_excluded(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    qc.verified_task()(lambda output: None)(_Output("2 + 2 = 4", pydantic=_Total(4)))
+    assert sent == ["2 + 2 = 4", '{"total": 4}']
+
+
+def test_a_recording_verified_task_sends_no_text_beside_an_unreadable_model(monkeypatch):
+    import threading
+    from pydantic import BaseModel, ConfigDict
+
+    class Locked(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        lock: object = None
+
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"note":"internal"}', pydantic=Locked(lock=threading.Lock()))
+    qc.verified_task()(lambda output: None)(output)
+    assert sent == []
+    qc.verified_task(send_excluded_fields=True)(lambda output: None)(output)
+    assert sent == ['{"note":"internal"}']
+
+
+def test_the_blocking_paths_send_nothing_when_the_text_holds_an_excluded_value(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"total":4,"note":"internal"}', pydantic=_Secret.model()())
+    with pytest.raises(QWEDVerificationBlocked):
+        qc.verified_task(block_on_failure=True)(lambda output: None)(output)
+    assert sent == []
 
 
 def test_a_field_with_exclude_false_is_read():

@@ -390,10 +390,11 @@ def _excluded_policy(send_excluded_fields: bool, block_on_failure: bool) -> str:
     return EXCLUDED_REFUSE if block_on_failure else EXCLUDED_OMIT
 
 
-def _is_excluded(info: Any, value: Any) -> bool:
+def _is_excluded(info: Any, value: Any, where: str) -> bool:
     """Whether serialization leaves a field out: exclude=True, or an
     exclude_if (pydantic 2.12+) that is true for its value, as pydantic
-    calls it when it serializes. A predicate that raises counts as true."""
+    calls it when it serializes. A predicate that raises counts as true;
+    where the output is refused, the refusal is an ERROR that keeps it."""
     if getattr(info, "exclude", None) is True:
         return True
     exclude_if = getattr(info, "exclude_if", None)
@@ -401,7 +402,11 @@ def _is_excluded(info: Any, value: Any) -> bool:
         return False
     try:
         return bool(exclude_if(value))
-    except Exception:
+    except Exception as error:
+        if _EXCLUDED_POLICY.get() == EXCLUDED_REFUSE:
+            raise UnreadableOutput(
+                "ERROR", f"the exclude_if of {where} could not be evaluated ({type(error).__name__})",
+            ) from error
         return True
 
 
@@ -431,7 +436,7 @@ def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
     excluded = []
     for fields in _declared_fields(cls):
         for name, info in fields.items():
-            if name in data and name not in excluded and _is_excluded(info, data[name]):
+            if name in data and name not in excluded and _is_excluded(info, data[name], f"{cls.__qualname__}.{name}"):
                 excluded.append(name)
     if not excluded:
         return data
@@ -927,6 +932,10 @@ def _canonical(value: Any) -> str:
 
 
 def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
+    return _structured_text_counted(value, excluded)[0]
+
+
+def _structured_text_counted(value: Any, excluded: str = EXCLUDED_REFUSE) -> tuple:
     """The text of a structured value, every field of it. Raises
     UnreadableOutput when a value is not one of the types QWED reads, or
     reading it fails. A field serialization leaves out (exclude=True, or an
@@ -936,9 +945,10 @@ def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
     if excluded not in (EXCLUDED_REFUSE, EXCLUDED_OMIT, EXCLUDED_SEND):
         raise ValueError(f"excluded must be one of refuse, omit, send; got {excluded!r}")
     token = _EXCLUDED_POLICY.set(excluded)
-    counted = _OMITTED.set([0])
+    omitted = [0]
+    counted = _OMITTED.set(omitted)
     try:
-        return _canonical(_every_field(value))
+        return _canonical(_every_field(value)), omitted[0]
     except UnreadableOutput:
         raise
     except Exception as error:
@@ -958,7 +968,13 @@ def _output_texts(result: Any, excluded: str = EXCLUDED_REFUSE) -> List[str]:
         texts = [_output_text(result)]
         structured = getattr(result, "pydantic", None)
         if structured is not None:
-            texts.append(structured_text(structured, excluded))
+            projected, omitted = _structured_text_counted(structured, excluded)
+            if omitted:
+                # The text and json_dict may hold what the model's excluded
+                # fields hold, and cannot be projected the same way; only
+                # the projection is sent (#821).
+                return [projected]
+            texts.append(projected)
         as_json = getattr(result, "json_dict", None)
         # An empty json_dict says nothing to check.
         if as_json:
@@ -1570,6 +1586,10 @@ def _check_task_output(client: Any, output: Any, block_on_failure: bool, send_ex
         print(f"[QWED] Task output could not be read in full: {error.reason}")
         raw = getattr(output, "raw", output)
         texts = [raw] if isinstance(raw, str) else []
+        # The text may hold what a structured value's excluded fields hold
+        # (#821), which could not be told apart here.
+        if getattr(output, "pydantic", None) is not None and not send_excluded_fields:
+            texts = []
     for text in texts:
         try:
             result = client.verify(text)
