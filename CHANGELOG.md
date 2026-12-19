@@ -102,8 +102,9 @@ opens from then.
     integrations agent's config). Without it the gate and a blocking
     `verified_task` raise, since the output cannot be checked in full, the
     integrations agent replaces the output with an error message, and a
-    `verified_task` that only records leaves the field out of what it
-    sends, with the serialized forms of the models that hold it (#821).
+    `verified_task` that only records sends neither the field nor any
+    serialized form of a model that holds it, at any depth; it sends that
+    model's other fields (#821).
     QWED reads a bounded set of
     types: text, numbers, booleans, `None`, lists, tuples, sets, `dict`s,
     pydantic models, dataclasses, enums, `bytes`, dates and times,
