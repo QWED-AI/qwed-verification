@@ -1721,6 +1721,9 @@ def test_a_recording_verified_task_sends_no_text_beside_a_json_dict_with_an_excl
     output = _Output('{"total":4,"note":"internal"}', json_dict={"detail": _Secret.model()()})
     qc.verified_task()(lambda output: None)(output)
     assert sent == ['{"detail": {"total": 4}}']
+    sent.clear()
+    qc.verified_task(send_excluded_fields=True)(lambda output: None)(output)
+    assert sent == ['{"total":4,"note":"internal"}', '{"detail": {"note": "internal", "total": 4}}']
 
 
 def test_a_recording_verified_task_sends_no_text_beside_an_unreadable_json_dict(monkeypatch):

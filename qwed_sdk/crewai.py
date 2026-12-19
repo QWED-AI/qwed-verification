@@ -35,6 +35,11 @@ import warnings
 from typing import Any, Dict, List, Optional, Callable, Tuple
 from dataclasses import dataclass, field
 
+try:
+    from pydantic.fields import FieldInfo as _FieldInfo
+except ImportError:  # pragma: no cover - pydantic is a dependency
+    _FieldInfo = None
+
 from ._tool_answers import (
     NO_SQL_SCHEMA,
     code_issue_lines,
@@ -425,10 +430,10 @@ def _declared_fields(cls: type) -> List[Dict[str, Any]]:
         # A standard dataclass that pydantic serializes reads a pydantic
         # Field given as a field's default.
         stdlib = own.get("__dataclass_fields__")
-        if isinstance(stdlib, dict):
+        if isinstance(stdlib, dict) and _FieldInfo is not None:
             found.append({
                 name: item.default for name, item in stdlib.items()
-                if type(item.default).__name__ == "FieldInfo"
+                if isinstance(item.default, _FieldInfo)
             })
     # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
     # does is treated the same.
