@@ -1882,6 +1882,33 @@ def test_every_node_of_a_dataclass_in_a_schema_counts():
         assert qc._AnyOf([qc._exclusions_in(nodes, Detail)["secret"]]).exclude is True
 
 
+def test_a_cyclic_field_default_in_a_schema_does_not_hang_the_walk():
+    # A schema holds field defaults; one that contains itself must not make
+    # the walk for a dataclass's fields loop. Run in a thread, so that a
+    # regression fails the test instead of hanging the run.
+    import threading
+
+    cyclic = ["2 + 2 = 4"]
+    cyclic.append(cyclic)
+
+    @dataclasses.dataclass
+    class Detail:
+        items: list = pydantic.Field(default=cyclic)
+        total: int = 4
+
+    class Parent(pydantic.BaseModel):
+        note: list = cyclic
+        detail: Detail
+
+    answer = Parent(note=["ok"], detail=Detail(items=["fine"]))
+    result = {}
+    worker = threading.Thread(target=lambda: result.update(text=qc.structured_text(answer)), daemon=True)
+    worker.start()
+    worker.join(30)
+    assert not worker.is_alive(), "the schema walk did not finish"
+    assert result["text"] == '{"detail": {"items": ["fine"], "total": 4}, "note": ["ok"]}'
+
+
 def test_every_schema_that_describes_a_dataclass_counts(monkeypatch):
     @dataclasses.dataclass
     class Detail:

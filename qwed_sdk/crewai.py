@@ -470,13 +470,16 @@ def _exclusions_in(schema: Any, klass: type) -> Optional[Dict[str, Any]]:
     schema does not hold the dataclass's fields. Every node for the class
     counts (inline and under definitions); one whose fields cannot be read
     adds nothing, and the class is known only if one can be read."""
-    pending, found = [schema], None
+    pending, found, visited = [schema], None, set()
     while pending:
         node = pending.pop()
+        if not isinstance(node, (list, dict)) or id(node) in visited:
+            continue
+        # Each container once: a schema holds field defaults, which may be
+        # a list or dict that contains itself.
+        visited.add(id(node))
         if isinstance(node, list):
             pending.extend(node)
-            continue
-        if not isinstance(node, dict):
             continue
         args = _dataclass_args(node) if node.get("type") == "dataclass" and node.get("cls") is klass else None
         if args is not None:
