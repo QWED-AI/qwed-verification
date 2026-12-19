@@ -437,15 +437,29 @@ class _AnyOf:
         self.exclude_if = (lambda value: any(bool(check(value)) for check in predicates)) if predicates else None
 
 
-def _schema_exclusions(klass: type) -> Optional[Dict[str, Any]]:
-    """The exclude and exclude_if of a standard dataclass's fields as
-    pydantic's own schema for it has them, which is what serialization
-    uses; None when pydantic cannot build one."""
-    try:
-        schema = _TypeAdapter(klass).core_schema
-    except Exception:
-        return None
-    pending, found = [schema], {}
+# The core schemas of the pydantic models being read, innermost last: a
+# standard dataclass nested in one may resolve only there (a type alias
+# defined beside both, in a function).
+_ENCLOSING: contextvars.ContextVar[tuple] = contextvars.ContextVar("qwed_enclosing_schemas", default=())
+
+
+def _dataclass_args(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The dataclass-args node of a dataclass schema node, through the
+    validator wrappers (function-before, function-wrap...) around it;
+    None when there is none."""
+    inner = node.get("schema")
+    while isinstance(inner, dict):
+        if inner.get("type") == "dataclass-args":
+            return inner
+        inner = inner.get("schema")
+    return None
+
+
+def _exclusions_in(schema: Any, klass: type) -> Optional[Dict[str, Any]]:
+    """The exclude and exclude_if of a standard dataclass's fields as a
+    core schema has them, which is what serialization uses; None when the
+    schema does not hold the dataclass's fields."""
+    pending = [schema]
     while pending:
         node = pending.pop()
         if isinstance(node, list):
@@ -453,13 +467,25 @@ def _schema_exclusions(klass: type) -> Optional[Dict[str, Any]]:
             continue
         if not isinstance(node, dict):
             continue
-        if node.get("type") == "dataclass" and node.get("cls") is klass and isinstance(node.get("schema"), dict):
-            for item in node["schema"].get("fields", ()):
-                found[item["name"]] = _Declared(item.get("serialization_exclude"), item.get("serialization_exclude_if"))
-            return found
+        if node.get("type") == "dataclass" and node.get("cls") is klass:
+            args = _dataclass_args(node)
+            if args is None:
+                # Its fields are not where they can be read: not known.
+                return None
+            return {item["name"]: _Declared(item.get("serialization_exclude"), item.get("serialization_exclude_if"))
+                    for item in args.get("fields", ())}
         pending.extend(node.values())
-    # The dataclass is not in its own schema: what it excludes is not known.
     return None
+
+
+def _schema_exclusions(klass: type) -> Optional[Dict[str, Any]]:
+    """What a standard dataclass excludes, by pydantic's own schema for it;
+    None when pydantic cannot build one, or it does not hold the fields."""
+    try:
+        schema = _TypeAdapter(klass).core_schema
+    except Exception:
+        return None
+    return _exclusions_in(schema, klass)
 
 
 def _field_declarations(item: Any, hint: Any) -> List[Any]:
@@ -480,13 +506,9 @@ def _field_declarations(item: Any, hint: Any) -> List[Any]:
     return found
 
 
-@functools.lru_cache(maxsize=256)
-def _stdlib_dataclass_declarations(klass: type) -> Tuple[bool, Dict[str, Any]]:
-    """Whether pydantic could describe a standard dataclass, and what it
-    excludes of its fields: by pydantic's schema, which serialization
-    uses, and by every declaration of each field, so one missed by another
-    still counts."""
-    schema = _schema_exclusions(klass)
+def _combined_declarations(klass: type, schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """What a standard dataclass excludes of its fields: by the schema, and
+    by every declaration of each field, so one missed by another counts."""
     found = {}
     for name, item in vars(klass)["__dataclass_fields__"].items():
         declarations = _field_declarations(item, item.type)
@@ -494,7 +516,40 @@ def _stdlib_dataclass_declarations(klass: type) -> Tuple[bool, Dict[str, Any]]:
             declarations.append(schema[name])
         if declarations:
             found[name] = _AnyOf(declarations)
-    return schema is not None, found
+    return found
+
+
+class _Undescribed(Exception):
+    """pydantic could not describe a standard dataclass (yet)."""
+
+
+@functools.lru_cache(maxsize=256)
+def _described_declarations(klass: type) -> Dict[str, Any]:
+    # Raises when pydantic cannot describe the class, so that a failure is
+    # not cached: a forward reference may resolve before the next check.
+    schema = _schema_exclusions(klass)
+    if schema is None:
+        raise _Undescribed(klass.__qualname__)
+    return _combined_declarations(klass, schema)
+
+
+def _stdlib_dataclass_declarations(klass: type) -> Tuple[bool, Dict[str, Any]]:
+    """Whether pydantic could describe a standard dataclass, and what it
+    excludes of its fields. Its own schema first (cached once it builds),
+    else the schema of a model it is read in, which may resolve what its
+    own cannot (not cached: it depends on where it is read)."""
+    try:
+        return True, _described_declarations(klass)
+    except _Undescribed:
+        pass
+    for schema in reversed(_ENCLOSING.get()):
+        found = _exclusions_in(schema, klass)
+        if found is not None:
+            return True, _combined_declarations(klass, found)
+    return False, _combined_declarations(klass, None)
+
+
+_stdlib_dataclass_declarations.cache_clear = _described_declarations.cache_clear  # type: ignore[attr-defined]
 
 
 def _declared_fields(cls: type) -> List[Dict[str, Any]]:
@@ -999,6 +1054,20 @@ def _leaf(value: Any) -> Any:
     )
 
 
+def _within_schema(cls: type, read: Callable, value: Any, path: frozenset) -> Any:
+    """read(value, path), with the class's built core schema among the
+    enclosing ones while its fields are read."""
+    schema = vars(cls).get("__pydantic_core_schema__")
+    if not isinstance(schema, dict):
+        # Not built (a mock), or not a pydantic class.
+        return read(value, path)
+    token = _ENCLOSING.set(_ENCLOSING.get() + (schema,))
+    try:
+        return read(value, path)
+    finally:
+        _ENCLOSING.reset(token)
+
+
 def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
     """A structured value as plain data, with every field of it. A value
     that contains itself, or of any other type, raises UnreadableOutput:
@@ -1010,9 +1079,10 @@ def _every_field(value: Any, path: frozenset = frozenset()) -> Any:
         # Its value may be a tuple or another container.
         return _every_field(value.value, path | {id(value)})
     if isinstance(getattr(type(value), "model_fields", None), dict):
-        return _model(value, path | {id(value)})
+        return _within_schema(type(value), _model, value, path | {id(value)})
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _mapping(_dataclass_fields(value), path | {id(value)})
+        return _within_schema(type(value), lambda item, inner: _mapping(_dataclass_fields(item), inner),
+                              value, path | {id(value)})
     if isinstance(value, dict):
         return _mapping(value, path | {id(value)})
     if isinstance(value, (set, frozenset)):

@@ -1829,6 +1829,81 @@ def test_a_standard_dataclass_pydantic_cannot_describe_is_sent_only_with_consent
     assert qc.structured_text(detail, qc.EXCLUDED_SEND) == '{"later": null, "total": 4}'
 
 
+def test_a_dataclass_exclusion_behind_a_validator_wrapper_is_read():
+    # A before-validator wraps the dataclass's fields in another schema
+    # node, and a string annotation hides its Field from a direct read.
+    from pydantic import model_validator
+
+    @dataclasses.dataclass
+    class Wrapped:
+        total: int = 4
+        secret: "Annotated[str, pydantic.Field(exclude=True)]" = "2 + 2 = 5"
+
+        @model_validator(mode="before")
+        @classmethod
+        def _before(cls, data):
+            return data
+
+    wrapped = Wrapped()
+    with pytest.raises(qc.UnreadableOutput, match="Wrapped.secret is excluded"):
+        qc.structured_text(wrapped)
+    assert qc.structured_text(wrapped, qc.EXCLUDED_OMIT) == '{"total": 4}'
+
+
+def test_a_dataclass_schema_with_no_fields_node_is_not_known():
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+
+    assert qc._exclusions_in({"type": "dataclass", "cls": Detail, "schema": {"type": "any"}}, Detail) is None
+
+
+def _late_dataclass():
+    @dataclasses.dataclass
+    class Late:
+        total: "LateType" = 4  # noqa: F821
+
+    return Late
+
+
+def test_a_dataclass_pydantic_could_not_describe_yet_is_retried():
+    late = _late_dataclass()()
+    qc._stdlib_dataclass_declarations.cache_clear()
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(late)
+    globals()["LateType"] = int
+    try:
+        # The failure was not cached: the reference resolves now.
+        assert qc.structured_text(late) == '{"total": 4}'
+    finally:
+        del globals()["LateType"]
+        qc._stdlib_dataclass_declarations.cache_clear()
+
+
+def _same_factory():
+    Alias = int  # noqa: N806, F841 - resolved only in the parent's schema
+
+    @dataclasses.dataclass
+    class Detail:
+        total: "Alias" = 4
+
+    class Parent(pydantic.BaseModel):
+        detail: Detail
+
+    return Parent, Detail
+
+
+def test_a_nested_dataclass_is_described_by_its_parents_schema():
+    parent, detail = _same_factory()
+    answer = parent(detail=detail())
+    assert answer.model_dump() == {"detail": {"total": 4}}
+    assert qc.structured_text(answer) == '{"detail": {"total": 4}}'
+    # Alone, its own schema cannot be built, so it is still refused.
+    alone = detail()
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(alone)
+
+
 def test_without_pydantic_a_standard_dataclass_is_sent_only_with_consent(monkeypatch):
     @dataclasses.dataclass
     class Detail:

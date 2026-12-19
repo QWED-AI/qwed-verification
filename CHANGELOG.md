@@ -111,7 +111,11 @@ opens from then.
     sends nothing (#821). Known limitation: with `output_json`, CrewAI's
     `json_dict` already leaves excluded fields out, but the output carries
     no model class, so a value the model wrote for such a field into the
-    text is not recognized.
+    text is not recognized. A standard dataclass's exclusions are read
+    from pydantic's schema for it (through any validator around its
+    fields), or from that of the model it is read in; where neither
+    describes it, it is sent only with consent, and the next check tries
+    again.
     QWED reads a bounded set of
     types: text, numbers, booleans, `None`, lists, tuples, sets, `dict`s,
     pydantic models, dataclasses, enums, `bytes`, dates and times,
