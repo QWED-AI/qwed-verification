@@ -380,6 +380,8 @@ EXCLUDED_REFUSE = "refuse"  # the output cannot be checked in full
 EXCLUDED_OMIT = "omit"      # left out of the text, when nothing blocks
 EXCLUDED_SEND = "send"      # sent, with the caller's consent
 _EXCLUDED_POLICY: contextvars.ContextVar = contextvars.ContextVar("qwed_excluded_fields", default=EXCLUDED_REFUSE)
+# How many excluded fields were left out so far in this structured_text.
+_OMITTED: contextvars.ContextVar = contextvars.ContextVar("qwed_omitted_fields", default=None)
 
 
 def _excluded_policy(send_excluded_fields: bool, block_on_failure: bool) -> str:
@@ -391,7 +393,10 @@ def _excluded_policy(send_excluded_fields: bool, block_on_failure: bool) -> str:
 def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
     """The fields of a pydantic model or dataclass as the policy allows: a
     field declared with exclude=True is kept only with consent."""
-    declared = getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None) or {}
+    declared = dict(getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None) or {})
+    # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
+    # does is treated the same.
+    declared.update(getattr(cls, "model_computed_fields", None) or {})
     excluded = [name for name, info in declared.items() if getattr(info, "exclude", None) is True and name in data]
     if not excluded:
         return data
@@ -404,6 +409,9 @@ def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
             f"{cls.__qualname__}.{excluded[0]} is declared with exclude=True, so it is not sent to "
             "the QWED server without send_excluded_fields=True, and the output cannot be checked in full",
         )
+    omitted = _OMITTED.get()
+    if omitted is not None:
+        omitted[0] += len(excluded)
     return {name: item for name, item in data.items() if name not in excluded}
 
 
@@ -792,7 +800,14 @@ def _aligned_json(form: Any, value: Any, python: Any) -> Any:
 
 
 def _model(value: Any, path: frozenset) -> Any:
+    omitted = _OMITTED.get()
+    before = omitted[0] if omitted is not None else 0
     read = _mapping(_model_fields(value), path)
+    if omitted is not None and omitted[0] > before:
+        # An excluded field was left out here or below. A serialized form
+        # may still hold it (a serializer, a field dumped by a base class's
+        # schema), so none is sent; this happens only where nothing blocks.
+        return read
     # A RootModel serializes to its root value alone.
     if getattr(type(value), "__pydantic_root_model__", False) and isinstance(read, dict):
         target = read.get("root")
@@ -884,6 +899,7 @@ def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
     if excluded not in (EXCLUDED_REFUSE, EXCLUDED_OMIT, EXCLUDED_SEND):
         raise ValueError(f"excluded must be one of refuse, omit, send; got {excluded!r}")
     token = _EXCLUDED_POLICY.set(excluded)
+    counted = _OMITTED.set([0])
     try:
         return _canonical(_every_field(value))
     except UnreadableOutput:
@@ -893,6 +909,7 @@ def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
             "ERROR", f"the structured output could not be read ({type(error).__name__})",
         ) from error
     finally:
+        _OMITTED.reset(counted)
         _EXCLUDED_POLICY.reset(token)
 
 

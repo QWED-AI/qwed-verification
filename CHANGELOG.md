@@ -99,9 +99,11 @@ opens from then.
     normal serialization leaves out and which may hold what should not
     leave the process, is sent to the QWED server only with
     `send_excluded_fields=True` (`VerificationConfig`, `verified_task`, the
-    integrations agent's config); without it the output blocks, since it
-    cannot be checked in full, or, in `verified_task` without
-    `block_on_failure`, the field is left out of what is sent (#821).
+    integrations agent's config). Without it the gate and a blocking
+    `verified_task` raise, since the output cannot be checked in full, the
+    integrations agent replaces the output with an error message, and a
+    `verified_task` that only records leaves the field out of what it
+    sends, with the serialized forms of the models that hold it (#821).
     QWED reads a bounded set of
     types: text, numbers, booleans, `None`, lists, tuples, sets, `dict`s,
     pydantic models, dataclasses, enums, `bytes`, dates and times,

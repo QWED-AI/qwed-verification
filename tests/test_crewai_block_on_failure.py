@@ -638,9 +638,10 @@ def test_an_excluded_field_in_a_computed_model_is_read():
         def detail(self) -> Detail:
             return Detail()
 
-    assert "2 + 2 = 5 (excluded)" in qc.structured_text(Answer(), qc.EXCLUDED_SEND)
+    answer = Answer()
+    assert "2 + 2 = 5 (excluded)" in qc.structured_text(answer, qc.EXCLUDED_SEND)
     with pytest.raises(qc.UnreadableOutput, match="exclude=True"):
-        qc.structured_text(Answer())
+        qc.structured_text(answer)
     assert "2 + 2 = 5" not in qc.structured_text(Answer(), qc.EXCLUDED_OMIT)
 
 
@@ -1549,6 +1550,46 @@ def test_every_place_an_excluded_field_can_be_is_refused_by_default(kind):
     assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
 
 
+def _excluded_in_a_serialized_form():
+    """Models whose serialized form holds a value an excluded field holds."""
+    from pydantic import BaseModel, Field, model_serializer
+
+    class Base(BaseModel):
+        note: str = "4"
+
+    class Hidden(Base):
+        note: str = Field(default="internal (subclass)", exclude=True)
+
+    class Outer(BaseModel):
+        # Dumped by Base's schema, which has no exclude on note.
+        detail: Base
+
+    class Serializing(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal (serializer)", exclude=True)
+
+        @model_serializer
+        def _all(self) -> dict:
+            return {"total": self.total, "note": self.note}
+
+    return {"base schema": Outer(detail=Hidden()), "model serializer": Serializing()}
+
+
+@pytest.mark.parametrize("kind", list(_excluded_in_a_serialized_form()))
+def test_an_excluded_value_in_a_serialized_form_is_not_sent_without_consent(monkeypatch, kind):
+    value = _excluded_in_a_serialized_form()[kind]
+    assert "internal" in value.model_dump_json()
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+    with pytest.raises(qc.UnreadableOutput, match="exclude=True"):
+        qc.structured_text(value)
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    callback = qc.verified_task()(lambda output: None)
+    callback(_Output("2 + 2 = 4", pydantic=value))
+    assert sent
+    assert not any("internal" in text for text in sent)
+
+
 def test_a_field_with_exclude_false_is_read():
     from pydantic import BaseModel, Field
 
@@ -1596,7 +1637,8 @@ def test_verified_task_sends_an_excluded_field_only_with_consent(monkeypatch, bl
     if outcome == "blocked":
         with pytest.raises(QWEDVerificationBlocked, match="exclude=True"):
             callback(output)
-        assert ran == [] and sent == []
+        assert ran == []
+        assert sent == []
         return
     callback(output)
     assert len(ran) == 1
@@ -1612,7 +1654,8 @@ def test_the_integrations_agent_sends_an_excluded_field_only_with_consent():
     agent.client.verify = lambda text, *a, **k: sent.append(text) or ADMITTED
     output = LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=_with_an_excluded_field())
     out = agent._checked_output(output)
-    assert out.raw.startswith("Error:") and "exclude=True" in out.raw
+    assert out.raw.startswith("Error:")
+    assert "exclude=True" in out.raw
     assert not any("2 + 2 = 5" in text for text in sent)
 
     agent.verification_config.send_excluded_fields = True
