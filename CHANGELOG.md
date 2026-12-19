@@ -93,9 +93,29 @@ opens from then.
     before it returns it, so before it is checked.
   - **Structured output:** the structured value CrewAI keeps beside the
     text (`pydantic`, `json_dict`), which another model call may have made,
-    is checked too, every field of it: fields excluded from serialisation,
-    extra and computed fields, root models, dataclass fields, and the text
-    a serializer adds in Python or JSON mode. QWED reads a bounded set of
+    is checked too, every field of it: extra and computed fields, root
+    models, dataclass fields, and the text a serializer adds in Python or
+    JSON mode. A field declared with `exclude=True` (or an `exclude_if`
+    that is true for its value, or raises), in the model's class or in a
+    pydantic base class whose schema a parent model may serialize it by,
+    which the model's normal serialization leaves out and which may hold what should not
+    leave the process, is sent to the QWED server only with
+    `send_excluded_fields=True` (`VerificationConfig`, `verified_task`, the
+    integrations agent's config). A standard dataclass's exclusions are
+    read from pydantic's schema for it (through any validator around its
+    fields) and from that of every model it is read in; one that no schema
+    describes is refused without consent, and the next check asks again. Without it the gate and a blocking
+    `verified_task` raise, since the output cannot be checked in full, the
+    integrations agent replaces the output with an error message, and a
+    `verified_task` that only records sends neither the field nor any
+    serialized form of a model that holds it, at any depth; it sends that
+    model's other fields, and not the output's text or `json_dict`, which
+    may hold the same value; beside a structured value it cannot read, it
+    sends nothing (#821). Known limitation: with `output_json`, CrewAI's
+    `json_dict` already leaves excluded fields out, but the output carries
+    no model class, so a value the model wrote for such a field into the
+    text is not recognized.
+    QWED reads a bounded set of
     types: text, numbers, booleans, `None`, lists, tuples, sets, `dict`s,
     pydantic models, dataclasses, enums, `bytes`, dates and times,
     `Decimal`, `UUID`, paths, IP addresses and pydantic URLs. A value of

@@ -32,8 +32,14 @@ import threading
 import typing
 import uuid
 import warnings
-from typing import Any, Dict, List, Optional, Callable
+from typing import Any, Dict, List, Optional, Callable, Tuple
 from dataclasses import dataclass, field
+
+try:
+    from pydantic import TypeAdapter as _TypeAdapter
+    from pydantic.fields import FieldInfo as _FieldInfo
+except ImportError:  # pragma: no cover - pydantic is a dependency
+    _TypeAdapter = _FieldInfo = None
 
 from ._tool_answers import (
     NO_SQL_SCHEMA,
@@ -257,6 +263,12 @@ class VerificationConfig:
     # (#608). Without a schema, its SQL checks are UNVERIFIABLE.
     sql_schema_ddl: str = ""
     sql_dialect: str = "sqlite"
+    # A structured output's fields its normal serialization leaves out
+    # (exclude=True, or an exclude_if true for the value) may hold what
+    # should not leave the process. They are sent to the QWED server only
+    # when this is True; otherwise an output with one blocks, since it
+    # cannot be checked in full (#821).
+    send_excluded_fields: bool = False
 
     def __post_init__(self):
         if self.auto_correct:
@@ -369,21 +381,277 @@ except ImportError:  # pragma: no cover - older pydantic uses pydantic_core's Ur
 
 
 
+# What happens to a field serialization leaves out (#821).
+EXCLUDED_REFUSE = "refuse"  # the output cannot be checked in full
+EXCLUDED_OMIT = "omit"      # left out of the text, when nothing blocks
+EXCLUDED_SEND = "send"      # sent, with the caller's consent
+_EXCLUDED_POLICY: contextvars.ContextVar = contextvars.ContextVar("qwed_excluded_fields", default=EXCLUDED_REFUSE)
+# How many excluded fields were left out so far in this structured_text.
+_OMITTED: contextvars.ContextVar = contextvars.ContextVar("qwed_omitted_fields", default=None)
+
+
+def _excluded_policy(send_excluded_fields: bool, block_on_failure: bool) -> str:
+    if send_excluded_fields:
+        return EXCLUDED_SEND
+    return EXCLUDED_REFUSE if block_on_failure else EXCLUDED_OMIT
+
+
+def _is_excluded(info: Any, value: Any, where: str) -> bool:
+    """Whether serialization leaves a field out: exclude=True, or an
+    exclude_if (pydantic 2.12+) that is true for its value, as pydantic
+    calls it when it serializes. A predicate that raises counts as true;
+    where the output is refused, the refusal is an ERROR that keeps it."""
+    if getattr(info, "exclude", None) is True:
+        return True
+    exclude_if = getattr(info, "exclude_if", None)
+    if not callable(exclude_if):
+        return False
+    try:
+        return bool(exclude_if(value))
+    except Exception as error:
+        if _EXCLUDED_POLICY.get() == EXCLUDED_REFUSE:
+            raise UnreadableOutput(
+                "ERROR", f"the exclude_if of {where} could not be evaluated ({type(error).__name__})",
+            ) from error
+        return True
+
+
+class _Declared:
+    """A field's exclude and exclude_if, wherever they were declared."""
+
+    __slots__ = ("exclude", "exclude_if")
+
+    def __init__(self, exclude: Any, exclude_if: Any) -> None:
+        self.exclude = exclude
+        self.exclude_if = exclude_if
+
+
+class _AnyOf:
+    """Several declarations of one field: excluded if any excludes it."""
+
+    __slots__ = ("exclude", "exclude_if")
+
+    def __init__(self, declarations: List[Any]) -> None:
+        self.exclude = True if any(getattr(item, "exclude", None) is True for item in declarations) else None
+        predicates = [item.exclude_if for item in declarations if callable(getattr(item, "exclude_if", None))]
+        self.exclude_if = (lambda value: any(bool(check(value)) for check in predicates)) if predicates else None
+
+
+# The built core schemas of the pydantic classes read so far in one
+# structured_text call. A standard dataclass nested in one may resolve only
+# there (a type alias defined beside both, in a function); a parent's
+# fields are always read before what they hold, on every path.
+_SEEN_SCHEMAS: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("qwed_seen_schemas", default=None)
+
+
+def _note_schema(cls: type) -> None:
+    seen = _SEEN_SCHEMAS.get()
+    schema = vars(cls).get("__pydantic_core_schema__")
+    # Not built (a mock), not a pydantic class, or outside structured_text.
+    if seen is not None and isinstance(schema, dict) and not any(schema is other for other in seen):
+        seen.append(schema)
+
+
+def _dataclass_args(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The dataclass-args node of a dataclass schema node, through the
+    validator wrappers (function-before, function-wrap...) around it;
+    None when there is none."""
+    inner = node.get("schema")
+    while isinstance(inner, dict):
+        if inner.get("type") == "dataclass-args":
+            return inner
+        inner = inner.get("schema")
+    return None
+
+
+def _exclusions_in(schema: Any, klass: type) -> Optional[Dict[str, Any]]:
+    """The exclude and exclude_if of a standard dataclass's fields as a
+    core schema has them, which is what serialization uses; None when the
+    schema does not hold the dataclass's fields. Every node for the class
+    counts (inline and under definitions); one whose fields cannot be read
+    adds nothing, and the class is known only if one can be read."""
+    pending, found = [schema], None
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        args = _dataclass_args(node) if node.get("type") == "dataclass" and node.get("cls") is klass else None
+        if args is not None:
+            found = _merged(found, {item["name"]: _Declared(item.get("serialization_exclude"),
+                                                             item.get("serialization_exclude_if"))
+                                    for item in args.get("fields", ())})
+        pending.extend(node.values())
+    return found
+
+
+def _merged(first: Optional[Dict[str, Any]], second: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Two descriptions of one dataclass's fields: a field is excluded if
+    either excludes it."""
+    if first is None or second is None:
+        return second if first is None else first
+    merged = dict(first)
+    for name, declared in second.items():
+        merged[name] = _AnyOf([merged[name], declared]) if name in merged else declared
+    return merged
+
+
+def _schema_exclusions(klass: type) -> Optional[Dict[str, Any]]:
+    """What a standard dataclass excludes, by pydantic's own schema for it;
+    None when pydantic cannot build one, or it does not hold the fields."""
+    try:
+        schema = _TypeAdapter(klass).core_schema
+    except Exception:
+        return None
+    return _exclusions_in(schema, klass)
+
+
+def _field_declarations(item: Any, hint: Any) -> List[Any]:
+    """Every place a standard dataclass field can declare exclude or
+    exclude_if: a Field as its default, each Field in Annotated, and its
+    metadata. An annotation written as a string is not evaluated here;
+    pydantic's schema has it."""
+    found = []
+    if _FieldInfo is None:
+        return found
+    if isinstance(item.default, _FieldInfo):
+        found.append(item.default)
+    if typing.get_origin(hint) is typing.Annotated:
+        found.extend(extra for extra in typing.get_args(hint)[1:] if isinstance(extra, _FieldInfo))
+    metadata = item.metadata or {}
+    if "exclude" in metadata or "exclude_if" in metadata:
+        found.append(_Declared(metadata.get("exclude"), metadata.get("exclude_if")))
+    return found
+
+
+def _combined_declarations(klass: type, schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """What a standard dataclass excludes of its fields: by the schema, and
+    by every declaration of each field, so one missed by another counts."""
+    found = {}
+    for name, item in vars(klass)["__dataclass_fields__"].items():
+        declarations = _field_declarations(item, item.type)
+        if schema and name in schema:
+            declarations.append(schema[name])
+        if declarations:
+            found[name] = _AnyOf(declarations)
+    return found
+
+
+class _Undescribed(Exception):
+    """pydantic could not describe a standard dataclass (yet)."""
+
+
+@functools.lru_cache(maxsize=256)
+def _cached_own_exclusions(klass: type) -> Dict[str, Any]:
+    # Raises when pydantic cannot describe the class, so that a failure is
+    # not cached (lru_cache keeps no raise): a forward reference may
+    # resolve before the next check.
+    schema = _schema_exclusions(klass)
+    if schema is None:
+        raise _Undescribed(klass.__qualname__)
+    return schema
+
+
+def _own_exclusions(klass: type) -> Optional[Dict[str, Any]]:
+    """What a standard dataclass's own schema excludes; None, and asked
+    again next time, when pydantic cannot describe it."""
+    try:
+        return _cached_own_exclusions(klass)
+    except _Undescribed:
+        return None
+
+
+def _stdlib_dataclass_declarations(klass: type) -> Tuple[bool, Dict[str, Any]]:
+    """Whether pydantic could describe a standard dataclass, and what it
+    excludes of its fields: by its own schema and by the schema of every
+    model read so far that holds it, which may resolve what its own cannot,
+    so that a field one of them excludes counts."""
+    found = _own_exclusions(klass)
+    for schema in _SEEN_SCHEMAS.get() or ():
+        found = _merged(found, _exclusions_in(schema, klass))
+    return found is not None, _combined_declarations(klass, found)
+
+
+_stdlib_dataclass_declarations.cache_clear = _cached_own_exclusions.cache_clear  # type: ignore[attr-defined]
+
+
+def _declared_fields(cls: type) -> List[Dict[str, Any]]:
+    """The fields each pydantic class in ``cls``'s MRO declares. A parent
+    model serializes a subclass instance by the schema of the field's
+    declared type, which may be any of these, so a field excluded in one of
+    them may be left out of what the parent sends."""
+    found = []
+    for klass in inspect.getmro(cls):
+        own = vars(klass)
+        fields = own.get("__pydantic_fields__") or own.get("model_fields")
+        if isinstance(fields, dict) and fields:
+            found.append(fields)
+            continue
+        if isinstance(own.get("__dataclass_fields__"), dict):
+            # Without pydantic no schema builds, so this refuses too.
+            described, declared = _stdlib_dataclass_declarations(klass)
+            if not described and _EXCLUDED_POLICY.get() != EXCLUDED_SEND:
+                raise UnreadableOutput(
+                    "UNVERIFIABLE",
+                    f"pydantic could not describe the fields of {klass.__qualname__}, so which of them its "
+                    "serialization leaves out is not known; it is sent only with send_excluded_fields=True",
+                )
+            found.append(declared)
+    # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
+    # does is treated the same.
+    computed = getattr(cls, "model_computed_fields", None)
+    if isinstance(computed, dict) and computed:
+        found.append(computed)
+    return found
+
+
+def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of a pydantic model or dataclass as the policy allows: a
+    field serialization leaves out (exclude=True, exclude_if), in this class
+    or a pydantic base class, is kept only with consent."""
+    # Noted before what the fields hold is read, on every path that reads
+    # them, so a dataclass nested in this class can be described by it.
+    _note_schema(cls)
+    excluded = []
+    for fields in _declared_fields(cls):
+        for name, info in fields.items():
+            if name in data and name not in excluded and _is_excluded(info, data[name], f"{cls.__qualname__}.{name}"):
+                excluded.append(name)
+    if not excluded:
+        return data
+    policy = _EXCLUDED_POLICY.get()
+    if policy == EXCLUDED_SEND:
+        return data
+    if policy == EXCLUDED_REFUSE:
+        raise UnreadableOutput(
+            "UNVERIFIABLE",
+            f"{cls.__qualname__}.{excluded[0]} is excluded from serialization (exclude=True or exclude_if), "
+            "so it is not sent to the QWED server without send_excluded_fields=True, and the output "
+            "cannot be checked in full",
+        )
+    omitted = _OMITTED.get()
+    if omitted is not None:
+        omitted[0] += len(excluded)
+    return {name: item for name, item in data.items() if name not in excluded}
+
+
 class _Unordered(list):
     """The items of a set, sorted: their order in the set follows the hash
     seed, so it carries nothing."""
 
 
 def _model_fields(value: Any) -> Dict[str, Any]:
-    """Every field of a pydantic model, read from the instance and not
-    from model_dump, which leaves out a field declared with exclude=True,
-    in this model or in one nested in it: the declared ones (a RootModel's
-    as "root"), the extra ones (extra="allow") and the computed ones."""
+    """Every field of a pydantic model, read from the instance: the
+    declared ones (a RootModel's as "root"), the extra ones (extra="allow")
+    and the computed ones. A field its serialization leaves out is kept
+    only as the policy allows (#821)."""
     data = dict(vars(value))
     data.update(getattr(value, "__pydantic_extra__", None) or {})
     for name in getattr(type(value), "model_computed_fields", None) or {}:
         data.setdefault(name, operator.attrgetter(name)(value))
-    return data
+    return _without_excluded(type(value), data)
 
 
 def _dataclass_fields(value: Any) -> Dict[str, Any]:
@@ -397,7 +665,8 @@ def _dataclass_fields(value: Any) -> Dict[str, Any]:
         except AttributeError:
             # A field with init=False and no default that was never set.
             continue
-    return data
+    # A pydantic dataclass declares its fields as a model does.
+    return _without_excluded(type(value), data)
 
 
 def _serialized(value: Any) -> List[Any]:
@@ -753,7 +1022,14 @@ def _aligned_json(form: Any, value: Any, python: Any) -> Any:
 
 
 def _model(value: Any, path: frozenset) -> Any:
+    omitted = _OMITTED.get()
+    before = omitted[0] if omitted is not None else 0
     read = _mapping(_model_fields(value), path)
+    if omitted is not None and omitted[0] > before:
+        # An excluded field was left out here or below. A serialized form
+        # may still hold it (a serializer, a field dumped by a base class's
+        # schema), so none is sent; this happens only where nothing blocks.
+        return read
     # A RootModel serializes to its root value alone.
     if getattr(type(value), "__pydantic_root_model__", False) and isinstance(read, dict):
         target = read.get("root")
@@ -836,40 +1112,67 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True)
 
 
-def structured_text(value: Any) -> str:
+def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
     """The text of a structured value, every field of it. Raises
     UnreadableOutput when a value is not one of the types QWED reads, or
-    reading it fails."""
+    reading it fails. A field serialization leaves out (exclude=True, or an
+    exclude_if true for its value) raises too (``excluded``
+    EXCLUDED_REFUSE), is left out (EXCLUDED_OMIT), or is read
+    (EXCLUDED_SEND). Any other ``excluded`` raises ValueError."""
+    return _structured_text_counted(value, excluded)[0]
+
+
+def _structured_text_counted(value: Any, excluded: str = EXCLUDED_REFUSE) -> Tuple[str, int]:
+    """structured_text, and how many excluded fields it left out."""
+    if excluded not in (EXCLUDED_REFUSE, EXCLUDED_OMIT, EXCLUDED_SEND):
+        raise ValueError(f"excluded must be one of refuse, omit, send; got {excluded!r}")
+    token = _EXCLUDED_POLICY.set(excluded)
+    omitted = [0]
+    counted = _OMITTED.set(omitted)
+    seen = _SEEN_SCHEMAS.set([])
     try:
-        return _canonical(_every_field(value))
+        return _canonical(_every_field(value)), omitted[0]
     except UnreadableOutput:
         raise
     except Exception as error:
         raise UnreadableOutput(
             "ERROR", f"the structured output could not be read ({type(error).__name__})",
         ) from error
+    finally:
+        _SEEN_SCHEMAS.reset(seen)
+        _OMITTED.reset(counted)
+        _EXCLUDED_POLICY.reset(token)
 
 
-def _output_texts(result: Any) -> List[str]:
+def _output_texts(result: Any, excluded: str = EXCLUDED_REFUSE) -> List[str]:
     """Every text an output carries: its text, and the structured value
     CrewAI keeps beside it (``pydantic``, ``json_dict``), which a separate
     model call may have produced and so may say something else."""
     try:
-        texts = [_output_text(result)]
-        structured = getattr(result, "pydantic", None)
-        if structured is not None:
-            texts.append(structured_text(structured))
+        text = _output_text(result)
+        structured = [value for value in (getattr(result, "pydantic", None),) if value is not None]
         as_json = getattr(result, "json_dict", None)
         # An empty json_dict says nothing to check.
         if as_json:
-            texts.append(structured_text(as_json))
+            structured.append(as_json)
+        projections, projected_without = [], []
+        for value in structured:
+            projected, omitted = _structured_text_counted(value, excluded)
+            projections.append(projected)
+            if omitted:
+                projected_without.append(projected)
     except UnreadableOutput:
         raise
     except Exception as error:
         raise UnreadableOutput(
             "ERROR", f"the output could not be read ({type(error).__name__})",
         ) from error
-    return texts
+    if projected_without:
+        # The text, and a structured value nothing was left out of, may
+        # hold what the excluded fields hold; only the projections that
+        # left them out are sent (#821).
+        return projected_without
+    return [text] + projections
 
 
 def _current_owner() -> tuple:
@@ -1019,7 +1322,7 @@ if CREWAI_AVAILABLE:
                 gate._refuse("the model called tools that are not QWED tools: " + ", ".join(refused))
             texts: List[str] = []
             try:
-                texts = _output_texts(result)
+                texts = _output_texts(result, _excluded_policy(gate.config.send_excluded_fields, True))
             except UnreadableOutput as error:
                 gate._refuse(error.reason, status=error.status, cause=error)
             for text in texts:
@@ -1454,22 +1757,36 @@ class CrewVerifiedResult:
 # Task Decorator
 # ============================================================================
 
-def _check_task_output(client: Any, output: Any, block_on_failure: bool) -> None:
+def _unreadable_fallback(output: Any, send_excluded_fields: bool) -> List[str]:
+    """What a recording verified_task sends of an output it could not read
+    in full: its text, unless a structured value beside it (``pydantic``,
+    ``json_dict``) may have excluded fields the text holds too (#821),
+    which could not be told apart."""
+    raw = getattr(output, "raw", output)
+    if not isinstance(raw, str):
+        return []
+    if send_excluded_fields:
+        return [raw]
+    if getattr(output, "pydantic", None) is not None or getattr(output, "json_dict", None):
+        return []
+    return [raw]
+
+
+def _check_task_output(client: Any, output: Any, block_on_failure: bool, send_excluded_fields: bool = False) -> None:
     """Verifies a task output for ``verified_task``; under
     ``block_on_failure`` an output QWED did not verify, or could not check,
     raises ``QWEDVerificationBlocked``."""
     # CrewAI calls a task callback with a TaskOutput, whose structured value
     # is checked beside its text.
     try:
-        texts = _output_texts(output)
+        texts = _output_texts(output, _excluded_policy(send_excluded_fields, block_on_failure))
     except UnreadableOutput as error:
         if block_on_failure:
             raise QWEDVerificationBlocked({
                 "output": "", "verified": False, "status": error.status, "reason": error.reason,
             }) from error
         print(f"[QWED] Task output could not be read in full: {error.reason}")
-        raw = getattr(output, "raw", output)
-        texts = [raw] if isinstance(raw, str) else []
+        texts = _unreadable_fallback(output, send_excluded_fields)
     for text in texts:
         try:
             result = client.verify(text)
@@ -1493,6 +1810,7 @@ def verified_task(
     api_key: Optional[str] = None,
     block_on_failure: bool = False,
     base_url: Optional[str] = None,
+    send_excluded_fields: bool = False,
 ):
     """
     Decorator to add verification to a CrewAI task callback.
@@ -1501,6 +1819,10 @@ def verified_task(
     ``QWEDVerificationBlocked`` and the callback does not run; so does a
     structured output QWED cannot read in full (``UnreadableOutput``).
     ``base_url`` is the QWED server (by default http://localhost:8000).
+    A structured output's fields its serialization leaves out
+    (``exclude=True``, or an ``exclude_if`` true for the value) are sent to
+    it only with ``send_excluded_fields=True``; without it they are left
+    out, and under ``block_on_failure`` the output blocks (#821).
     
     Example:
         @verified_task(verify_output=True)
@@ -1513,7 +1835,7 @@ def verified_task(
         def wrapper(output: str, *args, **kwargs):
             # Verify before processing
             if verify_output or block_on_failure:
-                _check_task_output(client, output, block_on_failure)
+                _check_task_output(client, output, block_on_failure, send_excluded_fields)
             
             return func(output, *args, **kwargs)
         
@@ -1536,6 +1858,9 @@ __all__ = [
     "VerificationConfig",
     "QWEDVerificationBlocked",
     "UnreadableOutput",
+    "EXCLUDED_OMIT",
+    "EXCLUDED_REFUSE",
+    "EXCLUDED_SEND",
     "verified_task",
     "CREWAI_AVAILABLE",
 ]

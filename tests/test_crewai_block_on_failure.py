@@ -638,7 +638,11 @@ def test_an_excluded_field_in_a_computed_model_is_read():
         def detail(self) -> Detail:
             return Detail()
 
-    assert "2 + 2 = 5 (excluded)" in qc.structured_text(Answer())
+    answer = Answer()
+    assert "2 + 2 = 5 (excluded)" in qc.structured_text(answer, qc.EXCLUDED_SEND)
+    with pytest.raises(qc.UnreadableOutput, match="exclude=True"):
+        qc.structured_text(answer)
+    assert "2 + 2 = 5" not in qc.structured_text(Answer(), qc.EXCLUDED_OMIT)
 
 
 def test_a_value_that_contains_itself_is_unverifiable():
@@ -668,7 +672,7 @@ def test_a_model_whose_serialization_leaves_out_its_cycle_is_unverifiable():
     node = Node()
     node.parent = node
     with pytest.raises(qc.UnreadableOutput, match="contains itself"):
-        qc.structured_text(node)
+        qc.structured_text(node, qc.EXCLUDED_SEND)
 
 
 def _model_that_contains_itself():
@@ -851,13 +855,17 @@ def test_verified_task_blocks_an_output_it_cannot_read(monkeypatch, status):
         assert isinstance(caught.value.__cause__.__cause__, IndexError)
 
 
-def test_verified_task_without_block_on_failure_checks_the_text_and_runs(monkeypatch):
+def test_verified_task_without_block_on_failure_runs_beside_an_unreadable_model(monkeypatch):
     sent = []
     monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
     ran = []
     qc.verified_task()(ran.append)(_unreadable("UNVERIFIABLE"))
-    assert sent == ["2 + 2 = 4"]
+    # The text may hold what an excluded field of the model holds (#821).
+    assert sent == []
     assert len(ran) == 1
+    qc.verified_task(send_excluded_fields=True)(ran.append)(_unreadable("UNVERIFIABLE"))
+    assert sent == ["2 + 2 = 4"]
+    assert len(ran) == 2
 
 
 def test_the_integrations_agent_replaces_an_output_it_cannot_read():
@@ -1496,20 +1504,572 @@ def test_the_integrations_agent_reads_extra_and_computed_fields():
     assert out.raw.startswith("Error:")
 
 
-def test_a_field_excluded_from_serialisation_is_read():
+# -- fields declared with exclude=True (#821) ----------------------------------
+
+def test_a_field_excluded_from_serialisation_is_sent_only_with_consent():
     value = _with_an_excluded_field()
     assert "2 + 2 = 5" not in value.model_dump_json()
-    text = qc.structured_text(value)
-    assert text.count("2 + 2 = 5") == 2
+    with pytest.raises(qc.UnreadableOutput) as caught:
+        qc.structured_text(value)
+    assert caught.value.status == "UNVERIFIABLE"
+    assert "Sum.answer is excluded from serialization" in caught.value.reason
+    assert qc.structured_text(value, qc.EXCLUDED_OMIT) == '{"parts": [{}], "total": 4}'
+    assert qc.structured_text(value, qc.EXCLUDED_SEND).count("2 + 2 = 5") == 2
 
 
-def test_the_integrations_agent_reads_a_field_excluded_from_serialisation():
+def _excluded_variants():
+    from pydantic import BaseModel, Field, RootModel
+    from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+    class Secretive(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal", exclude=True)
+
+    class Child(Secretive):
+        pass
+
+    @pydantic_dataclass
+    class Data:
+        total: int = 4
+        note: str = Field(default="internal", exclude=True)
+
+    class Wrapped(RootModel[list]):
+        pass
+
+    class Empty(BaseModel):
+        note: object = Field(default=None, exclude=True)
+
+    return {
+        "model": Secretive(), "subclass": Child(), "pydantic dataclass": Data(),
+        "in a dict": {"inner": Secretive()}, "in a list": [Secretive()], "in a root model": Wrapped([Secretive()]),
+        "set to None": Empty(),
+    }
+
+
+@pytest.mark.parametrize("kind", list(_excluded_variants()))
+def test_every_place_an_excluded_field_can_be_is_refused_by_default(kind):
+    value = _excluded_variants()[kind]
+    with pytest.raises(qc.UnreadableOutput, match="exclude=True"):
+        qc.structured_text(value)
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+
+
+def _excluded_in_a_serialized_form():
+    """Models whose serialized form holds a value an excluded field holds."""
+    from pydantic import BaseModel, Field, model_serializer
+
+    class Base(BaseModel):
+        note: str = "4"
+
+    class Hidden(Base):
+        note: str = Field(default="internal (subclass)", exclude=True)
+
+    class Outer(BaseModel):
+        # Dumped by Base's schema, which has no exclude on note.
+        detail: Base
+
+    class Serializing(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal (serializer)", exclude=True)
+
+        @model_serializer
+        def _all(self) -> dict:
+            return {"total": self.total, "note": self.note}
+
+    return {"base schema": Outer(detail=Hidden()), "model serializer": Serializing()}
+
+
+@pytest.mark.parametrize("kind", list(_excluded_in_a_serialized_form()))
+def test_an_excluded_value_in_a_serialized_form_is_not_sent_without_consent(monkeypatch, kind):
+    value = _excluded_in_a_serialized_form()[kind]
+    assert "internal" in value.model_dump_json()
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+    with pytest.raises(qc.UnreadableOutput, match="exclude=True"):
+        qc.structured_text(value)
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    callback = qc.verified_task()(lambda output: None)
+    callback(_Output("2 + 2 = 4", pydantic=value))
+    assert sent
+    assert not any("internal" in text for text in sent)
+
+
+def _needs_exclude_if():
+    from pydantic.fields import FieldInfo
+
+    if "exclude_if" not in FieldInfo.__slots__:
+        pytest.skip("exclude_if needs pydantic 2.12 or later")
+
+
+def test_a_field_exclude_if_leaves_out_is_treated_as_excluded():
+    _needs_exclude_if()
+    from pydantic import BaseModel, Field
+
+    class Answer(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal", exclude_if=lambda value: value == "internal")
+
+    hidden, shown = Answer(), Answer(note="2 + 2 = 5")
+    assert "internal" not in hidden.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="excluded from serialization"):
+        qc.structured_text(hidden)
+    assert qc.structured_text(hidden, qc.EXCLUDED_OMIT) == '{"total": 4}'
+    assert "internal" in qc.structured_text(hidden, qc.EXCLUDED_SEND)
+    # Where exclude_if is false the field is serialized, so it is read.
+    assert qc.structured_text(shown) == '{"note": "2 + 2 = 5", "total": 4}'
+
+
+def test_an_exclude_if_that_raises_counts_as_excluded():
+    _needs_exclude_if()
+    from pydantic import BaseModel, Field
+
+    def broken(value):
+        raise RuntimeError("cannot decide")
+
+    class Answer(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal", exclude_if=broken)
+
+    answer = Answer()
+    with pytest.raises(qc.UnreadableOutput, match=r"exclude_if of .*Answer\.note") as caught:
+        qc.structured_text(answer)
+    assert caught.value.status == "ERROR"
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert qc.structured_text(answer, qc.EXCLUDED_OMIT) == '{"total": 4}'
+
+
+def test_a_field_a_base_class_excludes_is_excluded_in_a_subclass():
+    from pydantic import BaseModel, Field
+
+    class Base(BaseModel):
+        note: str = Field(default="internal (base)", exclude=True)
+
+    class Child(Base):
+        # Redeclared without exclude; a parent that declares Base dumps it
+        # by Base's schema, which leaves it out.
+        note: str = "internal (child)"
+
+    class Outer(BaseModel):
+        detail: Base
+
+    value = Outer(detail=Child())
+    assert "internal" not in value.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="Child.note is excluded"):
+        qc.structured_text(value)
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+    assert "internal (child)" in qc.structured_text(value, qc.EXCLUDED_SEND)
+
+
+class _Secret:
+    @staticmethod
+    def model():
+        from pydantic import BaseModel, Field
+
+        class Answer(BaseModel):
+            total: int = 4
+            note: str = Field(default="internal", exclude=True)
+
+        return Answer
+
+
+def test_a_recording_verified_task_sends_no_text_that_may_hold_an_excluded_value(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    callback = qc.verified_task()(lambda output: None)
+    raw = '{"total":4,"note":"internal"}'
+    callback(_Output(raw, pydantic=_Secret.model()(), json_dict={"total": 4, "note": "internal"}))
+    assert sent == ['{"total": 4}']
+
+
+def test_a_recording_verified_task_sends_the_text_when_nothing_is_excluded(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    qc.verified_task()(lambda output: None)(_Output("2 + 2 = 4", pydantic=_Total(4)))
+    assert sent == ["2 + 2 = 4", '{"total": 4}']
+
+
+def test_a_recording_verified_task_sends_no_text_beside_an_unreadable_model(monkeypatch):
+    import threading
+    from pydantic import BaseModel, ConfigDict
+
+    class Locked(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        lock: object = None
+
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"note":"internal"}', pydantic=Locked(lock=threading.Lock()))
+    qc.verified_task()(lambda output: None)(output)
+    assert sent == []
+    qc.verified_task(send_excluded_fields=True)(lambda output: None)(output)
+    assert sent == ['{"note":"internal"}']
+
+
+def test_the_blocking_paths_send_nothing_when_the_text_holds_an_excluded_value(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"total":4,"note":"internal"}', pydantic=_Secret.model()())
+    callback = qc.verified_task(block_on_failure=True)(lambda output: None)
+    with pytest.raises(QWEDVerificationBlocked):
+        callback(output)
+    assert sent == []
+
+
+def test_a_recording_verified_task_sends_no_text_beside_a_json_dict_with_an_excluded_field(monkeypatch):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"total":4,"note":"internal"}', json_dict={"detail": _Secret.model()()})
+    qc.verified_task()(lambda output: None)(output)
+    assert sent == ['{"detail": {"total": 4}}']
+    sent.clear()
+    qc.verified_task(send_excluded_fields=True)(lambda output: None)(output)
+    assert sent == ['{"total":4,"note":"internal"}', '{"detail": {"note": "internal", "total": 4}}']
+
+
+def test_a_recording_verified_task_sends_no_text_beside_an_unreadable_json_dict(monkeypatch):
+    import threading
+
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    output = _Output('{"note":"internal"}', json_dict={"detail": _Secret.model()(), "lock": threading.Lock()})
+    qc.verified_task()(lambda output: None)(output)
+    assert sent == []
+    qc.verified_task()(lambda output: None)(_Output("2 + 2 = 4"))
+    assert sent == ["2 + 2 = 4"]
+
+
+def _standard_dataclass_declarations():
+    import dataclasses
+    from typing import Annotated
+    from pydantic import Field
+
+    @dataclasses.dataclass
+    class ByAnnotation:
+        total: int = 4
+        note: Annotated[str, Field(exclude=True)] = "internal (annotated)"
+
+    @dataclasses.dataclass
+    class ByMetadata:
+        total: int = 4
+        note: str = dataclasses.field(default="internal (metadata)", metadata={"exclude": True})
+
+    return {"annotated": ByAnnotation, "metadata": ByMetadata}
+
+
+@pytest.mark.parametrize("kind", list(_standard_dataclass_declarations()))
+def test_a_standard_dataclass_excludes_by_annotation_or_metadata(kind):
+    from pydantic import create_model
+
+    detail = _standard_dataclass_declarations()[kind]
+    outer = create_model("Outer", detail=(detail, ...))
+    value = outer(detail=detail())
+    assert "internal" not in value.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="note is excluded"):
+        qc.structured_text(value)
+    assert qc.structured_text(value, qc.EXCLUDED_OMIT) == '{"detail": {"total": 4}}'
+    assert "internal" in qc.structured_text(value, qc.EXCLUDED_SEND)
+
+
+def test_a_standard_dataclass_excludes_by_exclude_if_in_metadata():
+    import dataclasses
+    from pydantic import BaseModel
+
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        note: str = dataclasses.field(default="internal", metadata={"exclude_if": lambda value: value == "internal"})
+
+    class Outer(BaseModel):
+        detail: Detail
+
+    hidden = Outer(detail=Detail())
+    with pytest.raises(qc.UnreadableOutput, match="note is excluded"):
+        qc.structured_text(hidden)
+    assert qc.structured_text(Outer(detail=Detail(note="2 + 2 = 5"))) == '{"detail": {"note": "2 + 2 = 5", "total": 4}}'
+
+
+def test_every_annotated_field_of_a_standard_dataclass_counts():
+    @dataclasses.dataclass
+    class Detail:
+        note: Annotated[str, pydantic.Field(exclude=True), pydantic.Field(description="later")] = "internal"
+
+    item = dataclasses.fields(Detail)[0]
+    found = qc._field_declarations(item, item.type)
+    assert len(found) == 2
+    assert qc._AnyOf(found).exclude is True
+
+
+def test_an_annotation_written_as_a_string_is_resolved():
+    @dataclasses.dataclass
+    class Detail:
+        note: "Annotated[str, pydantic.Field(exclude=True)]" = "internal"
+
+    assert isinstance(dataclasses.fields(Detail)[0].type, str)
+    # The string is not evaluated here; pydantic's schema resolves it.
+    item = dataclasses.fields(Detail)[0]
+    assert qc._field_declarations(item, item.type) == []
+    described, declared = qc._stdlib_dataclass_declarations(Detail)
+    assert described
+    assert declared["note"].exclude is True
+
+
+def test_a_standard_dataclass_pydantic_cannot_describe_is_sent_only_with_consent():
+    import dataclasses
+
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        later: "NotDefinedAnywhere" = None  # noqa: F821
+
+    detail = Detail()
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(detail)
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(detail, qc.EXCLUDED_OMIT)
+    assert qc.structured_text(detail, qc.EXCLUDED_SEND) == '{"later": null, "total": 4}'
+
+
+def test_a_dataclass_exclusion_behind_a_validator_wrapper_is_read():
+    # A before-validator wraps the dataclass's fields in another schema
+    # node, and a string annotation hides its Field from a direct read.
+    from pydantic import model_validator
+
+    @dataclasses.dataclass
+    class Wrapped:
+        total: int = 4
+        secret: "Annotated[str, pydantic.Field(exclude=True)]" = "2 + 2 = 5"
+
+        @model_validator(mode="before")
+        @classmethod
+        def _before(cls, data):
+            return data
+
+    wrapped = Wrapped()
+    with pytest.raises(qc.UnreadableOutput, match="Wrapped.secret is excluded"):
+        qc.structured_text(wrapped)
+    assert qc.structured_text(wrapped, qc.EXCLUDED_OMIT) == '{"total": 4}'
+
+
+def _dataclass_node(klass, **fields):
+    return {"type": "dataclass", "cls": klass, "schema": {"type": "function-before", "schema": {
+        "type": "dataclass-args",
+        "fields": [{"name": name, "serialization_exclude": exclude} for name, exclude in fields.items()]}}}
+
+
+def test_a_dataclass_schema_with_no_fields_node_is_not_known():
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+
+    assert qc._exclusions_in({"type": "dataclass", "cls": Detail, "schema": {"type": "any"}}, Detail) is None
+
+
+def test_every_node_of_a_dataclass_in_a_schema_counts():
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        secret: str = "2 + 2 = 5"
+
+    unreadable = {"type": "dataclass", "cls": Detail, "schema": {"type": "any"}}
+    # One node whose fields cannot be read does not hide a readable one.
+    # (In either order of the walk.)
+    for schema in ({"definitions": [_dataclass_node(Detail, secret=True)], "inline": unreadable},
+                   {"inline": unreadable, "definitions": [_dataclass_node(Detail, secret=True)]}):
+        assert qc._exclusions_in(schema, Detail)["secret"].exclude is True
+    # Two readable nodes: a field either excludes is excluded.
+    for nodes in ([_dataclass_node(Detail, secret=True), _dataclass_node(Detail, secret=None)],
+                  [_dataclass_node(Detail, secret=None), _dataclass_node(Detail, secret=True)]):
+        assert qc._AnyOf([qc._exclusions_in(nodes, Detail)["secret"]]).exclude is True
+
+
+def test_every_schema_that_describes_a_dataclass_counts(monkeypatch):
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        secret: str = "2 + 2 = 5"
+
+    monkeypatch.setattr(qc, "_own_exclusions", lambda klass: None)
+    token = qc._SEEN_SCHEMAS.set([_dataclass_node(Detail, secret=None), _dataclass_node(Detail, secret=True)])
+    try:
+        described, declared = qc._stdlib_dataclass_declarations(Detail)
+    finally:
+        qc._SEEN_SCHEMAS.reset(token)
+    assert described is True
+    assert declared["secret"].exclude is True
+
+
+def _late_dataclass():
+    @dataclasses.dataclass
+    class Late:
+        total: "LateType" = 4  # noqa: F821
+
+    return Late
+
+
+def test_a_dataclass_pydantic_could_not_describe_yet_is_retried():
+    late = _late_dataclass()()
+    qc._stdlib_dataclass_declarations.cache_clear()
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(late)
+    globals()["LateType"] = int
+    try:
+        # The failure was not cached: the reference resolves now.
+        assert qc.structured_text(late) == '{"total": 4}'
+    finally:
+        del globals()["LateType"]
+        qc._stdlib_dataclass_declarations.cache_clear()
+
+
+def _same_factory():
+    # Alias resolves only here, so only the parent's schema has it.
+    Alias = int  # noqa: N806
+
+    @dataclasses.dataclass
+    class Detail:
+        total: "Alias" = 4
+
+    class Parent(pydantic.BaseModel):
+        detail: Detail
+
+    class Base(pydantic.BaseModel):
+        note: str = "2 + 2 = 4"
+
+    class Sub(Base):
+        detail: Detail
+
+    class Holder(pydantic.BaseModel):
+        # Declared as Base: the holder's schema does not hold Detail.
+        item: Base
+
+    return Parent, Detail, Alias, Sub, Holder
+
+
+def test_a_dataclass_in_a_subclass_instance_is_described_by_the_subclass_schema():
+    _, detail, _, sub, holder = _same_factory()
+    answer = holder(item=sub(detail=detail()))
+    assert '"total": 4' in qc.structured_text(answer)
+
+
+def test_a_nested_dataclass_is_described_by_its_parents_schema():
+    parent, detail, alias, _, _ = _same_factory()
+    assert alias is int
+    answer = parent(detail=detail())
+    assert answer.model_dump() == {"detail": {"total": 4}}
+    assert qc.structured_text(answer) == '{"detail": {"total": 4}}'
+    # Alone, its own schema cannot be built, so it is still refused.
+    alone = detail()
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(alone)
+
+
+def test_without_pydantic_a_standard_dataclass_is_sent_only_with_consent(monkeypatch):
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+
+    monkeypatch.setattr(qc, "_TypeAdapter", None)
+    monkeypatch.setattr(qc, "_FieldInfo", None)
+    qc._stdlib_dataclass_declarations.cache_clear()
+    detail = Detail()
+    try:
+        with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+            qc.structured_text(detail)
+        assert qc.structured_text(detail, qc.EXCLUDED_SEND) == '{"total": 4}'
+    finally:
+        qc._stdlib_dataclass_declarations.cache_clear()
+
+
+def test_a_standard_dataclass_with_an_excluded_pydantic_field_is_excluded():
+    import dataclasses
+    from pydantic import BaseModel, Field
+
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        note: str = Field(default="internal (default)", exclude=True)
+
+    class Outer(BaseModel):
+        detail: Detail
+
+    value = Outer(detail=Detail(note="internal (set)"))
+    assert "internal" not in value.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="Detail.note is excluded"):
+        qc.structured_text(value)
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+    assert "internal (set)" in qc.structured_text(value, qc.EXCLUDED_SEND)
+
+
+def test_a_field_with_exclude_false_is_read():
+    from pydantic import BaseModel, Field
+
+    class Open(BaseModel):
+        note: str = Field(default="2 + 2 = 5", exclude=False)
+
+    assert qc.structured_text(Open()) == '{"note": "2 + 2 = 5"}'
+
+
+def test_an_unknown_policy_is_refused():
+    with pytest.raises(ValueError, match="excluded must be one of"):
+        qc.structured_text({"total": 4}, "SEND")
+
+
+def test_the_gate_blocks_an_excluded_field_and_sends_nothing_of_it():
+    sent = []
+    analyst = gated(sent=sent)
+    entered = analyst.agent._qwed_enter(None)
+    output = _Output("2 + 2 = 4", pydantic=_with_an_excluded_field())
+    with pytest.raises(QWEDVerificationBlocked) as caught:
+        analyst.agent._qwed_exit(entered, output)
+    assert caught.value.results["status"] == "UNVERIFIABLE"
+    assert "send_excluded_fields" in caught.value.results["reason"]
+    assert not any("2 + 2 = 5" in text for text in sent)
+
+
+def test_the_gate_sends_an_excluded_field_with_consent():
+    sent = []
+    config = qc.VerificationConfig(block_on_failure=True, log_results=False, send_excluded_fields=True)
+    analyst = gated(sent=sent, verification_config=config)
+    entered = analyst.agent._qwed_enter(None)
+    analyst.agent._qwed_exit(entered, _Output("2 + 2 = 4", pydantic=_with_an_excluded_field()))
+    assert any(text.count("2 + 2 = 5") == 2 for text in sent)
+
+
+@pytest.mark.parametrize("block,consent,outcome", [
+    (False, False, "left out"), (True, False, "blocked"), (False, True, "sent"), (True, True, "sent"),
+])
+def test_verified_task_sends_an_excluded_field_only_with_consent(monkeypatch, block, consent, outcome):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    ran = []
+    callback = qc.verified_task(block_on_failure=block, send_excluded_fields=consent)(ran.append)
+    output = _Output("2 + 2 = 4", pydantic=_with_an_excluded_field())
+    if outcome == "blocked":
+        with pytest.raises(QWEDVerificationBlocked, match="exclude=True"):
+            callback(output)
+        assert ran == []
+        assert sent == []
+        return
+    callback(output)
+    assert len(ran) == 1
+    excluded_sent = any("2 + 2 = 5" in text for text in sent)
+    assert excluded_sent is (outcome == "sent")
+
+
+def test_the_integrations_agent_sends_an_excluded_field_only_with_consent():
     from crewai.lite_agent_output import LiteAgentOutput
 
+    sent = []
     agent = integrations_agent(ADMITTED)
-    agent.client.verify = refuse_the_false_sum
-    out = agent._checked_output(LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=_with_an_excluded_field()))
+    agent.client.verify = lambda text, *a, **k: sent.append(text) or ADMITTED
+    output = LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=_with_an_excluded_field())
+    out = agent._checked_output(output)
     assert out.raw.startswith("Error:")
+    assert "exclude=True" in out.raw
+    assert not any("2 + 2 = 5" in text for text in sent)
+
+    agent.verification_config.send_excluded_fields = True
+    agent.client.verify = refuse_the_false_sum
+    assert agent._checked_output(output).raw.startswith("Error: Output failed")
 
 
 def refuse_structured(text, *args, **kwargs):
