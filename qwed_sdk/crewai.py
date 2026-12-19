@@ -411,7 +411,7 @@ def _declared_fields(cls: type) -> List[Dict[str, Any]]:
     declared type, which may be any of these, so a field excluded in one of
     them may be left out of what the parent sends."""
     found = []
-    for klass in cls.__mro__:
+    for klass in inspect.getmro(cls):
         own = vars(klass)
         fields = own.get("__pydantic_fields__") or own.get("model_fields")
         if isinstance(fields, dict) and fields:

@@ -1626,9 +1626,10 @@ def test_an_exclude_if_that_raises_counts_as_excluded():
         total: int = 4
         note: str = Field(default="internal", exclude_if=broken)
 
+    answer = Answer()
     with pytest.raises(qc.UnreadableOutput, match="excluded from serialization"):
-        qc.structured_text(Answer())
-    assert qc.structured_text(Answer(), qc.EXCLUDED_OMIT) == '{"total": 4}'
+        qc.structured_text(answer)
+    assert qc.structured_text(answer, qc.EXCLUDED_OMIT) == '{"total": 4}'
 
 
 def test_a_field_a_base_class_excludes_is_excluded_in_a_subclass():
