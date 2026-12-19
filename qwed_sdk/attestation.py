@@ -130,7 +130,8 @@ def transport_is_protected(base_url: Any, allow_plain_http: bool = False) -> boo
         return False
     if url.scheme == "https":
         return True
-    return url.scheme == "http" and (allow_plain_http or _is_this_machine(url.host))
+    # The literal True only: a truthy "false" allows nothing.
+    return url.scheme == "http" and (allow_plain_http is True or _is_this_machine(url.host))
 
 
 def _is_this_machine(host: str) -> bool:

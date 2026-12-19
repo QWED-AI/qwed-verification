@@ -117,20 +117,29 @@ class InsecureTransportError(ValueError):
 
 
 def _require_protected_transport(base_url: str, allow_insecure_http: bool) -> None:
-    if not transport_is_protected(base_url, allow_plain_http=allow_insecure_http):
+    if not isinstance(allow_insecure_http, bool):
+        raise TypeError(f"allow_insecure_http must be True or False, not {type(allow_insecure_http).__name__}")
+    if transport_is_protected(base_url, allow_plain_http=allow_insecure_http):
+        return
+    if not transport_is_protected(base_url, allow_plain_http=True):
+        # Not plain http either: the opt-in would not help, so it is not named.
         raise InsecureTransportError(
-            f"base_url {_redacted(base_url)!r} would send the API key and every query in clear text: "
-            "plain http is used only to this machine (localhost, a loopback address). Use https, or "
-            "pass allow_insecure_http=True if the network to the server is trusted"
+            "base_url must be an https:// URL, or http:// to this machine, with a host; got one that is not"
         )
+    raise InsecureTransportError(
+        f"base_url {_origin(base_url)!r} would send the API key and every query in clear text: "
+        "plain http is used only to this machine (localhost, a loopback address). Use https, or "
+        "pass allow_insecure_http=True if the network to the server is trusted"
+    )
 
 
-def _redacted(base_url: Any) -> str:
-    # A URL may carry a password in its userinfo; the error does not.
-    try:
-        return str(httpx.URL(base_url).copy_with(username=None, password=None))
-    except (httpx.InvalidURL, TypeError, ValueError):
-        return "<a URL that cannot be read>"
+def _origin(base_url: Any) -> str:
+    # Only the scheme, host and port: userinfo, a path or a query may carry
+    # a credential, and the error is likely to be logged.
+    url = httpx.URL(base_url)
+    port = f":{url.port}" if url.port is not None else ""
+    host = f"[{url.host}]" if ":" in url.host else url.host
+    return f"{url.scheme}://{host}{port}"
 
 
 def _require_safe_key_fetch(base_url: str) -> None:

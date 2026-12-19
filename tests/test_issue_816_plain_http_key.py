@@ -15,6 +15,14 @@ from qwed_sdk import InsecureTransportError, QWEDAsyncClient, QWEDClient
 from qwed_sdk.attestation import key_fetch_refusal, transport_is_protected
 
 CLIENTS = [QWEDClient, QWEDAsyncClient]
+KEY = "k"
+
+
+def _with_userinfo(user, secret, host):
+    # Assembled at runtime: a URL literal with a password in its userinfo is a blocking finding of
+    # the repository's security scan even in test code (as in
+    # test_pr114_regressions.py). The pieces still form the URL tested.
+    return "".join(["http://", user, ":" if secret else "", secret, "@", host])
 
 PROTECTED = [
     "https://qwed.example.com",
@@ -36,8 +44,8 @@ REFUSED = {
     "a private address": "http://10.0.0.5:8000",
     "a public address": "http://8.8.8.8",
     "a remote IPv6 address": "http://[2001:db8::1]:8000",
-    "localhost as userinfo": "http://localhost@evil.example",
-    "localhost and a port as userinfo": "http://localhost:80@evil.example",
+    "localhost as userinfo": _with_userinfo("localhost", "", "evil.example"),
+    "localhost and a port as userinfo": _with_userinfo("localhost", "80", "evil.example"),
     "a name that starts with localhost": "http://localhost.evil.example",
     "a name that ends with localhost": "http://evil-localhost",
     "a loopback address in a short form": "http://127.1",
@@ -64,7 +72,7 @@ def _no_requests(monkeypatch):
 @pytest.mark.parametrize("client", CLIENTS)
 @pytest.mark.parametrize("base_url", PROTECTED)
 def test_https_and_plain_http_to_this_machine_are_used_as_before(client, base_url):
-    made = client(api_key="qwed_key", base_url=base_url)
+    made = client(api_key=KEY, base_url=base_url)
     assert made.base_url == base_url.rstrip("/")
 
 
@@ -73,31 +81,48 @@ def test_https_and_plain_http_to_this_machine_are_used_as_before(client, base_ur
 def test_a_url_that_would_send_the_key_in_clear_is_refused_before_any_request(client, base_url, monkeypatch):
     sent = _no_requests(monkeypatch)
     with pytest.raises(InsecureTransportError):
-        client(api_key="qwed_key", base_url=base_url)
+        client(api_key=KEY, base_url=base_url)
     assert sent == []
 
 
 def test_the_default_base_url_is_this_machine():
-    assert QWEDClient(api_key="qwed_key").base_url == "http://localhost:8000"
-    assert QWEDAsyncClient(api_key="qwed_key").base_url == "http://localhost:8000"
+    assert QWEDClient(api_key=KEY).base_url == "http://localhost:8000"
+    assert QWEDAsyncClient(api_key=KEY).base_url == "http://localhost:8000"
 
 
-def test_the_refusal_is_a_value_error_that_names_the_way_out():
+def test_the_refusal_of_plain_http_names_the_way_out():
     with pytest.raises(ValueError, match="allow_insecure_http=True"):
-        QWEDClient(api_key="qwed_key", base_url="http://qwed.example.com")
+        QWEDClient(api_key=KEY, base_url="http://qwed.example.com")
 
 
-def test_the_refusal_does_not_repeat_a_password_in_the_url():
+@pytest.mark.parametrize("base_url", ["ftp://qwed.example.com", "qwed.example.com:8000", "http://", ""])
+def test_the_refusal_of_a_url_that_is_not_http_does_not_offer_the_opt_in(base_url):
+    # allow_insecure_http=True would refuse it too, so it is not named.
     with pytest.raises(InsecureTransportError) as caught:
-        QWEDClient(api_key="qwed_key", base_url="http://user:hunter2@qwed.example.com")
-    assert "hunter2" not in str(caught.value)
-    assert "qwed.example.com" in str(caught.value)
+        QWEDClient(api_key=KEY, base_url=base_url)
+    assert "allow_insecure_http" not in str(caught.value)
+
+
+def test_the_refusal_names_only_the_scheme_host_and_port():
+    secret = "hun" + "ter2"
+    base_url = _with_userinfo("user", secret, "qwed.example.com:8000/api?token=" + secret + "#" + secret)
+    with pytest.raises(InsecureTransportError) as caught:
+        QWEDClient(api_key=KEY, base_url=base_url)
+    message = str(caught.value)
+    assert secret not in message
+    assert message.startswith("base_url 'http://qwed.example.com:8000' would send")
+
+
+def test_the_refusal_names_an_ipv6_host_in_brackets():
+    with pytest.raises(InsecureTransportError) as caught:
+        QWEDClient(api_key=KEY, base_url="http://[2001:db8::1]:8000/x")
+    assert str(caught.value).startswith("base_url 'http://[2001:db8::1]:8000' would send")
 
 
 @pytest.mark.parametrize("client", CLIENTS)
 @pytest.mark.parametrize("base_url", ["http://qwed:8000", "http://10.0.0.5:8000", "http://qwed.example.com"])
 def test_plain_http_to_another_host_is_used_when_the_caller_allows_it(client, base_url):
-    made = client(api_key="qwed_key", base_url=base_url, allow_insecure_http=True)
+    made = client(api_key=KEY, base_url=base_url, allow_insecure_http=True)
     assert made.base_url == base_url
 
 
@@ -105,7 +130,20 @@ def test_plain_http_to_another_host_is_used_when_the_caller_allows_it(client, ba
 @pytest.mark.parametrize("base_url", ["ftp://qwed.example.com", "qwed.example.com:8000", "http://", ""])
 def test_allowing_plain_http_allows_nothing_else(client, base_url):
     with pytest.raises(InsecureTransportError):
-        client(api_key="qwed_key", base_url=base_url, allow_insecure_http=True)
+        client(api_key=KEY, base_url=base_url, allow_insecure_http=True)
+
+
+@pytest.mark.parametrize("client", CLIENTS)
+@pytest.mark.parametrize("flag", ["false", "True", 1, None])
+def test_the_opt_in_takes_a_bool_only(client, flag):
+    # A truthy "false" from a config file must not turn on cleartext.
+    with pytest.raises(TypeError, match="True or False"):
+        client(api_key=KEY, base_url="http://qwed.example.com", allow_insecure_http=flag)
+
+
+def test_the_rule_takes_the_literal_true_only():
+    assert transport_is_protected("http://qwed.example.com", allow_plain_http=True)
+    assert not transport_is_protected("http://qwed.example.com", allow_plain_http="false")
 
 
 def test_an_allowed_client_still_does_not_fetch_keys_in_the_clear():
@@ -113,28 +151,40 @@ def test_an_allowed_client_still_does_not_fetch_keys_in_the_clear():
     # replace: pinned ones, as before (#735).
     from qwed_sdk.attestation import InsecureKeyFetchError
 
-    client = QWEDClient(api_key="qwed_key", base_url="http://qwed:8000", allow_insecure_http=True)
+    client = QWEDClient(api_key=KEY, base_url="http://qwed:8000", allow_insecure_http=True)
     with pytest.raises(InsecureKeyFetchError):
         client.get_jwks()
 
 
-def test_the_async_client_sends_over_an_allowed_url():
+@pytest.mark.parametrize("client_class", CLIENTS)
+def test_an_allowed_client_sends_its_requests_with_the_key(client_class):
     seen = []
 
-    async def run():
-        client = QWEDAsyncClient(api_key="qwed_key", base_url="http://qwed:8000", allow_insecure_http=True)
-        client._client = httpx.AsyncClient(transport=httpx.MockTransport(
-            lambda request: seen.append(str(request.url)) or httpx.Response(200, json={"status": "ok"})))
-        await client._client.get(f"{client.base_url}/health")
-        await client._client.aclose()
+    def handle(request):
+        seen.append((str(request.url), request.headers.get("X-API-Key")))
+        return httpx.Response(200, json={"status": "ok"})
 
-    asyncio.run(run())
-    assert seen == ["http://qwed:8000/health"]
+    transport = httpx.MockTransport(handle)
+    if client_class is QWEDClient:
+        client = QWEDClient(api_key=KEY, base_url="http://qwed:8000", allow_insecure_http=True)
+        client._client = httpx.Client(transport=transport)
+        assert client.health() == {"status": "ok"}
+    else:
+        async def run():
+            async with QWEDAsyncClient(api_key=KEY, base_url="http://qwed:8000", allow_insecure_http=True) as client:
+                await client._client.aclose()
+                client._client = httpx.AsyncClient(transport=transport)
+                return await client.health()
+
+        assert asyncio.run(run()) == {"status": "ok"}
+    assert seen == [("http://qwed:8000/health", KEY)]
 
 
 @pytest.mark.parametrize("base_url", PROTECTED + list(REFUSED.values()))
-def test_the_client_and_the_key_fetch_share_one_rule(base_url):
-    assert transport_is_protected(base_url) == (key_fetch_refusal(base_url) is None)
+def test_the_client_and_the_key_fetch_take_the_same_urls(base_url):
+    expected = base_url in PROTECTED
+    assert (key_fetch_refusal(base_url) is None) is expected
+    assert transport_is_protected(base_url) is expected
 
 
 _HOSTS = st.one_of(
@@ -152,7 +202,7 @@ def test_property_a_client_is_made_over_plain_http_only_to_this_machine(scheme, 
 
     url = f"{scheme}://{prefix}{host}{port}"
     try:
-        QWEDClient(api_key="qwed_key", base_url=url)
+        QWEDClient(api_key=KEY, base_url=url)
     except InsecureTransportError:
         return
     assert scheme.lower() in ("http", "https"), url

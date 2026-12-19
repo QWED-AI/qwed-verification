@@ -221,9 +221,10 @@ opens from then.
   used (#735); any other `base_url` raises `InsecureTransportError` (a
   `ValueError`, exported from `qwed_sdk`) when the client is made, before
   any request. The host checked is the one httpx asks, so userinfo
-  (`http://localhost@evil.example`), capitals and short or numeric
-  loopback forms do not pass for this machine. The error does not repeat a
-  password in the URL.
+  (`http://localhost@evil.example`) and short or numeric loopback forms
+  (`127.1`, `2130706433`) do not pass for this machine. The error names
+  only the URL's scheme, host and port, never its userinfo, path or query.
+  `allow_insecure_http` takes `True` or `False` only.
   - **Upgrading:** a client of a remote server over plain http either moves
     to https, or passes `allow_insecure_http=True` where the network to the
     server is trusted (a private network, a container network). That
