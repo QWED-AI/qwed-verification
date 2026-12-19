@@ -426,14 +426,25 @@ class _Declared:
         self.exclude_if = exclude_if
 
 
-def _schema_exclusions(klass: type) -> Dict[str, Any]:
+class _AnyOf:
+    """Several declarations of one field: excluded if any excludes it."""
+
+    __slots__ = ("exclude", "exclude_if")
+
+    def __init__(self, declarations: List[Any]) -> None:
+        self.exclude = True if any(getattr(item, "exclude", None) is True for item in declarations) else None
+        predicates = [item.exclude_if for item in declarations if callable(getattr(item, "exclude_if", None))]
+        self.exclude_if = (lambda value: any(bool(check(value)) for check in predicates)) if predicates else None
+
+
+def _schema_exclusions(klass: type) -> Optional[Dict[str, Any]]:
     """The exclude and exclude_if of a standard dataclass's fields as
     pydantic's own schema for it has them, which is what serialization
-    uses; empty when pydantic cannot build one."""
+    uses; None when pydantic cannot build one."""
     try:
         schema = _TypeAdapter(klass).core_schema
     except Exception:
-        return {}
+        return None
     pending, found = [schema], {}
     while pending:
         node = pending.pop()
@@ -447,29 +458,45 @@ def _schema_exclusions(klass: type) -> Dict[str, Any]:
                 found[item["name"]] = _Declared(item.get("serialization_exclude"), item.get("serialization_exclude_if"))
             return found
         pending.extend(node.values())
+    # The dataclass is not in its own schema: what it excludes is not known.
+    return None
+
+
+def _field_declarations(item: Any, hint: Any) -> List[Any]:
+    """Every place a standard dataclass field can declare exclude or
+    exclude_if: a Field as its default, each Field in Annotated, and its
+    metadata."""
+    found = []
+    if isinstance(item.default, _FieldInfo):
+        found.append(item.default)
+    if typing.get_origin(hint) is typing.Annotated:
+        found.extend(extra for extra in typing.get_args(hint)[1:] if isinstance(extra, _FieldInfo))
+    metadata = item.metadata or {}
+    if "exclude" in metadata or "exclude_if" in metadata:
+        found.append(_Declared(metadata.get("exclude"), metadata.get("exclude_if")))
     return found
 
 
 @functools.lru_cache(maxsize=256)
-def _stdlib_dataclass_declarations(klass: type) -> Tuple[Dict[str, Any], ...]:
-    """What pydantic reads of a standard dataclass's fields when it
-    serializes one: its schema, and, should that not build, a Field as the
-    default, a Field in Annotated, and exclude or exclude_if in the field's
-    metadata. Each is checked, so one missed by another still counts."""
-    if _FieldInfo is None:
-        return ()
-    defaults, annotated, metadata = {}, {}, {}
+def _stdlib_dataclass_declarations(klass: type) -> Tuple[bool, Dict[str, Any]]:
+    """Whether pydantic could describe a standard dataclass, and what it
+    excludes of its fields: by pydantic's schema, which serialization
+    uses, and by every declaration of each field, so one missed by another
+    still counts."""
+    schema = _schema_exclusions(klass)
+    try:
+        # Resolves annotations written as strings (from __future__ import annotations).
+        hints = typing.get_type_hints(klass, include_extras=True)
+    except Exception:
+        hints = {}
+    found = {}
     for name, item in vars(klass)["__dataclass_fields__"].items():
-        if isinstance(item.default, _FieldInfo):
-            defaults[name] = item.default
-        if typing.get_origin(item.type) is typing.Annotated:
-            for extra in typing.get_args(item.type)[1:]:
-                if isinstance(extra, _FieldInfo):
-                    annotated[name] = extra
-        declared = item.metadata or {}
-        if "exclude" in declared or "exclude_if" in declared:
-            metadata[name] = _Declared(declared.get("exclude"), declared.get("exclude_if"))
-    return (_schema_exclusions(klass), defaults, annotated, metadata)
+        declarations = _field_declarations(item, hints.get(name, item.type))
+        if schema and name in schema:
+            declarations.append(schema[name])
+        if declarations:
+            found[name] = _AnyOf(declarations)
+    return schema is not None, found
 
 
 def _declared_fields(cls: type) -> List[Dict[str, Any]]:
@@ -484,8 +511,15 @@ def _declared_fields(cls: type) -> List[Dict[str, Any]]:
         if isinstance(fields, dict) and fields:
             found.append(fields)
             continue
-        if isinstance(own.get("__dataclass_fields__"), dict):
-            found.extend(_stdlib_dataclass_declarations(klass))
+        if isinstance(own.get("__dataclass_fields__"), dict) and _FieldInfo is not None:
+            described, declared = _stdlib_dataclass_declarations(klass)
+            if not described and _EXCLUDED_POLICY.get() != EXCLUDED_SEND:
+                raise UnreadableOutput(
+                    "UNVERIFIABLE",
+                    f"pydantic could not describe the fields of {klass.__qualname__}, so which of them its "
+                    "serialization leaves out is not known; it is sent only with send_excluded_fields=True",
+                )
+            found.append(declared)
     # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
     # does is treated the same.
     computed = getattr(cls, "model_computed_fields", None)

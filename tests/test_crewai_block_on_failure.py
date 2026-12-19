@@ -1788,6 +1788,49 @@ def test_a_standard_dataclass_excludes_by_exclude_if_in_metadata():
     assert qc.structured_text(Outer(detail=Detail(note="2 + 2 = 5"))) == '{"detail": {"note": "2 + 2 = 5", "total": 4}}'
 
 
+def test_every_annotated_field_of_a_standard_dataclass_counts():
+    @dataclasses.dataclass
+    class Detail:
+        note: Annotated[str, pydantic.Field(exclude=True), pydantic.Field(description="later")] = "internal"
+
+    item = dataclasses.fields(Detail)[0]
+    found = qc._field_declarations(item, item.type)
+    assert len(found) == 2
+    assert qc._AnyOf(found).exclude is True
+
+
+def test_an_annotation_written_as_a_string_is_resolved():
+    @dataclasses.dataclass
+    class Detail:
+        note: "Annotated[str, pydantic.Field(exclude=True)]" = "internal"
+
+    assert isinstance(dataclasses.fields(Detail)[0].type, str)
+    described, declared = qc._stdlib_dataclass_declarations(Detail)
+    assert described
+    assert declared["note"].exclude is True
+    # Without pydantic's schema, the declaration alone is found.
+    item = dataclasses.fields(Detail)[0]
+    assert qc._field_declarations(item, item.type) == []
+    import typing
+    resolved = typing.get_type_hints(Detail, include_extras=True)["note"]
+    assert qc._AnyOf(qc._field_declarations(item, resolved)).exclude is True
+
+
+def test_a_standard_dataclass_pydantic_cannot_describe_is_sent_only_with_consent():
+    import dataclasses
+
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        later: "NotDefinedAnywhere" = None  # noqa: F821
+
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(Detail())
+    with pytest.raises(qc.UnreadableOutput, match="could not describe the fields of"):
+        qc.structured_text(Detail(), qc.EXCLUDED_OMIT)
+    assert qc.structured_text(Detail(), qc.EXCLUDED_SEND) == '{"later": null, "total": 4}'
+
+
 def test_a_standard_dataclass_with_an_excluded_pydantic_field_is_excluded():
     import dataclasses
     from pydantic import BaseModel, Field
