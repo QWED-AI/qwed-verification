@@ -111,15 +111,26 @@ def key_fetch_refusal(base_url: Any) -> str | None:
     is the host asked. A URL that cannot be read, or of any other scheme,
     is refused.
     """
+    return None if transport_is_protected(base_url) else _INSECURE_KEY_FETCH
+
+
+def transport_is_protected(base_url: Any, allow_plain_http: bool = False) -> bool:
+    """Whether what is sent to ``base_url`` cannot be read or changed on the
+    way: https to a host, or plain http to this machine ("localhost", or a
+    loopback address). The URL is read by httpx, which makes the request,
+    so the host checked is the host asked, whatever userinfo or case the
+    URL has. A URL that cannot be read, or of any other scheme, is not.
+    ``allow_plain_http`` also takes plain http to any host: the caller
+    says the network between is trusted."""
     try:
         url = httpx.URL(base_url)
     except (httpx.InvalidURL, TypeError, ValueError):
-        return _INSECURE_KEY_FETCH
-    if url.scheme == "https" and url.host:
-        return None
-    if url.scheme == "http" and _is_this_machine(url.host):
-        return None
-    return _INSECURE_KEY_FETCH
+        return False
+    if not url.host:
+        return False
+    if url.scheme == "https":
+        return True
+    return url.scheme == "http" and (allow_plain_http or _is_this_machine(url.host))
 
 
 def _is_this_machine(host: str) -> bool:

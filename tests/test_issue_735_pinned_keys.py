@@ -371,7 +371,7 @@ def test_property_plain_http_is_fetched_only_from_localhost_or_a_loopback_addres
 @pytest.mark.parametrize("base_url", ["http://qwed.example.com", "http://qwed:8000", "http://10.0.0.5:8000"])
 def test_a_client_makes_no_request_for_keys_it_would_get_in_the_clear(server, base_url):
     requests = []
-    client = _serving(QWEDClient(api_key="k", base_url=base_url), _jwks_of(server), requests)
+    client = _serving(QWEDClient(api_key="k", base_url=base_url, allow_insecure_http=True), _jwks_of(server), requests)
 
     answer_of_server = _answer(server)
     with pytest.raises(InsecureKeyFetchError, match="plain http"):
@@ -389,7 +389,7 @@ def test_a_client_makes_no_request_for_keys_it_would_get_in_the_clear(server, ba
 def test_a_document_check_does_not_call_keys_it_cannot_fetch_safely_invalid(server):
     """Keys that cannot be had decide nothing: the error is raised, not
     reported as an invalid document."""
-    client = QWEDClient(api_key="k", base_url="http://qwed.example.com")
+    client = QWEDClient(api_key="k", base_url="http://qwed.example.com", allow_insecure_http=True)
 
     with pytest.raises(InsecureKeyFetchError):
         client._document_refusal({"attestation": "x.y.z"})
@@ -398,7 +398,7 @@ def test_a_document_check_does_not_call_keys_it_cannot_fetch_safely_invalid(serv
 @pytest.mark.parametrize("base_url", ["http://qwed.example.com", "http://qwed:8000"])
 def test_the_same_client_with_pinned_keys_verifies_and_asks_nothing(server, base_url):
     requests = []
-    client = _serving(QWEDClient(api_key="k", base_url=base_url, jwks=_jwks_of(server)), _jwks_of(server), requests)
+    client = _serving(QWEDClient(api_key="k", base_url=base_url, jwks=_jwks_of(server), allow_insecure_http=True), _jwks_of(server), requests)
 
     assert client.verify_attestation(_answer(server))
     assert requests == []
@@ -414,7 +414,7 @@ def test_the_default_client_still_fetches_from_this_machine(server):
 
 def test_the_async_client_makes_no_request_in_the_clear_either(server):
     async def run():
-        async with QWEDAsyncClient(api_key="k", base_url="http://qwed.example.com") as client:
+        async with QWEDAsyncClient(api_key="k", base_url="http://qwed.example.com", allow_insecure_http=True) as client:
             async def get(url, *args, **kwargs):
                 raise AssertionError("a request was made")
 

@@ -363,14 +363,14 @@ def test_the_minimum_through_verify_attestation_and_the_clients(service, monkeyp
     with pytest.raises(AttestationError, match="below the minimum"):
         verify_attestation(token, jwks, proof_ref=PROOF, min_verifier_version=later)
 
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     monkeypatch.setattr(client, "get_jwks", lambda: jwks)
     assert client.verify_attestation(answer, min_verifier_version="0.0.1")
     with pytest.raises(AttestationError, match="below the minimum"):
         client.verify_attestation(answer, min_verifier_version=later)
 
     async def run():
-        async_client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        async_client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
 
         async def keys():
             return jwks
@@ -522,8 +522,8 @@ def eu(monkeypatch):
 def test_a_client_told_the_deployments_issuer_checks_its_tokens_and_documents(eu, monkeypatch):
     from qwed_sdk import QWEDClient
 
-    named = QWEDClient(api_key="k", base_url="http://qwed.test", issuer=EU)
-    default = QWEDClient(api_key="k", base_url="http://qwed.test")
+    named = QWEDClient(api_key="k", base_url="http://qwed.test", issuer=EU, allow_insecure_http=True)
+    default = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     for client in (named, default):
         monkeypatch.setattr(client, "get_jwks", lambda: eu["jwks"])
 
@@ -551,8 +551,8 @@ def test_the_async_client_takes_the_issuer_too(eu, monkeypatch):
         return eu["jwks"]
 
     async def run():
-        named = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", issuer=EU)
-        default = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        named = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", issuer=EU, allow_insecure_http=True)
+        default = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
         for client in (named, default):
             monkeypatch.setattr(client, "get_jwks", keys)
         assert (await named.verify_attestation(eu["answer"]))["iss"] == EU

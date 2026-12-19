@@ -210,6 +210,29 @@ opens from then.
   the CrewAI tests in a job of their own against crewai 1.0.0 and the
   newest release, through a real crew.
 
+### Changed
+
+- **The Python SDK no longer sends the API key over plain http to another
+  machine (#816).** `QWEDClient` and `QWEDAsyncClient` took any `base_url`
+  and sent the key, and every query, schema and snippet, as it said: to
+  `http://qwed.example.com` in clear text, for anyone on the path to read.
+  A client is now made only for `https://`, or for `http://` to this
+  machine (`localhost`, a loopback address), the rule the key fetch already
+  used (#735); any other `base_url` raises `InsecureTransportError` (a
+  `ValueError`, exported from `qwed_sdk`) when the client is made, before
+  any request. The host checked is the one httpx asks, so userinfo
+  (`http://localhost@evil.example`), capitals and short or numeric
+  loopback forms do not pass for this machine. The error does not repeat a
+  password in the URL.
+  - **Upgrading:** a client of a remote server over plain http either moves
+    to https, or passes `allow_insecure_http=True` where the network to the
+    server is trusted (a private network, a container network). That
+    client still does not fetch the server's attestation keys in the clear;
+    it pins them (`jwks=`), as before.
+  - The integrations (LangChain, LlamaIndex, CrewAI) build their client from
+    the `base_url` they are given, so they take `https://` or this machine
+    only, and take no `allow_insecure_http`.
+
 ## [17.0.3] - 2026-12-16
 
 A patch release. It fixes one advisory found in the project's own review:

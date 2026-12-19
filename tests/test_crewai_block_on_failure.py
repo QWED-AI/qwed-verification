@@ -2242,13 +2242,13 @@ def test_verified_task_and_the_crew_use_the_server_they_are_given(monkeypatch):
         return client
 
     monkeypatch.setattr(qc, "QWEDClient", record)
-    qc.verified_task(base_url="http://qwed.test")(print)
+    qc.verified_task(base_url="https://qwed.test")(print)
     qc.verified_task()(print)
     analyst = gated()
-    qc.QWEDVerifiedCrew(agents=[analyst], tasks=[task_for(analyst.agent)], base_url="http://qwed.test")
-    assert made[0] == "http://qwed.test"
+    qc.QWEDVerifiedCrew(agents=[analyst], tasks=[task_for(analyst.agent)], base_url="https://qwed.test")
+    assert made[0] == "https://qwed.test"
     assert made[1] == "http://localhost:8000"
-    assert made[-1] == "http://qwed.test"
+    assert made[-1] == "https://qwed.test"
 
 
 def test_a_shared_config_changed_after_the_agent_is_built_does_not_unblock_it():
@@ -2264,7 +2264,7 @@ def test_a_shared_config_changed_after_the_agent_is_built_does_not_unblock_it():
 
 
 def test_the_crew_uses_only_the_server_and_key_it_is_given():
-    first = gated(base_url="http://qwed.test", api_key="k")
+    first = gated(base_url="https://qwed.test", api_key="k")
     tasks = [task_for(first.agent)]
     # Blocking, with agents on another server and no base_url: refused, so
     # that the check does not go to the default server.
@@ -2276,10 +2276,10 @@ def test_the_crew_uses_only_the_server_and_key_it_is_given():
     slashed = gated(base_url=qc.DEFAULT_BASE_URL + "/")
     assert qc.QWEDVerifiedCrew(agents=[slashed], tasks=[task_for(slashed.agent)])._client.base_url == qc.DEFAULT_BASE_URL
     # Given a server, the crew uses it, and never takes the agents' key.
-    given = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="http://qwed.test")
-    assert (given._client.base_url, given._client.api_key) == ("http://qwed.test", "")
+    given = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], base_url="https://qwed.test")
+    assert (given._client.base_url, given._client.api_key) == ("https://qwed.test", "")
     keyed = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)],
-                                base_url="http://qwed.test", api_key="own")
+                                base_url="https://qwed.test", api_key="own")
     assert keyed._client.api_key == "own"
     # Not blocking: the default server, as before, and no agent key.
     quiet = qc.QWEDVerifiedCrew(agents=[first], tasks=[task_for(first.agent)], block_on_failure=False)
@@ -2339,7 +2339,7 @@ def test_a_kickoff_that_saves_an_artifact_is_refused(call):
 def _rate_limited_client(make=qc.QWEDClient):
     import httpx
 
-    client = make(api_key="k", base_url="http://qwed.test")
+    client = make(api_key="k", base_url="https://qwed.test")
     client._client = httpx.Client(transport=httpx.MockTransport(
         lambda request: httpx.Response(429, json={"detail": "rate limit exceeded"})))
     return client
@@ -2375,7 +2375,7 @@ def test_auto_correct_warns_that_it_has_no_effect():
 def integrations_agent(verdict, llm=None):
     agent = qi.QWEDVerifiedAgent(
         role="Analyst", goal="Add numbers", backstory="b", llm=llm or model(),
-        api_key="k", base_url="http://qwed.test",
+        api_key="k", base_url="https://qwed.test",
         verification_config=qi.VerificationConfig(log_results=False),
     )
     agent.client.verify = lambda text, *a, **k: verdict
@@ -2384,11 +2384,11 @@ def integrations_agent(verdict, llm=None):
 
 def test_the_integrations_agent_builds_on_this_crewai():
     agent = integrations_agent(ADMITTED)
-    assert agent.client.base_url == "http://qwed.test"
+    assert agent.client.base_url == "https://qwed.test"
     assert agent.copy().qwed_api_key == "k"
     both = qi.QWEDVerifiedAgent(role="r", goal="g", backstory="b", llm=model(),
-                                base_url="http://qwed.test", qwed_base_url="http://other.test")
-    assert both.qwed_base_url == "http://qwed.test"
+                                base_url="https://qwed.test", qwed_base_url="https://other.test")
+    assert both.qwed_base_url == "https://qwed.test"
 
 
 @pytest.mark.parametrize("run", ["sync", "async"])

@@ -86,7 +86,7 @@ def test_a_verified_admitted_answer_is_still_verified():
     ],
 )
 def test_a_consensus_answer_is_advisory_whatever_the_server_says(monkeypatch, data, status):
-    client = client_module.QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = client_module.QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     monkeypatch.setattr(client, "_request", lambda *args, **kwargs: dict(data))
 
     result = client.verify_consensus("2+2=4")

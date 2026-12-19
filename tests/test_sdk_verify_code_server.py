@@ -39,7 +39,7 @@ def _server_body(code):
 
 
 def _client(monkeypatch, respond):
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     calls = []
 
     def request(method, endpoint, **kwargs):
@@ -76,7 +76,7 @@ def test_the_client_never_runs_the_local_guard(monkeypatch):
 
 @pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.TimeoutException("slow")])
 def test_an_unreachable_server_is_unverifiable(monkeypatch, error):
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
 
     def request(*args, **kwargs):
         raise error
@@ -90,7 +90,7 @@ def test_an_unreachable_server_is_unverifiable(monkeypatch, error):
 
 def test_the_async_client_is_unverifiable_without_the_server_too(monkeypatch):
     async def run():
-        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
 
         async def request(*args, **kwargs):
             raise httpx.ConnectError("refused")
@@ -105,7 +105,7 @@ def test_the_async_client_is_unverifiable_without_the_server_too(monkeypatch):
 
 def test_the_async_client_admits_only_what_the_server_admits(monkeypatch):
     async def run():
-        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
 
         async def request(method, endpoint, **kwargs):
             return _server_body(kwargs["json"]["code"])
