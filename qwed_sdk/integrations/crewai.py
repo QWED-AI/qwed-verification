@@ -28,7 +28,7 @@ except ImportError:
     # Fallback for local dev
     from ..client import QWEDClient
 
-from ..crewai import UnreadableOutput, structured_text
+from ..crewai import EXCLUDED_REFUSE, EXCLUDED_SEND, UnreadableOutput, structured_text
 
 # CrewAI Imports
 try:
@@ -54,6 +54,9 @@ class VerificationConfig:
     verify_code: bool = True
     verify_sql: bool = True
     log_results: bool = True
+    # Fields declared with exclude=True are sent to the QWED server only
+    # when this is True; otherwise an output with one is replaced (#821).
+    send_excluded_fields: bool = False
 
 class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
     """
@@ -143,7 +146,8 @@ class QWEDVerifiedAgent(Agent if CREWAI_AVAILABLE else object):
             structured.append(json_dict)
         for value in structured:
             try:
-                texts.append(structured_text(value))
+                texts.append(structured_text(
+                    value, EXCLUDED_SEND if self.verification_config.send_excluded_fields else EXCLUDED_REFUSE))
             except UnreadableOutput as error:
                 return _replaced_output(output, f"Error: Output could not be verified. {error.reason}")
         for text in texts:

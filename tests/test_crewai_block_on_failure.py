@@ -638,7 +638,10 @@ def test_an_excluded_field_in_a_computed_model_is_read():
         def detail(self) -> Detail:
             return Detail()
 
-    assert "2 + 2 = 5 (excluded)" in qc.structured_text(Answer())
+    assert "2 + 2 = 5 (excluded)" in qc.structured_text(Answer(), qc.EXCLUDED_SEND)
+    with pytest.raises(qc.UnreadableOutput, match="exclude=True"):
+        qc.structured_text(Answer())
+    assert "2 + 2 = 5" not in qc.structured_text(Answer(), qc.EXCLUDED_OMIT)
 
 
 def test_a_value_that_contains_itself_is_unverifiable():
@@ -668,7 +671,7 @@ def test_a_model_whose_serialization_leaves_out_its_cycle_is_unverifiable():
     node = Node()
     node.parent = node
     with pytest.raises(qc.UnreadableOutput, match="contains itself"):
-        qc.structured_text(node)
+        qc.structured_text(node, qc.EXCLUDED_SEND)
 
 
 def _model_that_contains_itself():
@@ -1496,20 +1499,125 @@ def test_the_integrations_agent_reads_extra_and_computed_fields():
     assert out.raw.startswith("Error:")
 
 
-def test_a_field_excluded_from_serialisation_is_read():
+# -- fields declared with exclude=True (#821) ----------------------------------
+
+def test_a_field_excluded_from_serialisation_is_sent_only_with_consent():
     value = _with_an_excluded_field()
     assert "2 + 2 = 5" not in value.model_dump_json()
-    text = qc.structured_text(value)
-    assert text.count("2 + 2 = 5") == 2
+    with pytest.raises(qc.UnreadableOutput) as caught:
+        qc.structured_text(value)
+    assert caught.value.status == "UNVERIFIABLE"
+    assert "Sum.answer is declared with exclude=True" in caught.value.reason
+    assert qc.structured_text(value, qc.EXCLUDED_OMIT) == '{"parts": [{}], "total": 4}'
+    assert qc.structured_text(value, qc.EXCLUDED_SEND).count("2 + 2 = 5") == 2
 
 
-def test_the_integrations_agent_reads_a_field_excluded_from_serialisation():
+def _excluded_variants():
+    from pydantic import BaseModel, Field, RootModel
+    from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+    class Secretive(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal", exclude=True)
+
+    class Child(Secretive):
+        pass
+
+    @pydantic_dataclass
+    class Data:
+        total: int = 4
+        note: str = Field(default="internal", exclude=True)
+
+    class Wrapped(RootModel[list]):
+        pass
+
+    class Empty(BaseModel):
+        note: object = Field(default=None, exclude=True)
+
+    return {
+        "model": Secretive(), "subclass": Child(), "pydantic dataclass": Data(),
+        "in a dict": {"inner": Secretive()}, "in a list": [Secretive()], "in a root model": Wrapped([Secretive()]),
+        "set to None": Empty(),
+    }
+
+
+@pytest.mark.parametrize("kind", list(_excluded_variants()))
+def test_every_place_an_excluded_field_can_be_is_refused_by_default(kind):
+    value = _excluded_variants()[kind]
+    with pytest.raises(qc.UnreadableOutput, match="exclude=True"):
+        qc.structured_text(value)
+    assert "internal" not in qc.structured_text(value, qc.EXCLUDED_OMIT)
+
+
+def test_a_field_with_exclude_false_is_read():
+    from pydantic import BaseModel, Field
+
+    class Open(BaseModel):
+        note: str = Field(default="2 + 2 = 5", exclude=False)
+
+    assert qc.structured_text(Open()) == '{"note": "2 + 2 = 5"}'
+
+
+def test_an_unknown_policy_is_refused():
+    with pytest.raises(ValueError, match="excluded must be one of"):
+        qc.structured_text({"total": 4}, "SEND")
+
+
+def test_the_gate_blocks_an_excluded_field_and_sends_nothing_of_it():
+    sent = []
+    analyst = gated(sent=sent)
+    entered = analyst.agent._qwed_enter(None)
+    output = _Output("2 + 2 = 4", pydantic=_with_an_excluded_field())
+    with pytest.raises(QWEDVerificationBlocked) as caught:
+        analyst.agent._qwed_exit(entered, output)
+    assert caught.value.results["status"] == "UNVERIFIABLE"
+    assert "send_excluded_fields" in caught.value.results["reason"]
+    assert not any("2 + 2 = 5" in text for text in sent)
+
+
+def test_the_gate_sends_an_excluded_field_with_consent():
+    sent = []
+    config = qc.VerificationConfig(block_on_failure=True, log_results=False, send_excluded_fields=True)
+    analyst = gated(sent=sent, verification_config=config)
+    entered = analyst.agent._qwed_enter(None)
+    analyst.agent._qwed_exit(entered, _Output("2 + 2 = 4", pydantic=_with_an_excluded_field()))
+    assert any(text.count("2 + 2 = 5") == 2 for text in sent)
+
+
+@pytest.mark.parametrize("block,consent,outcome", [
+    (False, False, "left out"), (True, False, "blocked"), (False, True, "sent"), (True, True, "sent"),
+])
+def test_verified_task_sends_an_excluded_field_only_with_consent(monkeypatch, block, consent, outcome):
+    sent = []
+    monkeypatch.setattr(qc.QWEDClient, "verify", lambda self, text, *a, **k: sent.append(text) or ADMITTED)
+    ran = []
+    callback = qc.verified_task(block_on_failure=block, send_excluded_fields=consent)(ran.append)
+    output = _Output("2 + 2 = 4", pydantic=_with_an_excluded_field())
+    if outcome == "blocked":
+        with pytest.raises(QWEDVerificationBlocked, match="exclude=True"):
+            callback(output)
+        assert ran == [] and sent == []
+        return
+    callback(output)
+    assert len(ran) == 1
+    excluded_sent = any("2 + 2 = 5" in text for text in sent)
+    assert excluded_sent is (outcome == "sent")
+
+
+def test_the_integrations_agent_sends_an_excluded_field_only_with_consent():
     from crewai.lite_agent_output import LiteAgentOutput
 
+    sent = []
     agent = integrations_agent(ADMITTED)
+    agent.client.verify = lambda text, *a, **k: sent.append(text) or ADMITTED
+    output = LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=_with_an_excluded_field())
+    out = agent._checked_output(output)
+    assert out.raw.startswith("Error:") and "exclude=True" in out.raw
+    assert not any("2 + 2 = 5" in text for text in sent)
+
+    agent.verification_config.send_excluded_fields = True
     agent.client.verify = refuse_the_false_sum
-    out = agent._checked_output(LiteAgentOutput(raw='{"total":4}', agent_role="Analyst", pydantic=_with_an_excluded_field()))
-    assert out.raw.startswith("Error:")
+    assert agent._checked_output(output).raw.startswith("Error: Output failed")
 
 
 def refuse_structured(text, *args, **kwargs):

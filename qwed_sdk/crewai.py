@@ -257,6 +257,12 @@ class VerificationConfig:
     # (#608). Without a schema, its SQL checks are UNVERIFIABLE.
     sql_schema_ddl: str = ""
     sql_dialect: str = "sqlite"
+    # A structured output's fields declared with exclude=True are left out
+    # of its normal serialization, and may hold what should not leave the
+    # process. They are sent to the QWED server only when this is True;
+    # otherwise an output with one blocks, since it cannot be checked in
+    # full (#821).
+    send_excluded_fields: bool = False
 
     def __post_init__(self):
         if self.auto_correct:
@@ -369,6 +375,38 @@ except ImportError:  # pragma: no cover - older pydantic uses pydantic_core's Ur
 
 
 
+# What happens to a field declared with exclude=True (#821).
+EXCLUDED_REFUSE = "refuse"  # the output cannot be checked in full
+EXCLUDED_OMIT = "omit"      # left out of the text, when nothing blocks
+EXCLUDED_SEND = "send"      # sent, with the caller's consent
+_EXCLUDED_POLICY: contextvars.ContextVar = contextvars.ContextVar("qwed_excluded_fields", default=EXCLUDED_REFUSE)
+
+
+def _excluded_policy(send_excluded_fields: bool, block_on_failure: bool) -> str:
+    if send_excluded_fields:
+        return EXCLUDED_SEND
+    return EXCLUDED_REFUSE if block_on_failure else EXCLUDED_OMIT
+
+
+def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of a pydantic model or dataclass as the policy allows: a
+    field declared with exclude=True is kept only with consent."""
+    declared = getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None) or {}
+    excluded = [name for name, info in declared.items() if getattr(info, "exclude", None) is True and name in data]
+    if not excluded:
+        return data
+    policy = _EXCLUDED_POLICY.get()
+    if policy == EXCLUDED_SEND:
+        return data
+    if policy == EXCLUDED_REFUSE:
+        raise UnreadableOutput(
+            "UNVERIFIABLE",
+            f"{cls.__qualname__}.{excluded[0]} is declared with exclude=True, so it is not sent to "
+            "the QWED server without send_excluded_fields=True, and the output cannot be checked in full",
+        )
+    return {name: item for name, item in data.items() if name not in excluded}
+
+
 class _Unordered(list):
     """The items of a set, sorted: their order in the set follows the hash
     seed, so it carries nothing."""
@@ -383,7 +421,7 @@ def _model_fields(value: Any) -> Dict[str, Any]:
     data.update(getattr(value, "__pydantic_extra__", None) or {})
     for name in getattr(type(value), "model_computed_fields", None) or {}:
         data.setdefault(name, operator.attrgetter(name)(value))
-    return data
+    return _without_excluded(type(value), data)
 
 
 def _dataclass_fields(value: Any) -> Dict[str, Any]:
@@ -397,7 +435,8 @@ def _dataclass_fields(value: Any) -> Dict[str, Any]:
         except AttributeError:
             # A field with init=False and no default that was never set.
             continue
-    return data
+    # A pydantic dataclass declares its fields as a model does.
+    return _without_excluded(type(value), data)
 
 
 def _serialized(value: Any) -> List[Any]:
@@ -836,10 +875,15 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True)
 
 
-def structured_text(value: Any) -> str:
+def structured_text(value: Any, excluded: str = EXCLUDED_REFUSE) -> str:
     """The text of a structured value, every field of it. Raises
     UnreadableOutput when a value is not one of the types QWED reads, or
-    reading it fails."""
+    reading it fails. A field declared with exclude=True raises too
+    (``excluded`` EXCLUDED_REFUSE), is left out (EXCLUDED_OMIT), or is
+    read (EXCLUDED_SEND)."""
+    if excluded not in (EXCLUDED_REFUSE, EXCLUDED_OMIT, EXCLUDED_SEND):
+        raise ValueError(f"excluded must be one of refuse, omit, send; got {excluded!r}")
+    token = _EXCLUDED_POLICY.set(excluded)
     try:
         return _canonical(_every_field(value))
     except UnreadableOutput:
@@ -848,9 +892,11 @@ def structured_text(value: Any) -> str:
         raise UnreadableOutput(
             "ERROR", f"the structured output could not be read ({type(error).__name__})",
         ) from error
+    finally:
+        _EXCLUDED_POLICY.reset(token)
 
 
-def _output_texts(result: Any) -> List[str]:
+def _output_texts(result: Any, excluded: str = EXCLUDED_REFUSE) -> List[str]:
     """Every text an output carries: its text, and the structured value
     CrewAI keeps beside it (``pydantic``, ``json_dict``), which a separate
     model call may have produced and so may say something else."""
@@ -858,11 +904,11 @@ def _output_texts(result: Any) -> List[str]:
         texts = [_output_text(result)]
         structured = getattr(result, "pydantic", None)
         if structured is not None:
-            texts.append(structured_text(structured))
+            texts.append(structured_text(structured, excluded))
         as_json = getattr(result, "json_dict", None)
         # An empty json_dict says nothing to check.
         if as_json:
-            texts.append(structured_text(as_json))
+            texts.append(structured_text(as_json, excluded))
     except UnreadableOutput:
         raise
     except Exception as error:
@@ -1019,7 +1065,7 @@ if CREWAI_AVAILABLE:
                 gate._refuse("the model called tools that are not QWED tools: " + ", ".join(refused))
             texts: List[str] = []
             try:
-                texts = _output_texts(result)
+                texts = _output_texts(result, _excluded_policy(gate.config.send_excluded_fields, True))
             except UnreadableOutput as error:
                 gate._refuse(error.reason, status=error.status, cause=error)
             for text in texts:
@@ -1454,14 +1500,14 @@ class CrewVerifiedResult:
 # Task Decorator
 # ============================================================================
 
-def _check_task_output(client: Any, output: Any, block_on_failure: bool) -> None:
+def _check_task_output(client: Any, output: Any, block_on_failure: bool, send_excluded_fields: bool = False) -> None:
     """Verifies a task output for ``verified_task``; under
     ``block_on_failure`` an output QWED did not verify, or could not check,
     raises ``QWEDVerificationBlocked``."""
     # CrewAI calls a task callback with a TaskOutput, whose structured value
     # is checked beside its text.
     try:
-        texts = _output_texts(output)
+        texts = _output_texts(output, _excluded_policy(send_excluded_fields, block_on_failure))
     except UnreadableOutput as error:
         if block_on_failure:
             raise QWEDVerificationBlocked({
@@ -1493,6 +1539,7 @@ def verified_task(
     api_key: Optional[str] = None,
     block_on_failure: bool = False,
     base_url: Optional[str] = None,
+    send_excluded_fields: bool = False,
 ):
     """
     Decorator to add verification to a CrewAI task callback.
@@ -1501,6 +1548,9 @@ def verified_task(
     ``QWEDVerificationBlocked`` and the callback does not run; so does a
     structured output QWED cannot read in full (``UnreadableOutput``).
     ``base_url`` is the QWED server (by default http://localhost:8000).
+    A structured output's fields declared with ``exclude=True`` are sent
+    to it only with ``send_excluded_fields=True``; without it they are
+    left out, and under ``block_on_failure`` the output blocks (#821).
     
     Example:
         @verified_task(verify_output=True)
@@ -1513,7 +1563,7 @@ def verified_task(
         def wrapper(output: str, *args, **kwargs):
             # Verify before processing
             if verify_output or block_on_failure:
-                _check_task_output(client, output, block_on_failure)
+                _check_task_output(client, output, block_on_failure, send_excluded_fields)
             
             return func(output, *args, **kwargs)
         
@@ -1536,6 +1586,9 @@ __all__ = [
     "VerificationConfig",
     "QWEDVerificationBlocked",
     "UnreadableOutput",
+    "EXCLUDED_OMIT",
+    "EXCLUDED_REFUSE",
+    "EXCLUDED_SEND",
     "verified_task",
     "CREWAI_AVAILABLE",
 ]
