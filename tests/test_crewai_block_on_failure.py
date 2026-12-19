@@ -1738,6 +1738,56 @@ def test_a_recording_verified_task_sends_no_text_beside_an_unreadable_json_dict(
     assert sent == ["2 + 2 = 4"]
 
 
+def _standard_dataclass_declarations():
+    import dataclasses
+    from typing import Annotated
+    from pydantic import Field
+
+    @dataclasses.dataclass
+    class ByAnnotation:
+        total: int = 4
+        note: Annotated[str, Field(exclude=True)] = "internal (annotated)"
+
+    @dataclasses.dataclass
+    class ByMetadata:
+        total: int = 4
+        note: str = dataclasses.field(default="internal (metadata)", metadata={"exclude": True})
+
+    return {"annotated": ByAnnotation, "metadata": ByMetadata}
+
+
+@pytest.mark.parametrize("kind", list(_standard_dataclass_declarations()))
+def test_a_standard_dataclass_excludes_by_annotation_or_metadata(kind):
+    from pydantic import create_model
+
+    detail = _standard_dataclass_declarations()[kind]
+    outer = create_model("Outer", detail=(detail, ...))
+    value = outer(detail=detail())
+    assert "internal" not in value.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="note is excluded"):
+        qc.structured_text(value)
+    assert qc.structured_text(value, qc.EXCLUDED_OMIT) == '{"detail": {"total": 4}}'
+    assert "internal" in qc.structured_text(value, qc.EXCLUDED_SEND)
+
+
+def test_a_standard_dataclass_excludes_by_exclude_if_in_metadata():
+    import dataclasses
+    from pydantic import BaseModel
+
+    @dataclasses.dataclass
+    class Detail:
+        total: int = 4
+        note: str = dataclasses.field(default="internal", metadata={"exclude_if": lambda value: value == "internal"})
+
+    class Outer(BaseModel):
+        detail: Detail
+
+    hidden = Outer(detail=Detail())
+    with pytest.raises(qc.UnreadableOutput, match="note is excluded"):
+        qc.structured_text(hidden)
+    assert qc.structured_text(Outer(detail=Detail(note="2 + 2 = 5"))) == '{"detail": {"note": "2 + 2 = 5", "total": 4}}'
+
+
 def test_a_standard_dataclass_with_an_excluded_pydantic_field_is_excluded():
     import dataclasses
     from pydantic import BaseModel, Field

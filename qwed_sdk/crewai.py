@@ -36,9 +36,10 @@ from typing import Any, Dict, List, Optional, Callable, Tuple
 from dataclasses import dataclass, field
 
 try:
+    from pydantic import TypeAdapter as _TypeAdapter
     from pydantic.fields import FieldInfo as _FieldInfo
 except ImportError:  # pragma: no cover - pydantic is a dependency
-    _FieldInfo = None
+    _TypeAdapter = _FieldInfo = None
 
 from ._tool_answers import (
     NO_SQL_SCHEMA,
@@ -415,6 +416,62 @@ def _is_excluded(info: Any, value: Any, where: str) -> bool:
         return True
 
 
+class _Declared:
+    """A field's exclude and exclude_if, wherever they were declared."""
+
+    __slots__ = ("exclude", "exclude_if")
+
+    def __init__(self, exclude: Any, exclude_if: Any) -> None:
+        self.exclude = exclude
+        self.exclude_if = exclude_if
+
+
+def _schema_exclusions(klass: type) -> Dict[str, Any]:
+    """The exclude and exclude_if of a standard dataclass's fields as
+    pydantic's own schema for it has them, which is what serialization
+    uses; empty when pydantic cannot build one."""
+    try:
+        schema = _TypeAdapter(klass).core_schema
+    except Exception:
+        return {}
+    pending, found = [schema], {}
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "dataclass" and node.get("cls") is klass and isinstance(node.get("schema"), dict):
+            for item in node["schema"].get("fields", ()):
+                found[item["name"]] = _Declared(item.get("serialization_exclude"), item.get("serialization_exclude_if"))
+            return found
+        pending.extend(node.values())
+    return found
+
+
+@functools.lru_cache(maxsize=256)
+def _stdlib_dataclass_declarations(klass: type) -> Tuple[Dict[str, Any], ...]:
+    """What pydantic reads of a standard dataclass's fields when it
+    serializes one: its schema, and, should that not build, a Field as the
+    default, a Field in Annotated, and exclude or exclude_if in the field's
+    metadata. Each is checked, so one missed by another still counts."""
+    if _FieldInfo is None:
+        return ()
+    defaults, annotated, metadata = {}, {}, {}
+    for name, item in vars(klass)["__dataclass_fields__"].items():
+        if isinstance(item.default, _FieldInfo):
+            defaults[name] = item.default
+        if typing.get_origin(item.type) is typing.Annotated:
+            for extra in typing.get_args(item.type)[1:]:
+                if isinstance(extra, _FieldInfo):
+                    annotated[name] = extra
+        declared = item.metadata or {}
+        if "exclude" in declared or "exclude_if" in declared:
+            metadata[name] = _Declared(declared.get("exclude"), declared.get("exclude_if"))
+    return (_schema_exclusions(klass), defaults, annotated, metadata)
+
+
 def _declared_fields(cls: type) -> List[Dict[str, Any]]:
     """The fields each pydantic class in ``cls``'s MRO declares. A parent
     model serializes a subclass instance by the schema of the field's
@@ -427,14 +484,8 @@ def _declared_fields(cls: type) -> List[Dict[str, Any]]:
         if isinstance(fields, dict) and fields:
             found.append(fields)
             continue
-        # A standard dataclass that pydantic serializes reads a pydantic
-        # Field given as a field's default.
-        stdlib = own.get("__dataclass_fields__")
-        if isinstance(stdlib, dict) and _FieldInfo is not None:
-            found.append({
-                name: item.default for name, item in stdlib.items()
-                if isinstance(item.default, _FieldInfo)
-            })
+        if isinstance(own.get("__dataclass_fields__"), dict):
+            found.extend(_stdlib_dataclass_declarations(klass))
     # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
     # does is treated the same.
     computed = getattr(cls, "model_computed_fields", None)
