@@ -390,14 +390,25 @@ def _excluded_policy(send_excluded_fields: bool, block_on_failure: bool) -> str:
     return EXCLUDED_REFUSE if block_on_failure else EXCLUDED_OMIT
 
 
+def _is_excluded(info: Any, value: Any) -> bool:
+    """Whether serialization leaves a field out: exclude=True, or an
+    exclude_if (pydantic 2.11+) that is true for its value, as pydantic
+    calls it when it serializes."""
+    if getattr(info, "exclude", None) is True:
+        return True
+    exclude_if = getattr(info, "exclude_if", None)
+    return callable(exclude_if) and bool(exclude_if(value))
+
+
 def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
     """The fields of a pydantic model or dataclass as the policy allows: a
-    field declared with exclude=True is kept only with consent."""
+    field its serialization leaves out (exclude=True, exclude_if) is kept
+    only with consent."""
     declared = dict(getattr(cls, "model_fields", None) or getattr(cls, "__pydantic_fields__", None) or {})
     # A computed field takes no exclude in pydantic 2.12 to 2.14; one that
     # does is treated the same.
     declared.update(getattr(cls, "model_computed_fields", None) or {})
-    excluded = [name for name, info in declared.items() if getattr(info, "exclude", None) is True and name in data]
+    excluded = [name for name, info in declared.items() if name in data and _is_excluded(info, data[name])]
     if not excluded:
         return data
     policy = _EXCLUDED_POLICY.get()
@@ -406,8 +417,9 @@ def _without_excluded(cls: type, data: Dict[str, Any]) -> Dict[str, Any]:
     if policy == EXCLUDED_REFUSE:
         raise UnreadableOutput(
             "UNVERIFIABLE",
-            f"{cls.__qualname__}.{excluded[0]} is declared with exclude=True, so it is not sent to "
-            "the QWED server without send_excluded_fields=True, and the output cannot be checked in full",
+            f"{cls.__qualname__}.{excluded[0]} is excluded from serialization (exclude=True or exclude_if), "
+            "so it is not sent to the QWED server without send_excluded_fields=True, and the output "
+            "cannot be checked in full",
         )
     omitted = _OMITTED.get()
     if omitted is not None:
@@ -421,10 +433,10 @@ class _Unordered(list):
 
 
 def _model_fields(value: Any) -> Dict[str, Any]:
-    """Every field of a pydantic model, read from the instance and not
-    from model_dump, which leaves out a field declared with exclude=True,
-    in this model or in one nested in it: the declared ones (a RootModel's
-    as "root"), the extra ones (extra="allow") and the computed ones."""
+    """Every field of a pydantic model, read from the instance: the
+    declared ones (a RootModel's as "root"), the extra ones (extra="allow")
+    and the computed ones. A field its serialization leaves out is kept
+    only as the policy allows (#821)."""
     data = dict(vars(value))
     data.update(getattr(value, "__pydantic_extra__", None) or {})
     for name in getattr(type(value), "model_computed_fields", None) or {}:

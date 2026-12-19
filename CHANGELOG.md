@@ -95,8 +95,9 @@ opens from then.
     text (`pydantic`, `json_dict`), which another model call may have made,
     is checked too, every field of it: extra and computed fields, root
     models, dataclass fields, and the text a serializer adds in Python or
-    JSON mode. A field declared with `exclude=True`, which the model's
-    normal serialization leaves out and which may hold what should not
+    JSON mode. A field declared with `exclude=True` (or an `exclude_if`
+    that is true for its value), which the model's normal serialization
+    leaves out and which may hold what should not
     leave the process, is sent to the QWED server only with
     `send_excluded_fields=True` (`VerificationConfig`, `verified_task`, the
     integrations agent's config). Without it the gate and a blocking

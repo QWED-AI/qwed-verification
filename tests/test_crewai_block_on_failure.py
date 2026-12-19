@@ -1508,7 +1508,7 @@ def test_a_field_excluded_from_serialisation_is_sent_only_with_consent():
     with pytest.raises(qc.UnreadableOutput) as caught:
         qc.structured_text(value)
     assert caught.value.status == "UNVERIFIABLE"
-    assert "Sum.answer is declared with exclude=True" in caught.value.reason
+    assert "Sum.answer is excluded from serialization" in caught.value.reason
     assert qc.structured_text(value, qc.EXCLUDED_OMIT) == '{"parts": [{}], "total": 4}'
     assert qc.structured_text(value, qc.EXCLUDED_SEND).count("2 + 2 = 5") == 2
 
@@ -1588,6 +1588,23 @@ def test_an_excluded_value_in_a_serialized_form_is_not_sent_without_consent(monk
     callback(_Output("2 + 2 = 4", pydantic=value))
     assert sent
     assert not any("internal" in text for text in sent)
+
+
+def test_a_field_exclude_if_leaves_out_is_treated_as_excluded():
+    from pydantic import BaseModel, Field
+
+    class Answer(BaseModel):
+        total: int = 4
+        note: str = Field(default="internal", exclude_if=lambda value: value == "internal")
+
+    hidden, shown = Answer(), Answer(note="2 + 2 = 5")
+    assert "internal" not in hidden.model_dump_json()
+    with pytest.raises(qc.UnreadableOutput, match="excluded from serialization"):
+        qc.structured_text(hidden)
+    assert qc.structured_text(hidden, qc.EXCLUDED_OMIT) == '{"total": 4}'
+    assert "internal" in qc.structured_text(hidden, qc.EXCLUDED_SEND)
+    # Where exclude_if is false the field is serialized, so it is read.
+    assert qc.structured_text(shown) == '{"note": "2 + 2 = 5", "total": 4}'
 
 
 def test_a_field_with_exclude_false_is_read():
