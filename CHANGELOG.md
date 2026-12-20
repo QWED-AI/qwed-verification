@@ -28,16 +28,21 @@ Go module path ends in `/v18`. No server route's answer changes. Read
 - **Python SDK over plain http (#816):** a `QWEDClient` or
   `QWEDAsyncClient` whose `base_url` is `http://` to another machine raises
   `InsecureTransportError` (a `ValueError`) when it is made. Move to
-  `https://`, or pass `allow_insecure_http=True` where the network to the
-  server is trusted. The LangChain, LlamaIndex and CrewAI integrations take
-  `https://` or this machine only.
+  `https://`. `allow_insecure_http=True` turns the check off: the client
+  then sends the API key and every query in clear text, so pass it only
+  where the network to the server is trusted. The LangChain, LlamaIndex and
+  CrewAI integrations take `https://` or this machine only.
 - **LangChain (GHSA-fw54-g3rr-hvhm):** install with `qwed[langchain]`, which
   now needs `langchain-core>=0.3.0` and `langchain>=1.0.0`. With
   `block_on_failure=True` the callback raises `QWEDVerificationBlocked` for
   an output QWED did not verify, and for an output with no check. Streaming
   from a model is refused, and so is a call of a tool that is not a QWED
   tool. A `with_fallbacks` runnable catches the exception by default: pass
-  `exceptions_to_handle` without it if a refusal must stop the run.
+  `exceptions_to_handle` without it if a refusal must stop the run. Not
+  gated, as LangChain sends the callback no event for them: chunks a
+  runnable that is not a model yields during `stream`, a chat model's v3
+  event stream without token callbacks, and a completion from LangChain's
+  cache for a model run on its own (see the advisory entry below).
   `QWEDVerifiedChain(auto_correct=True)` warns and has no effect.
 - **CrewAI (same advisory):** install with `qwed[crewai]`, which now needs
   `crewai>=1.0.0`. With `block_on_failure=True` a `QWEDVerifiedAgent` raises
@@ -52,9 +57,10 @@ Go module path ends in `/v18`. No server route's answer changes. Read
     an amount finer than the currency's minor unit (an `ERROR`, where it was
     a `WARNING` for floats only); `tax` and `tax_amount` that differ; a
     wrong amount inside `not`, `oneOf` or a later `anyOf` branch;
-  - a currency outside ISO 4217 List One, BTC and ETH is `UNVERIFIABLE`
-    (`schema_verifier.unknown_currency`), and so is one that is not text,
-    or is written in another case or with spaces;
+  - a currency with no numeric minor unit in ISO 4217 List One, other than
+    BTC and ETH, is `UNVERIFIABLE` (`schema_verifier.unknown_currency`):
+    a code outside the list, a listed code with none (XAU, XTS, XXX), one
+    that is not text, and one written in another case or with spaces;
   - valid now: a UCP transaction whose total counts its `tax_amount`, and a
     sum longer than 28 digits that adds up;
   - with a currency, the evidence names the rounding of the computed tax
