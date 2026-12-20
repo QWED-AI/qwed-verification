@@ -1619,11 +1619,13 @@ class SchemaVerifier:
         whether or not math delegation is on. It runs outside schema
         validation, so it never decides whether a subschema matches (#818,
         #831 review). Each container is visited once."""
+        if not isinstance(data, (dict, list, tuple)):
+            return  # a scalar root has no amount field
         pending = deque([(data, "$")])
         seen = set()
         while pending:
             node, path = pending.popleft()
-            if not isinstance(node, (dict, list, tuple)) or id(node) in seen:
+            if id(node) in seen:
                 continue
             seen.add(id(node))
             if isinstance(node, dict):
@@ -1631,7 +1633,10 @@ class SchemaVerifier:
             for item_path, key, value in _children(node, path):
                 if isinstance(key, str):
                     self._check_minor_unit(key, value, item_path, issues, stats, currency)
-                pending.append((value, item_path))
+                # Queue containers only: a long array of scalars adds no
+                # entry per item (#831 review).
+                if isinstance(value, (dict, list, tuple)):
+                    pending.append((value, item_path))
 
     def _check_tax_claims_agree(
         self, node: Dict[str, Any], path: str,

@@ -796,3 +796,30 @@ def test_a_later_anyof_branch_is_entered_under_validations_gates(later):
     # order of the branches.
     for schema in ({"anyOf": [{}, later]}, {"anyOf": [later, {}]}):
         assert SchemaVerifier().verify(WRONG_TOTAL, schema).developer_fields["is_valid"] is True
+
+
+def test_the_minor_unit_pass_queues_only_containers(monkeypatch):
+    import qwed_new.core.schema_verifier as module
+
+    queued = []
+    real_deque = module.deque
+
+    class Recording(real_deque):
+        def append(self, item):
+            queued.append(item)
+            super().append(item)
+
+    monkeypatch.setattr(module, "deque", Recording)
+    data = {"rows": list(range(1000)) + [{"total": 1}], "total": 1}
+    result = SchemaVerifier().verify(data, {"type": "object"}, currency="USD")
+
+    assert result.developer_fields["is_valid"] is True
+    assert [path for _, path in queued] == ["$.rows", "$.rows[1000]"]
+
+
+@pytest.mark.parametrize("root", [5, 1.001, "x", None, True])
+def test_a_scalar_root_with_a_currency_is_validated_as_usual(root):
+    result = SchemaVerifier().verify(root, {}, currency="USD")
+
+    assert result.status is DiagnosticStatus.VERIFIED
+    assert result.developer_fields["is_valid"] is True
