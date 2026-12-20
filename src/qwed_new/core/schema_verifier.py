@@ -18,15 +18,19 @@ Example:
 """
 
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
-from decimal import Decimal, ROUND_HALF_EVEN, localcontext
+from decimal import (
+    Context, Decimal, DivisionByZero, Inexact, InvalidOperation, Overflow, ROUND_HALF_EVEN, localcontext,
+)
 import math
 import re
 import json
 
 from qwed_new.core.diagnostics import DiagnosticResult
+from qwed_new.core.currency_minor_units import MINOR_UNITS, minor_units
 
 from .verification_context import VerificationContextDocument
 
@@ -75,6 +79,7 @@ _CONSTRAINT_ID_SCHEMA_VALID = "schema_verifier.schema_valid"
 _CONSTRAINT_ID_SCHEMA_VIOLATION = "schema_verifier.schema_violation"
 _CONSTRAINT_ID_UCP_VALID = "schema_verifier.ucp_valid"
 _CONSTRAINT_ID_UCP_VIOLATION = "schema_verifier.ucp_violation"
+_CONSTRAINT_ID_UNKNOWN_CURRENCY = "schema_verifier.unknown_currency"
 
 
 def _set_to_sorted_list(o: Any) -> Any:
@@ -147,6 +152,59 @@ def _verified_or_blocked(blocked_message: str, **verified: Any) -> DiagnosticRes
         )
 
 
+def _serialize_issues(issues: List["SchemaIssue"]) -> Tuple[List[Dict[str, Any]], int, int]:
+    """Serialize the issues and tally severities in one pass."""
+    serialized: List[Dict[str, Any]] = []
+    errors = warnings = 0
+    for i in issues:
+        if i.severity == "ERROR":
+            errors += 1
+        elif i.severity == "WARNING":
+            warnings += 1
+        serialized.append({
+            "path": i.path,
+            "type": i.issue_type,
+            "expected": i.expected,
+            "actual": i.actual,
+            "severity": i.severity,
+            "message": i.message,
+        })
+    return serialized, errors, warnings
+
+
+def _children(node: Any, path: str):
+    """The (path, key, value) of each member of a dict, or (path, None,
+    value) of each item of a list or tuple, with validation's paths."""
+    if isinstance(node, dict):
+        return ((f"{path}.{key}", key, value) for key, value in node.items())
+    return ((f"{path}[{i}]", None, value) for i, value in enumerate(node))
+
+
+def _currency_name(currency: Any) -> str:
+    """The currency as text for a verdict: itself when text, else only its
+    type's name. No method of a caller's object runs (its ``__repr__`` could
+    raise, or be slow), so the refusal cannot escape (#831 review)."""
+    # type(), not isinstance(): isinstance reads ``__class__``, which a
+    # caller's object can make raise (#831 review).
+    if issubclass(type(currency), str):
+        return str.__str__(currency)
+    try:
+        return f"<{type(currency).__name__}>"
+    except Exception:  # noqa: BLE001 - a metaclass may make even this raise
+        return "<object>"
+
+
+def _unknown_currency(currency: Any, check: str, **fields: Any) -> DiagnosticResult:
+    """UNVERIFIABLE for a currency whose minor unit is not known: an amount
+    in it cannot be checked, so none is assumed (#818, #538)."""
+    named = _currency_name(currency)
+    return DiagnosticResult.unverifiable(
+        f"{check} unverifiable: the currency {named!r} is not an ISO 4217 "
+        "code with a minor unit, so its amounts cannot be checked.",
+        {"constraint_id": _CONSTRAINT_ID_UNKNOWN_CURRENCY, **fields, "currency": named},
+    )
+
+
 def _assert_string_keys(evidence: Any) -> None:
     """Reject non-string mapping keys anywhere in the proof evidence.
 
@@ -211,10 +269,108 @@ _SIZE_KEYWORDS = frozenset(
 )
 _STRING_KEYWORDS = frozenset({"pattern", "format"})
 
-# Local decimal precision used when quantizing UCP total amounts. Generous so
-# schema-accepted amounts of any magnitude (e.g. 1e300) never raise
-# Decimal.InvalidOperation under the default 28-digit context.
+# Local decimal precision for money arithmetic. Generous so schema-accepted
+# amounts of any magnitude (e.g. 1e300) are added exactly; a sum or product
+# that would still need more digits raises Inexact, and the check fails
+# closed, rather than being rounded to the 28 digits of the default context
+# (#818: 10**30 + 1 was read as 10**30).
 _UCP_TOTAL_PRECISION = 400
+# Exponent bounds of the money context: decimal's own defaults, written out.
+_MONEY_EXPONENT_BOUND = 999999
+
+# How a computed tax (subtotal x tax_rate) is rounded to the currency's minor
+# unit, once, before it is compared with the claimed tax. It is QWED's choice
+# and is named in each verdict's evidence: UCP sets no rounding mode, it
+# leaves rounding to the business (#818). A claimed amount is never rounded.
+_TAX_ROUNDING = "ROUND_HALF_EVEN"
+
+# Amount fields that must be written in the currency's minor unit when a
+# currency is set: an amount finer than that cannot be paid in it (#818).
+_MONEY_AMOUNT_FIELDS = frozenset({"subtotal", "tax", "tax_amount", "discount", "total"})
+
+# Issues that state a fact about the data's amounts (a wrong total or tax,
+# an amount finer than the currency allows), whichever subschema's property
+# made the check run. They never decide whether a subschema of anyOf, oneOf
+# or not matches, and they are never discarded with a probe: on main a wrong
+# total inside ``not`` or ``oneOf`` made the branch fail, which made the
+# instance valid (#818 review).
+_MONEY_ISSUE_TYPES = frozenset({"math_verification_failed", "currency_precision"})
+
+
+def _is_money_issue(issue: "SchemaIssue") -> bool:
+    return issue.issue_type in _MONEY_ISSUE_TYPES
+
+
+def _schema_errors(issues: List["SchemaIssue"]) -> bool:
+    """Whether ``issues`` hold an ERROR about the schema's shape of the
+    data, so a probed subschema does not match. Amount facts do not count."""
+    return any(i.severity == "ERROR" and not _is_money_issue(i) for i in issues)
+
+
+def _money_issues(issues: List["SchemaIssue"]) -> List["SchemaIssue"]:
+    return [i for i in issues if _is_money_issue(i)]
+
+
+def _money(value: Any) -> Decimal:
+    """An amount as the exact decimal its JSON text spells."""
+    return Decimal(str(value))
+
+
+def _money_context(exact: bool) -> Context:
+    """A Decimal context of its own for money arithmetic, so the caller's
+    ambient context (its precision, rounding or traps) never changes a
+    verdict (#831 review). ``exact`` traps Inexact: no rounding at all."""
+    traps = [InvalidOperation, DivisionByZero, Overflow] + ([Inexact] if exact else [])
+    # Every setting is given, so none is inherited from the mutable
+    # decimal.DefaultContext (#831 review).
+    return Context(
+        prec=_UCP_TOTAL_PRECISION, rounding=ROUND_HALF_EVEN,
+        Emin=-_MONEY_EXPONENT_BOUND, Emax=_MONEY_EXPONENT_BOUND,
+        capitals=1, clamp=0, flags=[], traps=traps,
+    )
+
+
+def _exact_money(operation: Any) -> Decimal:
+    """Run ``operation`` on Decimals with no rounding: a result that would
+    need rounding raises Inexact, so no check compares a rounded value."""
+    with localcontext(_money_context(exact=True)):
+        return operation()
+
+
+def _is_number(value: Any) -> bool:
+    """An int or a float, and not a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _ucp_tax_key(transaction: Dict[str, Any]) -> str:
+    """The field a transaction's tax is in: ``tax``, or ``tax_amount`` when
+    there is no ``tax``, as the generic total check reads it."""
+    return "tax" if "tax" in transaction else "tax_amount"
+
+
+def _round_computed_tax(amount: Decimal, units: int) -> Decimal:
+    """Round a computed tax once to ``units`` decimal places (_TAX_ROUNDING)."""
+    with localcontext(_money_context(exact=False)):
+        return amount.quantize(Decimal(1).scaleb(-units), rounding=ROUND_HALF_EVEN)
+
+
+def _minor_unit_problem(amount: Decimal, units: int) -> Optional[str]:
+    """Why ``amount`` cannot be paid in a currency with ``units`` decimal
+    places, or None when it can. Trailing zeros do not count (100.10 is
+    100.1)."""
+    if not amount.is_finite():
+        return "not a finite amount"
+    # Count the places from the digits, not with normalize(), which rounds
+    # to the context's precision and would hide a long amount's last places.
+    _, digits, exponent = amount.as_tuple()
+    places = -exponent if exponent < 0 else 0
+    end = len(digits)
+    while places > 0 and end > 0 and digits[end - 1] == 0:
+        end -= 1
+        places -= 1
+    if places > units:
+        return f"{places} decimal places"
+    return None
 
 # Max entries in the per-instance schema-shape cache before it is cleared.
 _SHAPE_CACHE_MAX = 128
@@ -257,12 +413,9 @@ class SchemaVerifier:
         "sum", "average", "mean", "computed", "calculated"
     }
     
-    # Currency precision rules
-    CURRENCY_PRECISION = {
-        "USD": 2, "EUR": 2, "GBP": 2, "INR": 2,
-        "JPY": 0, "KRW": 0,  # No decimal places
-        "BTC": 8, "ETH": 18  # Crypto precision
-    }
+    # Decimal places of each currency's minor unit: ISO 4217, plus BTC and
+    # ETH (see currency_minor_units). A code not listed is UNVERIFIABLE.
+    CURRENCY_PRECISION = MINOR_UNITS
     
     def __init__(self, enable_math_delegation: bool = True):
         """
@@ -286,12 +439,18 @@ class SchemaVerifier:
         ``enable_math_delegation`` whether totals are checked at all. Each
         is written as the checks read it: ``strict`` and
         ``enable_math_delegation`` by their truth, and a ``currency`` that is
-        not text as none."""
-        return {
+        not text as none. With a currency, ``tax_rounding`` names how a
+        computed tax was rounded to its minor unit (#818); without one there
+        is no rounding, and the evidence is as it was before."""
+        named = currency if isinstance(currency, str) else None
+        options = {
             "strict": bool(strict),
-            "currency": currency if isinstance(currency, str) else None,
+            "currency": named,
             "enable_math_delegation": self._math_delegation(),
         }
+        if named is not None:
+            options["tax_rounding"] = _TAX_ROUNDING
+        return options
 
     def _math_delegation(self) -> bool:
         """Whether totals are checked: this verdict's one reading of
@@ -316,11 +475,16 @@ class SchemaVerifier:
             data: The JSON data to verify.
             schema: JSON Schema definition.
             strict: If True, fail on additional properties not in schema.
-            currency: When set, inline computed-total math checks quantize
-                to the currency's declared precision (ROUND_HALF_EVEN) so a
-                legitimately currency-rounded total is not rejected. Used by
-                ``verify_ucp_transaction`` to keep the generic total check
-                consistent with the currency-aware UCP check.
+            currency: When set (an ISO 4217 code, or BTC or ETH), every
+                numeric amount field (subtotal, tax, tax_amount, discount,
+                total) anywhere in the instance, declared or not, is checked
+                against the currency's minor unit (which types a field may
+                have is the schema's to say); an object's tax and
+                tax_amount, when both are numbers, must agree; and a
+                computed tax is rounded once to the minor unit (half even,
+                named in the evidence). A claimed amount is never rounded.
+                Any value other than None that is not a listed code gives
+                UNVERIFIABLE (#818).
             
         Returns:
             DiagnosticResult with:
@@ -330,6 +494,9 @@ class SchemaVerifier:
               schema cannot be parsed as a schema object.
             - BLOCKED (constraint_id schema_verifier.validation_error) when
               an unexpected error occurs during validation.
+            - UNVERIFIABLE (constraint_id schema_verifier.unknown_currency)
+              when ``currency`` is not None and names no listed currency
+              (text that is not a listed code, or a value that is not text).
             
         Example:
             >>> schema = {"type": "object", "properties": {"name": {"type": "string"}}}
@@ -365,11 +532,16 @@ class SchemaVerifier:
                 },
             )
 
+        if currency is not None and minor_units(currency) is None:
+            return _unknown_currency(currency, "Schema verification")
+
         issues: List[SchemaIssue] = []
         stats = {"paths_checked": 0, "constraints_checked": 0}
 
         try:
             self._validate_node(data, schema, "$", issues, stats, strict, currency)
+            if currency is not None:
+                self._check_amounts_in_minor_units(data, issues, stats, currency)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
             return DiagnosticResult.blocked(
                 "Schema verification blocked: an unexpected validation error occurred",
@@ -379,24 +551,7 @@ class SchemaVerifier:
                 },
             )
 
-        # Single pass: serialize the issues and tally severities together.
-        serialized_issues = []
-        error_count = 0
-        warning_count = 0
-        for i in issues:
-            severity = i.severity
-            if severity == "ERROR":
-                error_count += 1
-            elif severity == "WARNING":
-                warning_count += 1
-            serialized_issues.append({
-                "path": i.path,
-                "type": i.issue_type,
-                "expected": i.expected,
-                "actual": i.actual,
-                "severity": severity,
-                "message": i.message,
-            })
+        serialized_issues, error_count, warning_count = _serialize_issues(issues)
 
         is_valid = error_count == 0
 
@@ -695,10 +850,7 @@ class SchemaVerifier:
         # the type_mismatch ERROR above already accounted for the violation
         # and running the type's constraints on mismatched data would error
         # or double-count.
-        schema_type = schema.get("type")
-        resolved_type = self._resolve_schema_type(schema_type, data)
-        if resolved_type is None and schema_type is None:
-            resolved_type = self._runtime_type(data)
+        resolved_type = self._dispatch_type(schema, data)
 
         if resolved_type == "string":
             self._validate_string(data, schema, path, issues, stats)
@@ -751,6 +903,70 @@ class SchemaVerifier:
         if isinstance(not_schema, dict):
             self._check_not(data, not_schema, path, issues, stats, strict, currency)
 
+    def _collect_amount_facts(
+        self, data: Any, schema: Any, path: str,
+        issues: List[SchemaIssue], currency: Optional[str],
+        seen: Optional[set] = None,
+    ) -> None:
+        """Run, on ``data``, only the total and tax checks that validating it
+        against ``schema`` would run, entering the same keywords under the
+        same gates (an unresolved ``$ref`` stops it; properties apply only
+        where the type dispatch is an object, items only where it is an
+        array), with the same paths. Nothing else runs, and its stats are
+        not counted. Each pair of a value and a subschema is walked once:
+        its facts are the same on every route to it, so a schema that
+        reuses one subschema many times stays linear (#831 review).
+        Recursion follows the schema, a finite tree, so a cyclic instance
+        cannot make it endless; any error fails the verdict closed."""
+        if not isinstance(schema, dict) or "$ref" in schema or not self._math_delegation():
+            return
+        seen = set() if seen is None else seen
+        if (id(data), id(schema)) in seen:
+            return
+        seen.add((id(data), id(schema)))
+        walk = (issues, currency, seen)
+        resolved_type = self._dispatch_type(schema, data)
+        if resolved_type == "object":
+            self._amount_facts_in_object(data, schema, path, walk)
+        elif resolved_type == "array":
+            self._amount_facts_in_array(data, schema, path, walk)
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            subschemas = schema.get(keyword)
+            for i, sub in enumerate(subschemas if isinstance(subschemas, list) else []):
+                self._collect_amount_facts(data, sub, f"{path}.{keyword}[{i}]", *walk)
+        not_schema = schema.get("not")
+        if isinstance(not_schema, dict):
+            self._collect_amount_facts(data, not_schema, f"{path}.not", *walk)
+
+    def _amount_facts_in_object(self, data: Dict[str, Any], schema: Dict[str, Any], path: str, walk: Tuple) -> None:
+        """The object part of ``_collect_amount_facts``, as ``_validate_object``
+        enters properties and additionalProperties."""
+        issues, currency, _ = walk
+        properties = schema.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        additional = schema.get("additionalProperties")
+        scratch = {"paths_checked": 0, "constraints_checked": 0}
+        for key, value in data.items():
+            prop_path = f"{path}.{key}"
+            if key in properties:
+                if isinstance(key, str) and key.lower() in self.MATH_FIELDS:
+                    self._check_math_field(key, value, data, prop_path, issues, scratch, currency)
+                self._collect_amount_facts(value, properties[key], prop_path, *walk)
+            elif isinstance(additional, dict):
+                self._collect_amount_facts(value, additional, prop_path, *walk)
+
+    def _amount_facts_in_array(self, data: List[Any], schema: Dict[str, Any], path: str, walk: Tuple) -> None:
+        """The array part of ``_collect_amount_facts``, as ``_validate_array``
+        enters prefixItems and items."""
+        prefix = schema.get("prefixItems")
+        prefix = prefix if isinstance(prefix, list) else []
+        for i, sub in enumerate(prefix[:len(data)]):
+            self._collect_amount_facts(data[i], sub, f"{path}[{i}]", *walk)
+        items = schema.get("items")
+        if isinstance(items, dict):  # as _validate_array: no items, no walk
+            for i in range(len(prefix), len(data)):
+                self._collect_amount_facts(data[i], items, f"{path}[{i}]", *walk)
+
     def _probe_subschema(
         self, data: Any, sub: Dict[str, Any], sub_path: str,
         strict: bool, currency: Optional[str]
@@ -794,15 +1010,26 @@ class SchemaVerifier:
     ) -> None:
         """anyOf: at least one subschema must pass (first match wins)."""
         stats["constraints_checked"] += 1
+        matched = False
         for i, sub in enumerate(subschemas):
             if not isinstance(sub, dict):
                 continue
-            sub_issues, probe_stats = self._probe_subschema(
-                data, sub, f"{path}.anyOf[{i}]", strict, currency
-            )
-            if not any(iss.severity == "ERROR" for iss in sub_issues):
+            sub_path = f"{path}.anyOf[{i}]"
+            if matched:
+                # After the first match only the total and tax checks a
+                # later branch's properties would run, so its wrong amounts
+                # are still reported; no other validator (a pattern, a
+                # bound) runs on a branch that cannot change the match
+                # (#831 review).
+                self._collect_amount_facts(data, sub, sub_path, issues, currency)
+                continue
+            sub_issues, probe_stats = self._probe_subschema(data, sub, sub_path, strict, currency)
+            issues.extend(_money_issues(sub_issues))
+            if not _schema_errors(sub_issues):
                 self._merge_stats(stats, probe_stats)
-                return
+                matched = True
+        if matched:
+            return
         self._append_composition_issue(
             path, issues, "anyOf_match_failed", "at least one matching subschema", "none"
         )
@@ -822,7 +1049,8 @@ class SchemaVerifier:
             sub_issues, probe_stats = self._probe_subschema(
                 data, sub, f"{path}.oneOf[{i}]", strict, currency
             )
-            if not any(iss.severity == "ERROR" for iss in sub_issues):
+            issues.extend(_money_issues(sub_issues))
+            if not _schema_errors(sub_issues):
                 passed += 1
                 winner_stats = probe_stats
         if passed == 1 and winner_stats is not None:
@@ -843,7 +1071,8 @@ class SchemaVerifier:
         sub_issues, probe_stats = self._probe_subschema(
             data, not_schema, f"{path}.not", strict, currency
         )
-        if not any(iss.severity == "ERROR" for iss in sub_issues):
+        issues.extend(_money_issues(sub_issues))
+        if not _schema_errors(sub_issues):
             self._append_composition_issue(
                 path, issues, "not_violation", "not subschema to fail", "subschema passed"
             )
@@ -869,6 +1098,17 @@ class SchemaVerifier:
             message=f"{path}: composition {issue_type} (expected {expected}, got {actual})",
         ))
     
+    def _dispatch_type(self, schema: Dict[str, Any], data: Any) -> Optional[str]:
+        """The JSON type whose keyword constraints apply to ``data`` under
+        ``schema``: the declared type it matches, or, when no type is
+        declared, its runtime type. Shared by validation and the amount
+        walk after an anyOf match, so both enter the same keywords."""
+        schema_type = schema.get("type")
+        resolved_type = self._resolve_schema_type(schema_type, data)
+        if resolved_type is None and schema_type is None:
+            resolved_type = self._runtime_type(data)
+        return resolved_type
+
     def _resolve_schema_type(self, schema_type: Any, data: Any) -> Optional[str]:
         """Resolve which concrete JSON type a runtime value matches within a
         single-type or union-type schema declaration (None if no match)."""
@@ -1318,24 +1558,26 @@ class SchemaVerifier:
     ) -> None:
         """
         Check computed fields using inline arithmetic consistency.
-        
-        For fields like 'total', 'tax', etc., verify against
-        related fields using exact Decimal comparison (no float noise).
-        When a currency is supplied, the total is compared at that
-        currency's declared precision with ROUND_HALF_EVEN — the same
-        quantization UCP uses — so a currency-rounded total (e.g. USD
-        subtotal=1.005 with total=1.00) is not rejected by the generic
-        check before the currency-aware one runs.
+
+        For fields like 'total', 'tax', etc., verify against related fields
+        with exact Decimal arithmetic: no float noise, and no rounding to the
+        default context's 28 digits. A claimed amount is never rounded (#818).
+        When a currency is supplied, each amount field must be written in
+        its minor unit, and the computed tax (subtotal x tax_rate) is rounded
+        once to it, half even, before the claimed tax is compared with it.
         """
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             return
-        
+        name = field_name.lower()
+        units = minor_units(currency)
+
         # Example: total = subtotal + tax - discount
-        if field_name.lower() == "total":
+        if name == "total":
             subtotal = parent_data.get("subtotal")
-            tax = parent_data["tax"] if "tax" in parent_data else parent_data.get("tax_amount", 0)
+            tax_key = "tax" if "tax" in parent_data else "tax_amount"
+            tax = parent_data.get(tax_key, 0)
             discount = parent_data.get("discount", 0)
-            
+
             if (
                 subtotal is not None
                 and isinstance(subtotal, (int, float)) and not isinstance(subtotal, bool)
@@ -1343,18 +1585,8 @@ class SchemaVerifier:
                 and isinstance(discount, (int, float)) and not isinstance(discount, bool)
             ):
                 stats["constraints_checked"] += 1
-                expected = (
-                    Decimal(str(subtotal)) + Decimal(str(tax)) - Decimal(str(discount))
-                )
-                actual = Decimal(str(value))
-                
-                # Currency-aware comparisons quantize both operands to the
-                # currency precision (half-even) before comparing. Without a
-                # currency we fall back to exact Decimal comparison.
-                actual = self._quantize_currency_amount(actual, currency)
-                expected = self._quantize_currency_amount(expected, currency)
-                
-                # Exact Decimal comparison; operand scales are preserved in messages.
+                expected = _exact_money(lambda: _money(subtotal) + _money(tax) - _money(discount))
+                actual = _money(value)
                 if actual != expected:
                     issues.append(SchemaIssue(
                         path=path,
@@ -1363,48 +1595,116 @@ class SchemaVerifier:
                         actual=str(actual),
                         message=f"Total mismatch: expected {expected}, got {actual}"
                     ))
-        
+
         # Example: tax = subtotal * tax_rate
-        elif field_name.lower() in ("tax", "tax_amount"):
+        elif name in ("tax", "tax_amount"):
             subtotal = parent_data.get("subtotal")
             tax_rate = parent_data.get("tax_rate")
-            
+
             if (
                 subtotal is not None and tax_rate is not None
                 and isinstance(subtotal, (int, float)) and not isinstance(subtotal, bool)
                 and isinstance(tax_rate, (int, float)) and not isinstance(tax_rate, bool)
             ):
                 stats["constraints_checked"] += 1
-                expected = Decimal(str(subtotal)) * Decimal(str(tax_rate))
-                actual = Decimal(str(value))
-                
-                # Apply the same currency-aware quantization as the total
-                # branch so a legitimately rounded tax (e.g. 7.00 from
-                # 7.00035) is not rejected for a currency payload.
-                actual = self._quantize_currency_amount(actual, currency)
-                expected = self._quantize_currency_amount(expected, currency)
-                
+                expected = _exact_money(lambda: _money(subtotal) * _money(tax_rate))
+                rounded = ""
+                if units is not None:
+                    expected = _round_computed_tax(expected, units)
+                    rounded = f" (subtotal x tax_rate, rounded half even to {units} places)"
+                actual = _money(value)
                 if actual != expected:
                     issues.append(SchemaIssue(
                         path=path,
                         issue_type="math_verification_failed",
                         expected=str(expected),
                         actual=str(actual),
-                        message=f"Tax mismatch: expected {expected}, got {actual}"
+                        message=f"Tax mismatch: expected {expected}{rounded}, got {actual}"
                     ))
-    
-    def _quantize_currency_amount(self, amount: Decimal, currency: Optional[str]) -> Decimal:
-        """Quantize a Decimal amount to the currency's precision using
-        ROUND_HALF_EVEN, matching UCP. Uses ``_ucp_precision`` so unlisted
-        currencies fall back to two decimals exactly as UCP does — without a
-        currency, the amount is returned unchanged (exact comparison)."""
-        if not isinstance(currency, str):
-            return amount
-        precision = self._ucp_precision(currency)
-        quant = Decimal(1).scaleb(-precision)
-        with localcontext() as ctx:
-            ctx.prec = _UCP_TOTAL_PRECISION
-            return amount.quantize(quant, rounding=ROUND_HALF_EVEN)
+
+    def _check_amounts_in_minor_units(
+        self,
+        data: Any,
+        issues: List[SchemaIssue],
+        stats: Dict[str, int],
+        currency: str,
+    ) -> None:
+        """With a currency, check every amount field in the instance against
+        its minor unit, declared by the schema or not, at any depth, once,
+        whether or not math delegation is on. It runs outside schema
+        validation, so it never decides whether a subschema matches (#818,
+        #831 review). Each container is visited once."""
+        if not isinstance(data, (dict, list, tuple)):
+            return  # a scalar root has no amount field
+        pending = deque([(data, "$")])
+        seen = set()
+        while pending:
+            node, path = pending.popleft()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, dict):
+                self._check_tax_claims_agree(node, path, issues, stats)
+            for item_path, key, value in _children(node, path):
+                if isinstance(key, str):
+                    self._check_minor_unit(key, value, item_path, issues, stats, currency)
+                # Queue containers only: a long array of scalars adds no
+                # entry per item (#831 review).
+                if isinstance(value, (dict, list, tuple)):
+                    pending.append((value, item_path))
+
+    def _check_tax_claims_agree(
+        self, node: Dict[str, Any], path: str,
+        issues: List[SchemaIssue], stats: Dict[str, int],
+    ) -> None:
+        """An ERROR when an object gives both ``tax`` and ``tax_amount`` as
+        numbers and they differ: two tax claims that differ cannot both be
+        right, and a total check reads only one of them (#831 review)."""
+        tax, alias = node.get("tax"), node.get("tax_amount")
+        if not (_is_number(tax) and _is_number(alias)):
+            return
+        stats["constraints_checked"] += 1
+        claimed, alias_claimed = _money(tax), _money(alias)
+        # compare() is exact for any length, unlike a subtraction in the
+        # 400-digit context (#831 review).
+        if claimed.compare(alias_claimed).is_zero():
+            return
+        issues.append(SchemaIssue(
+            path=f"{path}.tax_amount",
+            issue_type="math_verification_failed",
+            expected=str(claimed),
+            actual=str(alias_claimed),
+            message="tax and tax_amount disagree: an amount claims one tax",
+        ))
+
+    def _check_minor_unit(
+        self,
+        field_name: str,
+        value: Any,
+        path: str,
+        issues: List[SchemaIssue],
+        stats: Dict[str, int],
+        currency: Optional[str],
+    ) -> None:
+        """An ERROR when an amount field (subtotal, tax, tax_amount, discount,
+        total) written as an int or a float is finer than the currency's
+        minor unit (#818). Nothing to check without a listed currency; a
+        value that is not a number is not read as an amount by any check."""
+        units = minor_units(currency)
+        if units is None or field_name.lower() not in _MONEY_AMOUNT_FIELDS:
+            return
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return
+        stats["constraints_checked"] += 1
+        problem = _minor_unit_problem(_money(value), units)
+        if problem is not None:
+            issues.append(SchemaIssue(
+                path=path,
+                issue_type="currency_precision",
+                expected=f"at most {units} decimal places for {currency}",
+                actual=problem,
+                message=f"Amount is finer than the minor unit of {currency}",
+            ))
 
     def _check_ucp_business_rules(
         self,
@@ -1412,44 +1712,54 @@ class SchemaVerifier:
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Run UCP-specific consistency checks (currency precision, computed total).
+        """Run UCP-specific consistency checks (computed tax and total).
 
-        ``currency`` is the effective currency — already resolved by the caller
-        from the transaction's declared ``currency`` field (or the argument).
+        ``currency`` is the effective currency, already resolved by the caller
+        from the transaction's declared ``currency`` field (or the argument),
+        and known to have a minor unit.
         """
-        self._check_ucp_currency_precision(transaction, currency, issues)
+        # The minor unit of each amount is checked by the base check's pass
+        # over the whole instance (any finer amount makes it invalid, and
+        # these rules then do not run), with math delegation on or off.
+        self._check_ucp_computed_tax(transaction, currency, issues)
         self._check_ucp_computed_total(transaction, currency, issues)
 
-    def _ucp_precision(self, currency: str) -> int:
-        """Resolve currency code to declared decimal precision."""
-        return self.CURRENCY_PRECISION.get(currency, 2) if isinstance(currency, str) else 2
-
-    def _check_ucp_currency_precision(
+    def _check_ucp_computed_tax(
         self,
         transaction: Dict[str, Any],
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Appends a WARNING issue when an amount exceeds the currency precision."""
-        precision = self._ucp_precision(currency)
-        for field in ["subtotal", "tax", "discount", "total"]:
-            if field in transaction:
-                value = transaction[field]
-                if isinstance(value, float):
-                    # Derive scale from Decimal exponent so scientific notation
-                    # (e.g. 1e-07) and large integral floats (e.g. 1e16) count
-                    # their true decimal places instead of parsing str().
-                    exponent = Decimal(str(value)).normalize().as_tuple().exponent
-                    decimal_places = -exponent if isinstance(exponent, int) and exponent < 0 else 0
-                    if decimal_places > precision:
-                        issues.append({
-                            "path": f"$.{field}",
-                            "type": "currency_precision",
-                            "expected": f"max {precision} decimal places for {currency}",
-                            "actual": f"{decimal_places} decimal places",
-                            "severity": "WARNING",
-                            "message": f"Currency precision exceeded for {currency}"
-                        })
+        """Verify each tax the transaction claims. With a tax rate, ``tax``
+        and ``tax_amount`` each must be subtotal x tax_rate, rounded once to
+        the minor unit half even. It holds with math delegation off, as the
+        total check does (#818, #831 review)."""
+        claims = [
+            (key, transaction[key]) for key in ("tax", "tax_amount")
+            if key in transaction and _is_number(transaction[key])
+        ]
+        # Two claims that differ are refused by the base check's pass over
+        # the instance, before these rules run.
+        subtotal, rate = transaction.get("subtotal"), transaction.get("tax_rate")
+        # No tax claimed: nothing to compare, so nothing is computed.
+        if not claims or "tax_rate" not in transaction or not (_is_number(subtotal) and _is_number(rate)):
+            return
+        units = minor_units(currency)
+        expected = _round_computed_tax(_exact_money(lambda: _money(subtotal) * _money(rate)), units)
+        for key, tax in claims:
+            actual = _money(tax)
+            if actual != expected:
+                issues.append({
+                    "path": f"$.{key}",
+                    "type": "math_verification_failed",
+                    "expected": str(expected),
+                    "actual": str(actual),
+                    "severity": "ERROR",
+                    "message": (
+                        f"Tax mismatch: {subtotal} x {rate} = {expected} {currency} "
+                        f"(rounded half even to {units} places), got {actual}"
+                    )
+                })
 
     def _check_ucp_computed_total(
         self,
@@ -1457,37 +1767,30 @@ class SchemaVerifier:
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Verify total = subtotal + tax - discount using exact Decimal arithmetic."""
-        precision = self._ucp_precision(currency)
-        quant = Decimal(1).scaleb(-precision)
-        
+        """Verify total = subtotal + tax - discount exactly. Neither side is
+        rounded: each amount is in the currency's minor unit, so their sum
+        is too, and the claimed total must equal it (#818)."""
         subtotal = transaction.get("subtotal", 0)
-        tax = transaction.get("tax", 0)
+        tax = transaction.get(_ucp_tax_key(transaction), 0)
         discount = transaction.get("discount", 0)
         total = transaction.get("total", 0)
-        
-        # Quantize under a local context with a precision generous enough for
-        # schema-accepted amounts (e.g. 1e300), so quantize does not raise
-        # Decimal.InvalidOperation at the default 28-digit context.
-        with localcontext() as ctx:
-            ctx.prec = _UCP_TOTAL_PRECISION
-            expected_total = Decimal(str(subtotal)) + Decimal(str(tax)) - Decimal(str(discount))
-            expected_total = expected_total.quantize(quant, rounding=ROUND_HALF_EVEN)
-            actual = Decimal(str(total)).quantize(quant, rounding=ROUND_HALF_EVEN)
-        
+
+        expected_total = _exact_money(lambda: _money(subtotal) + _money(tax) - _money(discount))
+        actual = _money(total)
+
         if actual != expected_total:
             issues.append({
                 "path": "$.total",
                 "type": "math_verification_failed",
-                "expected": f"{expected_total:.{precision}f}",
-                "actual": f"{actual:.{precision}f}",
+                "expected": str(expected_total),
+                "actual": str(actual),
                 "severity": "ERROR",
                 "message": (
                     f"Total mismatch: {subtotal} + {tax} - {discount} = "
-                    f"{expected_total:.{precision}f}, got {actual:.{precision}f}"
+                    f"{expected_total} {currency}, got {actual}"
                 )
             })
-    
+
     @_reads_its_options_once
     def verify_ucp_transaction(
         self,
@@ -1495,17 +1798,28 @@ class SchemaVerifier:
         currency: str = "USD"
     ) -> DiagnosticResult:
         """
-        Verify a UCP (Unified Commerce Protocol) transaction.
-        
-        UCP-specific validations:
-        1. Currency precision
-        2. Total = Subtotal + Tax - Discount
-        3. All amounts >= 0
-        4. Required fields present
-        
+        Verify a commerce transaction in QWED's flat format: decimal amounts
+        in major units (``subtotal``, ``tax`` or ``tax_amount``,
+        ``discount``, ``total``, with a positive ``discount``) and an
+        optional ``tax_rate``. This is not
+        the wire format of a Universal Commerce Protocol checkout, whose
+        amounts are integers in minor units in a ``totals[]`` array.
+
+        Validations:
+        1. Every amount, int or float, is in the currency's minor unit (ISO
+           4217): a finer one is an ERROR. No claim is rounded.
+        2. ``tax`` and ``tax_amount``, when both are given, agree.
+        3. Total = Subtotal + Tax - Discount, exactly (``tax_amount`` when
+           there is no ``tax``).
+        4. Each tax claim = Subtotal x Tax rate, rounded once to the minor
+           unit, half even (QWED's choice, named in the evidence; UCP sets
+           none).
+        5. All amounts >= 0, and required fields present.
+        Rules 1 to 4 hold with math delegation off too.
+
         Args:
-            transaction: UCP transaction data.
-            currency: Currency code for precision checking.
+            transaction: Transaction data.
+            currency: Currency code, used when the transaction declares none.
             
         Returns:
             DiagnosticResult:
@@ -1514,6 +1828,9 @@ class SchemaVerifier:
               schema + instance evidence.
             - Passed through BLOCKED when the schema itself cannot be parsed
               or validation errors occur.
+            - UNVERIFIABLE (constraint_id schema_verifier.unknown_currency)
+              when the currency is not listed, so no amount is assumed to
+              have two decimal places.
         """
         schema = {
             "type": "object",
@@ -1521,6 +1838,8 @@ class SchemaVerifier:
             "properties": {
                 "subtotal": {"type": "number", "minimum": 0},
                 "tax": {"type": "number", "minimum": 0},
+                # Read when there is no ``tax``, so held to the same rules.
+                "tax_amount": {"type": "number", "minimum": 0},
                 "tax_rate": {"type": "number", "minimum": 0, "maximum": 1},
                 "discount": {"type": "number", "minimum": 0},
                 "total": {"type": "number", "minimum": 0},
@@ -1546,11 +1865,17 @@ class SchemaVerifier:
         # reported currency would contradict the precision rules actually
         # applied (CodeRabbit/Sentry/Greptile). Guard for non-dict payloads.
         declared_currency = (
-            transaction.get("currency") if isinstance(transaction, dict) else None
+            transaction.get("currency") if issubclass(type(transaction), dict) else None
         )
         effective_currency = (
-            declared_currency if isinstance(declared_currency, str) else currency
+            declared_currency if issubclass(type(declared_currency), str) else currency
         )
+        if minor_units(effective_currency) is None:
+            return _unknown_currency(
+                effective_currency,
+                "UCP transaction verification",
+                transaction_type="UCP",
+            )
 
         result = self.verify(transaction, schema, strict=False, currency=effective_currency)
         # Fail closed: pass through BLOCKED results as-is. Every other path

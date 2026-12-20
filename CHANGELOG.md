@@ -10,9 +10,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Security fixes (advisories)
 
-One advisory, found in the project's own review. It is published on the
-repository Security tab with the release that carries the fix, so its link
-opens from then.
+Two advisories, found in the project's own review. Each is published on
+the repository Security tab with the release that carries the fix, so its
+link opens from then.
 
 - **The LangChain callback's `block_on_failure` blocks
   ([GHSA-fw54-g3rr-hvhm](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-fw54-g3rr-hvhm),
@@ -158,6 +158,96 @@ opens from then.
     the caller's own) get events with the model's text during a run, as
     LangChain's callbacks do.
   - Regression tests: `tests/test_crewai_block_on_failure.py`.
+
+- **`SchemaVerifier` no longer rounds a claimed amount before comparing it
+  ([GHSA-wmqm-r7m7-wqfm](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-wmqm-r7m7-wqfm),
+  low, #818).** `verify_ucp_transaction`, and `verify(..., currency=...)`
+  for `total`, `tax` and `tax_amount`, rounded the claimed tax and total
+  half even to the currency's precision, and only then compared them with
+  the computed values. Every currency outside USD, EUR, GBP, INR, JPY, KRW,
+  BTC and ETH was read at two decimal places. So a wrong tax or total was
+  `VERIFIED`, valid and admitted: below a cent in dollars, and up to 4 fils
+  in Kuwaiti dinars (KWD has three decimal places).
+  - **No claim is rounded.** An amount finer than the currency's minor unit
+    (`subtotal`, `tax`, `tax_amount`, `discount`, `total`) is an `ERROR`,
+    whether written as an integer or a float; it was a `WARNING`, and only
+    for floats. With a currency, every such field in the instance is
+    checked, at any depth and whether or not the schema declares it, with
+    `enable_math_delegation=False` too, in both `verify` and
+    `verify_ucp_transaction`. A string is not read as an amount by any
+    check, so it is not checked against the minor unit.
+  - **Only the computed tax is rounded,** once: `subtotal x tax_rate` to the
+    minor unit, half even. That is QWED's choice, not the Universal
+    Commerce Protocol's, which leaves rounding to the business. The
+    verdict's evidence names it (`tax_rounding`) whenever a currency is
+    set; with no currency the evidence is as before. The UCP check applies
+    it with math delegation off too, as it already did for the total, and
+    reads `tax_amount` when there is no `tax`, as the generic total check
+    does: a transaction with `tax_amount` was refused with delegation on
+    and its tax unchecked with it off. Its schema declares `tax_amount` as
+    it does `tax`: a number, not negative. When a transaction gives both
+    and they agree, each is checked against the rate (two that differ are
+    refused, as below).
+  - **Two tax claims must agree.** With a currency, an object anywhere in
+    the instance that gives `tax` and `tax_amount` as numbers that differ
+    is refused, in `verify` and `verify_ucp_transaction`, with math
+    delegation on or off: a total check reads only one of them.
+  - **The caller's decimal context does not change a verdict.** The money
+    arithmetic runs in a context of its own (exact sums with `Inexact`
+    trapped; the one permitted rounding of a computed tax without it), so
+    an ambient context that traps `Inexact` or has a small precision no
+    longer blocks a valid transaction or rounds a sum.
+  - **Totals are added exactly.** The sum is no longer rounded to the
+    default 28-digit decimal context, where `10**30 + 1` was read as
+    `10**30` (in `verify` with no currency too). A sum too long to add
+    exactly is `BLOCKED`, never rounded.
+  - **Every ISO 4217 currency with a numeric minor unit is known** (List
+    One, published 2026-09-17), with BTC and ETH as before. Any other code,
+    including one with no minor unit (XAU, XTS, XXX), one written
+    differently (`usd`, `USD `, a look-alike letter, a zero-width
+    character), a `str` subclass (the lookup matches the exact type, so the
+    subclass's own equality is never called) or a currency that is not
+    text, is `UNVERIFIABLE`
+    (`schema_verifier.unknown_currency`) when it is the currency the
+    amounts would be read in. In `verify` that is the `currency` argument,
+    and `None` is still no currency; `verify` read a currency that is not
+    text as none (#785). In `verify_ucp_transaction` a currency the
+    transaction declares as text takes precedence over the argument, as
+    before. A currency that is not text is named by its type only, so no
+    method of it runs. `CURRENCY_PRECISION` is that read-only table and is
+    no longer read from an instance or subclass.
+  - **A wrong amount inside `not`, `oneOf` or `anyOf` is no longer
+    discarded.** A wrong total or tax, or an amount finer than the minor
+    unit, made the subschema whose property ran the check fail: inside
+    `not` that satisfied `not`, and in `oneOf` or `anyOf` another branch
+    could then match, so `subtotal` 1 + `tax` 1 with `total` 5 under
+    `{"not": {"properties": {"total": ...}}}` was valid and admitted. Such
+    an issue now states a fact about the data: when its check runs, it is
+    always reported, and whether a subschema matches is decided by its
+    other issues only. (In `verify`, the total and tax arithmetic runs only
+    with `enable_math_delegation=True`, as before; the minor-unit check,
+    the agreement of `tax` and `tax_amount`, and the UCP total and tax
+    checks run either way.)
+    After the first `anyOf` branch that matches, the later branches run
+    only their total and tax checks, so a wrong amount there is still
+    reported, and no other validator (a pattern, a bound) runs on a branch
+    that cannot change the match. That walk enters keywords under the same
+    gates as validation (the type dispatch, an unresolved `$ref`) and
+    visits each pair of a value and a subschema once, so a schema that
+    reuses a subschema stays linear.
+  - **Changed verdicts, refused now:** a total or tax that was rounded to
+    match (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
+    `total` 1190); two tax claims that differ; a wrong amount inside `not`,
+    `oneOf` or a later `anyOf` branch; and a currency the old table did not
+    list now has its own minor unit or is `UNVERIFIABLE`.
+  - **Changed verdicts, valid now:** a UCP transaction whose total counts
+    its `tax_amount` (the UCP total check read it as 0 and refused it), and
+    a sum longer than 28 digits that adds up (it was rounded and refused).
+  - **Not changed:** item prices are not checked against the minor unit (a
+    unit price can be finer, such as fuel at 3.999), and the input is still
+    QWED's flat format in major units, not a UCP checkout's `totals[]` in
+    minor units; the docstring now says so.
+  - Regression tests: `tests/test_issue_818_ucp_claims_not_rounded.py`.
 
 ### Fixed
 

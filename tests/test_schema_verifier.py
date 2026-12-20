@@ -582,13 +582,14 @@ class TestUCPTransaction:
             "currency": "JPY",
         }
         result = verifier.verify_ucp_transaction(transaction, currency="USD")
-        assert_verified(result)
-        assert result.developer_fields["is_valid"] is True
+        assert result.status is DiagnosticStatus.VERIFIED
         assert result.developer_fields["currency"] == "JPY"
-        # 100.5 exceeds JPY's zero-decimal precision: a verifier that reports
-        # "JPY" but applies USD precision would silently produce no warning.
+        # 100.5 is finer than the yen (#818): an ERROR as JPY. A verifier that
+        # reports "JPY" but applies USD precision would find nothing wrong.
+        assert result.developer_fields["is_valid"] is False
         assert any(
-            i["type"] == "currency_precision" and i["severity"] == "WARNING"
+            i["type"] == "currency_precision" and i["severity"] == "ERROR"
+            and "JPY" in i["expected"]
             for i in result.developer_fields["issues"]
         )
 
@@ -598,16 +599,15 @@ class TestUCPTransaction:
         usd_defaulted = verifier.verify_ucp_transaction(
             {"subtotal": 100.5, "tax": 0, "total": 100.5}
         )
+        assert usd_defaulted.developer_fields["is_valid"] is True
         assert result.proof_ref != usd_defaulted.proof_ref
 
-    def test_ucp_currency_rounded_total_not_rejected_by_base_check(self, verifier):
-        """A currency-rounded total must survive the generic inline total check.
+    def test_ucp_total_is_not_rounded_to_match_its_parts(self, verifier):
+        """A total is compared exactly, never rounded to match (#818).
 
-        Regression (CodeRabbit): USD subtotal=1.005, tax=0, discount=0 with
-        total=1.00 is a legitimately rounded amount — the currency-aware
-        half-even check accepts it. The generic base total check used exact
-        comparison and rejected it, making base_valid False and skipping the
-        UCP check entirely.
+        USD subtotal=1.005 with total=1.00 was VERIFIED and valid: both sides
+        were rounded half even to cents. 1.005 is not payable in dollars, and
+        1.00 is not 1.005, so the transaction is not valid.
         """
         transaction = {
             "subtotal": 1.005,
@@ -618,8 +618,10 @@ class TestUCPTransaction:
         }
         result = verifier.verify_ucp_transaction(transaction)
         assert result.status is DiagnosticStatus.VERIFIED
-        assert result.developer_fields["is_valid"] is True
-        assert result.constraint_id == "schema_verifier.ucp_valid"
+        assert result.developer_fields["is_valid"] is False
+        assert result.constraint_id == "schema_verifier.ucp_violation"
+        types = {i["type"] for i in result.developer_fields["issues"]}
+        assert {"currency_precision", "math_verification_failed"} <= types
 
     def test_ucp_currency_rounded_total_still_rejects_real_mismatch(self, verifier):
         """Currency quantization must not mask a genuine total mismatch."""
@@ -634,25 +636,25 @@ class TestUCPTransaction:
         assert result.developer_fields["is_valid"] is False
         assert result.constraint_id == "schema_verifier.ucp_violation"
 
-    def test_ucp_unlisted_currency_uses_precision_fallback(self, verifier):
-        """Unlisted currency must share UCP's two-decimal fallback.
+    def test_ucp_unlisted_currency_is_unverifiable(self, verifier):
+        """An unlisted currency is UNVERIFIABLE, not read at two decimals.
 
-        Regression (Greptile P1): base total quantization only applied to
-        currencies in CURRENCY_PRECISION, so an unlisted currency (XYZ) with
-        subtotal=1.005, total=1.00 failed the unquantized base check — a base
-        error that prevented UCP validation from accepting the rounded total.
+        It was read at two decimal places (#538 item 4, #818), so XYZ with
+        subtotal=1.005, total=1.00 was VERIFIED and valid.
         """
         transaction = {
             "subtotal": 1.005,
             "tax": 0,
             "discount": 0,
-            "total": 1.00,  # Legitimately rounded to two decimals
+            "total": 1.00,
             "currency": "XYZ",
         }
         result = verifier.verify_ucp_transaction(transaction)
-        assert_verified(result)
-        assert result.developer_fields["is_valid"] is True
-        assert result.constraint_id == "schema_verifier.ucp_valid"
+        assert result.status is DiagnosticStatus.UNVERIFIABLE
+        assert result.proof_ref is None
+        assert result.constraint_id == "schema_verifier.unknown_currency"
+        assert result.developer_fields["currency"] == "XYZ"
+        assert result.developer_fields["transaction_type"] == "UCP"
 
     def test_ucp_currency_rounded_tax_not_rejected_by_base_check(self, verifier):
         """A currency-rounded tax must survive the generic tax check.
@@ -1324,7 +1326,7 @@ class TestSchemaShapeValidation:
         assert result.developer_fields["error_type"] == "RuntimeError"
 
     def test_ucp_currency_precision_violation(self, verifier):
-        """Currency precision warning is emitted without blocking validity."""
+        """An amount finer than the currency's minor unit is an ERROR (#818)."""
         transaction = {
             "subtotal": 100.123,  # 3 decimals exceeds USD precision (2)
             "tax": 10.00,
@@ -1333,10 +1335,10 @@ class TestSchemaShapeValidation:
             "items": []
         }
         result = verifier.verify_ucp_transaction(transaction)
-        assert any(i["type"] == "currency_precision" and i["severity"] == "WARNING"
+        assert any(i["type"] == "currency_precision" and i["severity"] == "ERROR"
                    for i in result.developer_fields["issues"])
-        assert result.developer_fields["is_valid"] is True
-        assert result.constraint_id == "schema_verifier.ucp_valid"
+        assert result.developer_fields["is_valid"] is False
+        assert result.constraint_id == "schema_verifier.ucp_violation"
 
 
 class TestEvidenceNormalization:
@@ -1373,12 +1375,11 @@ class TestEvidenceNormalization:
         assert result.developer_fields["is_valid"] is True
         assert result.developer_fields["constraint_id"] == "schema_verifier.ucp_valid"
 
-    def test_ucp_unexpected_error_fails_closed(self, verifier):
+    def test_ucp_unexpected_error_fails_closed(self, verifier, monkeypatch):
         """Unexpected UCP-specific errors must return BLOCKED, not crash."""
-        from unittest.mock import MagicMock
-        bad_map = MagicMock()
-        bad_map.get.side_effect = RuntimeError("boom")
-        verifier.CURRENCY_PRECISION = bad_map
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("boom")
+        monkeypatch.setattr(verifier, "_check_ucp_computed_tax", boom)
         transaction = {"subtotal": 100.0, "tax": 10.0, "total": 110.0}
         result = verifier.verify_ucp_transaction(transaction)
         assert result.status is DiagnosticStatus.BLOCKED
