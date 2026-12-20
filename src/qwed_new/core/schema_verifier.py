@@ -889,14 +889,24 @@ class SchemaVerifier:
     def _collect_amount_facts(
         self, data: Any, schema: Any, path: str,
         issues: List[SchemaIssue], currency: Optional[str],
+        seen: Optional[set] = None,
     ) -> None:
         """Run, on ``data``, only the total and tax checks that validating it
         against ``schema`` would run: for each declared property in
         MATH_FIELDS, following properties, additionalProperties,
         prefixItems, items and composition as validation does, with the same
-        paths. Nothing else runs, and its stats are not counted."""
+        paths. Nothing else runs, and its stats are not counted. Each pair
+        of a value and a subschema is walked once: its facts are the same
+        on every route to it, so a schema that reuses one subschema many
+        times stays linear, not exponential (#831 review). Recursion
+        follows the schema, which is a finite tree, so a cyclic instance
+        cannot make it endless; any error fails the verdict closed."""
         if not isinstance(schema, dict) or not self._math_delegation():
             return
+        seen = set() if seen is None else seen
+        if (id(data), id(schema)) in seen:
+            return
+        seen.add((id(data), id(schema)))
         scratch = {"paths_checked": 0, "constraints_checked": 0}
         if type(data) is dict:
             properties = schema.get("properties")
@@ -907,26 +917,26 @@ class SchemaVerifier:
                 if key in properties:
                     if isinstance(key, str) and key.lower() in self.MATH_FIELDS:
                         self._check_math_field(key, value, data, prop_path, issues, scratch, currency)
-                    self._collect_amount_facts(value, properties[key], prop_path, issues, currency)
+                    self._collect_amount_facts(value, properties[key], prop_path, issues, currency, seen)
                 elif isinstance(additional, dict):
-                    self._collect_amount_facts(value, additional, prop_path, issues, currency)
+                    self._collect_amount_facts(value, additional, prop_path, issues, currency, seen)
         elif type(data) is list:
             prefix = schema.get("prefixItems")
             prefix = prefix if isinstance(prefix, list) else []
             for i, sub in enumerate(prefix[:len(data)]):
-                self._collect_amount_facts(data[i], sub, f"{path}[{i}]", issues, currency)
+                self._collect_amount_facts(data[i], sub, f"{path}[{i}]", issues, currency, seen)
             items = schema.get("items")
             if isinstance(items, dict):
                 for i in range(len(prefix), len(data)):
-                    self._collect_amount_facts(data[i], items, f"{path}[{i}]", issues, currency)
+                    self._collect_amount_facts(data[i], items, f"{path}[{i}]", issues, currency, seen)
         for keyword in ("allOf", "anyOf", "oneOf"):
             subschemas = schema.get(keyword)
             if isinstance(subschemas, list):
                 for i, sub in enumerate(subschemas):
-                    self._collect_amount_facts(data, sub, f"{path}.{keyword}[{i}]", issues, currency)
+                    self._collect_amount_facts(data, sub, f"{path}.{keyword}[{i}]", issues, currency, seen)
         not_schema = schema.get("not")
         if isinstance(not_schema, dict):
-            self._collect_amount_facts(data, not_schema, f"{path}.not", issues, currency)
+            self._collect_amount_facts(data, not_schema, f"{path}.not", issues, currency, seen)
 
     def _probe_subschema(
         self, data: Any, sub: Dict[str, Any], sub_path: str,

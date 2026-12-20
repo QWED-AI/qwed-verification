@@ -224,7 +224,8 @@ link opens from then.
     After the first `anyOf` branch that matches, the later branches run
     only their total and tax checks, so a wrong amount there is still
     reported, and no other validator (a pattern, a bound) runs on a branch
-    that cannot change the match.
+    that cannot change the match. That walk visits each pair of a value and
+    a subschema once, so a schema that reuses a subschema stays linear.
   - **Changed verdicts:** a total or tax that was rounded to match is now
     not valid (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
     `total` 1190); a currency the old table did not list either now has its

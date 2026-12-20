@@ -720,3 +720,37 @@ def test_the_callers_decimal_context_never_changes_a_verdict(delegation, ambient
         verdicts = [verifier.verify_ucp_transaction(t) for t in (right, wrong, big)]
 
     assert [r.developer_fields.get("is_valid") for r in verdicts] == [True, False, False]
+
+
+def test_a_later_anyof_branch_that_reuses_a_subschema_stays_linear():
+    # A subschema reused at every level has 2**40 routes but few distinct
+    # value-and-subschema pairs: the walk visits each pair once. (Checking
+    # such a schema's shape and hashing it as evidence expand it, on main
+    # too; that cost is outside this walk.)
+    def fanned(levels):
+        fan = {"allOf": [{"properties": {"total": NUMBER}}] * 2}
+        for _ in range(levels):
+            fan = {"allOf": [fan, fan]}
+        return fan
+
+    verifier = SchemaVerifier()
+    issues = []
+    started = time.perf_counter()
+    verifier._collect_amount_facts(WRONG_TOTAL, fanned(40), "$", issues, None)
+
+    assert time.perf_counter() - started < 1
+    assert [i.issue_type for i in issues] == ["math_verification_failed"]
+    result = verifier.verify(WRONG_TOTAL, {"anyOf": [{}, fanned(6)]})
+    assert result.developer_fields["is_valid"] is False
+
+
+@pytest.mark.parametrize("depth", [50, 3000])
+def test_a_cyclic_or_deep_instance_in_a_later_anyof_branch_is_never_admitted(depth):
+    data = {"subtotal": 1, "tax": 1, "total": 5}
+    data["self"] = data
+    later = {"properties": {"total": NUMBER}}
+    for _ in range(depth):
+        later = {"properties": {"self": later, "total": NUMBER}}
+    result = SchemaVerifier().verify(data, {"anyOf": [{}, later]})
+
+    assert not _admitted(result)
