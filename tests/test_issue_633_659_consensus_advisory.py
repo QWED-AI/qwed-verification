@@ -565,12 +565,12 @@ def _sdk_consensus(data, use_async):
     """The SDK's verify_consensus on a server that answers ``data``."""
     if use_async:
         async def run():
-            sdk = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+            sdk = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
             sdk._request = AsyncMock(return_value=dict(data))
             return await sdk.verify_consensus("2+2=4")
 
         return asyncio.run(run())
-    sdk = QWEDClient(api_key="k", base_url="http://qwed.test")
+    sdk = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     sdk._request = lambda *args, **kwargs: dict(data)
     return sdk.verify_consensus("2+2=4")
 
@@ -585,7 +585,7 @@ def _assert_advisory(result, status):
     # No SDK path takes the response copy as verified either.
     assert is_admitted(response) is False
     assert VerificationResult.from_dict(response).is_verified is False
-    sdk = QWEDClient(api_key="k", base_url="http://qwed.test")
+    sdk = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     with pytest.raises(AttestationError, match="^no "):
         sdk.verify_attestation(response)
 

@@ -824,7 +824,7 @@ def test_the_clients_send_engine_inputs_only_when_given(monkeypatch):
     from qwed_sdk import QWEDAsyncClient, QWEDClient
 
     sent = []
-    sync = QWEDClient(api_key="k", base_url="http://qwed.test")
+    sync = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     monkeypatch.setattr(sync, "_request", lambda method, endpoint, **kwargs: sent.append(kwargs["json"]) or {})
     sync.create_verification_context_from_diagnostic({"status": "VERIFIED"}, query=SQL, verifier="sql")
     sync.create_verification_context_from_diagnostic(
@@ -836,7 +836,7 @@ def test_the_clients_send_engine_inputs_only_when_given(monkeypatch):
         return {}
 
     async def run():
-        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
         monkeypatch.setattr(client, "_request", record)
         await client.create_verification_context_from_diagnostic({"status": "VERIFIED"}, query=SQL, verifier="sql")
         await client.create_verification_context_from_diagnostic(

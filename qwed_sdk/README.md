@@ -313,6 +313,22 @@ claims = client.verify_attestation(result, audience="org:42")
 
 The CLI takes the issuer too: `qwed context validate document.json --server https://qwed.example.com --issuer did:web:qwed.example.com`.
 
+### Plain http to another machine
+
+The client sends your API key with every request, so it is made only for
+`https://`, or `http://` to this machine (`localhost`, a loopback address).
+Any other `base_url` raises `InsecureTransportError` when the client is made,
+before anything is sent. Where the network to the server is trusted (a
+private network, a container network), say so:
+
+```python
+client = QWEDClient(api_key="qwed_...", base_url="http://qwed:8000", allow_insecure_http=True)
+```
+
+That client still fetches no keys in the clear: to verify attestations, pin
+them (`jwks=`, above). The LangChain, LlamaIndex and CrewAI integrations
+take `https://` or this machine only.
+
 ### Verification Context documents
 
 A document's `proof_ref` is a commitment anyone can compute, so it does not

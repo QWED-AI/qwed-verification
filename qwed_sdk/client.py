@@ -27,6 +27,7 @@ from qwed_sdk.attestation import (
     key_fetch_refusal,
     pinned_keys,
     require_answer,
+    transport_is_protected,
     verify_attestation,
     verify_document_attestation,
 )
@@ -108,6 +109,39 @@ def _attestation_of(
     return token, proof_ref, admission
 
 
+class InsecureTransportError(ValueError):
+    """``base_url`` would carry the API key, and every query, in clear text
+    to another machine: plain http to a host that is not this one (#816).
+    Raised when the client is made, before any request. Use https, or pass
+    ``allow_insecure_http=True`` where the network between is trusted."""
+
+
+def _require_protected_transport(base_url: str, allow_insecure_http: bool) -> None:
+    if not isinstance(allow_insecure_http, bool):
+        raise TypeError(f"allow_insecure_http must be True or False, not {type(allow_insecure_http).__name__}")
+    if transport_is_protected(base_url, allow_plain_http=allow_insecure_http):
+        return
+    if not transport_is_protected(base_url, allow_plain_http=True):
+        # Not plain http either: the opt-in would not help, so it is not named.
+        raise InsecureTransportError(
+            "base_url must be an https:// URL, or http:// to this machine, with a host; got one that is not"
+        )
+    raise InsecureTransportError(
+        f"base_url {_origin(base_url)!r} would send the API key and every query in clear text: "
+        "plain http is used only to this machine (localhost, a loopback address). Use https, or "
+        "pass allow_insecure_http=True if the network to the server is trusted"
+    )
+
+
+def _origin(base_url: Any) -> str:
+    # Only the scheme, host and port: userinfo, a path or a query may carry
+    # a credential, and the error is likely to be logged.
+    url = httpx.URL(base_url)
+    port = f":{url.port}" if url.port is not None else ""
+    host = f"[{url.host}]" if ":" in url.host else url.host
+    return f"{url.scheme}://{host}{port}"
+
+
 def _require_safe_key_fetch(base_url: str) -> None:
     """Raise InsecureKeyFetchError, before any request, unless keys may be
     fetched from ``base_url`` (see ``key_fetch_refusal``). There is no
@@ -137,6 +171,7 @@ class QWEDClient:
         timeout: float = DEFAULT_TIMEOUT,
         issuer: str = DEFAULT_ISSUER,
         jwks: Optional[Dict[str, Any]] = None,
+        allow_insecure_http: bool = False,
     ):
         """
         Initialize the QWED client.
@@ -157,7 +192,14 @@ class QWEDClient:
                 fetched over https, or from this machine, and never over
                 plain http from another (InsecureKeyFetchError). A client of
                 a server reached over plain http pins its keys.
+            allow_insecure_http: Send the API key and every query over
+                plain http to a host that is not this machine (#816). Off,
+                such a ``base_url`` raises InsecureTransportError when the
+                client is made, since anyone on the path could read the
+                key. Turn it on only where the network to the server is
+                trusted; https, and http to localhost, need it not.
         """
+        _require_protected_transport(base_url, allow_insecure_http)
         self.api_key = api_key
         self.issuer = issuer
         self._pinned_jwks = None if jwks is None else pinned_keys(jwks)
@@ -757,7 +799,10 @@ class QWEDAsyncClient:
         timeout: float = DEFAULT_TIMEOUT,
         issuer: str = DEFAULT_ISSUER,
         jwks: Optional[Dict[str, Any]] = None,
+        allow_insecure_http: bool = False,
     ):
+        # Plain http only to this machine, unless allowed (#816); see QWEDClient.
+        _require_protected_transport(base_url, allow_insecure_http)
         self.api_key = api_key
         # The issuer the server's attestations name; see QWEDClient.
         self.issuer = issuer

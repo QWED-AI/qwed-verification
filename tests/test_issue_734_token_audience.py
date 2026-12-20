@@ -355,14 +355,14 @@ def test_the_audience_through_verify_attestation_and_the_clients(service, monkey
     with pytest.raises(AttestationError, match="another audience"):
         verify_attestation(anyones, jwks, proof_ref=PROOF, audience="org:7")
 
-    client = QWEDClient(api_key="k", base_url="http://qwed.test")
+    client = QWEDClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
     monkeypatch.setattr(client, "get_jwks", lambda: jwks)
     assert client.verify_attestation(answer, audience="org:7")
     with pytest.raises(AttestationError, match="another audience"):
         client.verify_attestation(answer, audience="org:8")
 
     async def run():
-        async_client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test")
+        async_client = QWEDAsyncClient(api_key="k", base_url="http://qwed.test", allow_insecure_http=True)
 
         async def keys():
             return jwks
