@@ -880,10 +880,11 @@ def test_a_tax_rate_with_no_tax_claimed_computes_nothing():
 
 
 def test_two_huge_tax_claims_that_differ_are_reported_not_blocked():
-    # Their difference needs more digits than the exact context holds; an
-    # exact comparison still tells them apart (#831 review).
+    # Their difference (450 digits) needs more than the exact context's
+    # 400, so a subtraction there would block; an exact comparison still
+    # tells them apart (#831 review).
     tax = int("9" * 450)
-    data = {"tax": tax, "tax_amount": tax - 1}
+    data = {"tax": tax, "tax_amount": 0}
     result = SchemaVerifier().verify(data, {"type": "object"}, currency="USD")
 
     assert result.status is DiagnosticStatus.VERIFIED
