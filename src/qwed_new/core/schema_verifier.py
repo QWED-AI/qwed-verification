@@ -18,6 +18,7 @@ Example:
 """
 
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
@@ -149,10 +150,22 @@ def _verified_or_blocked(blocked_message: str, **verified: Any) -> DiagnosticRes
         )
 
 
-def _unknown_currency(currency: str, check: str, **fields: Any) -> DiagnosticResult:
+def _currency_name(currency: Any) -> str:
+    """The currency as text for a verdict: itself when text, else only its
+    type's name. No method of a caller's object runs (its ``__repr__`` could
+    raise, or be slow), so the refusal cannot escape (#831 review)."""
+    if isinstance(currency, str):
+        return str.__str__(currency)
+    try:
+        return f"<{type(currency).__name__}>"
+    except Exception:  # noqa: BLE001 - a metaclass may make even this raise
+        return "<object>"
+
+
+def _unknown_currency(currency: Any, check: str, **fields: Any) -> DiagnosticResult:
     """UNVERIFIABLE for a currency whose minor unit is not known: an amount
     in it cannot be checked, so none is assumed (#818, #538)."""
-    named = str.__str__(currency) if isinstance(currency, str) else repr(currency)[:64]
+    named = _currency_name(currency)
     return DiagnosticResult.unverifiable(
         f"{check} unverifiable: the currency {named!r} is not an ISO 4217 "
         "code with a minor unit, so its amounts cannot be checked.",
@@ -473,6 +486,8 @@ class SchemaVerifier:
 
         try:
             self._validate_node(data, schema, "$", issues, stats, strict, currency)
+            if currency is not None:
+                self._check_amounts_in_minor_units(data, issues, stats, currency)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
             return DiagnosticResult.blocked(
                 "Schema verification blocked: an unexpected validation error occurred",
@@ -905,6 +920,9 @@ class SchemaVerifier:
     ) -> None:
         """anyOf: at least one subschema must pass (first match wins)."""
         stats["constraints_checked"] += 1
+        matched = False
+        # Every branch is probed, not only up to the first match, so a wrong
+        # amount a later branch's property checks is reported (#831 review).
         for i, sub in enumerate(subschemas):
             if not isinstance(sub, dict):
                 continue
@@ -912,9 +930,11 @@ class SchemaVerifier:
                 data, sub, f"{path}.anyOf[{i}]", strict, currency
             )
             issues.extend(_money_issues(sub_issues))
-            if not _schema_errors(sub_issues):
+            if not matched and not _schema_errors(sub_issues):
                 self._merge_stats(stats, probe_stats)
-                return
+                matched = True
+        if matched:
+            return
         self._append_composition_issue(
             path, issues, "anyOf_match_failed", "at least one matching subschema", "none"
         )
@@ -1377,9 +1397,6 @@ class SchemaVerifier:
             if key in properties:
                 self._validate_node(value, properties[key], prop_path, issues, stats, strict, currency)
                 
-                # The minor unit is a currency rule, not math: it holds
-                # with math delegation off too (#818 review).
-                self._check_minor_unit(key, value, prop_path, issues, stats, currency)
                 # Check for math delegation
                 if self._math_delegation() and key.lower() in self.MATH_FIELDS:
                     self._check_math_field(key, value, data, prop_path, issues, stats, currency)
@@ -1447,7 +1464,6 @@ class SchemaVerifier:
             return
         name = field_name.lower()
         units = minor_units(currency)
-        parent_path = path[: len(path) - len(field_name) - 1]
 
         # Example: total = subtotal + tax - discount
         if name == "total":
@@ -1463,13 +1479,6 @@ class SchemaVerifier:
                 and isinstance(discount, (int, float)) and not isinstance(discount, bool)
             ):
                 stats["constraints_checked"] += 1
-                # The amounts the sum reads are checked against the minor
-                # unit even when the schema does not declare them.
-                for operand in ("subtotal", tax_key, "discount"):
-                    if operand in parent_data:
-                        self._check_minor_unit(
-                            operand, parent_data[operand], f"{parent_path}.{operand}", issues, stats, currency
-                        )
                 expected = _exact_money(lambda: _money(subtotal) + _money(tax) - _money(discount))
                 actual = _money(value)
                 if actual != expected:
@@ -1492,7 +1501,6 @@ class SchemaVerifier:
                 and isinstance(tax_rate, (int, float)) and not isinstance(tax_rate, bool)
             ):
                 stats["constraints_checked"] += 1
-                self._check_minor_unit("subtotal", subtotal, f"{parent_path}.subtotal", issues, stats, currency)
                 expected = _exact_money(lambda: _money(subtotal) * _money(tax_rate))
                 rounded = ""
                 if units is not None:
@@ -1507,6 +1515,37 @@ class SchemaVerifier:
                         actual=str(actual),
                         message=f"Tax mismatch: expected {expected}{rounded}, got {actual}"
                     ))
+
+    def _check_amounts_in_minor_units(
+        self,
+        data: Any,
+        issues: List[SchemaIssue],
+        stats: Dict[str, int],
+        currency: str,
+    ) -> None:
+        """With a currency, check every amount field in the instance against
+        its minor unit, declared by the schema or not, at any depth, once,
+        whether or not math delegation is on. It runs outside schema
+        validation, so it never decides whether a subschema matches (#818,
+        #831 review). Each container is visited once."""
+        pending = deque([(data, "$")])
+        seen = set()
+        while pending:
+            node, path = pending.popleft()
+            if isinstance(node, dict):
+                items = ((f"{path}.{key}", key, value) for key, value in node.items())
+            elif isinstance(node, (list, tuple)):
+                items = ((f"{path}[{i}]", None, value) for i, value in enumerate(node))
+            else:
+                continue
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            for item_path, key, value in items:
+                if isinstance(key, str):
+                    self._check_minor_unit(key, value, item_path, issues, stats, currency)
+                if isinstance(value, (dict, list, tuple)):
+                    pending.append((value, item_path))
 
     def _check_minor_unit(
         self,
@@ -1681,6 +1720,8 @@ class SchemaVerifier:
             "properties": {
                 "subtotal": {"type": "number", "minimum": 0},
                 "tax": {"type": "number", "minimum": 0},
+                # Read when there is no ``tax``, so held to the same rules.
+                "tax_amount": {"type": "number", "minimum": 0},
                 "tax_rate": {"type": "number", "minimum": 0, "maximum": 1},
                 "discount": {"type": "number", "minimum": 0},
                 "total": {"type": "number", "minimum": 0},

@@ -394,7 +394,7 @@ def test_a_currency_that_is_not_text_is_unverifiable(value):
     assert result.status.value == "UNVERIFIABLE"
     assert result.proof_ref is None
     assert result.developer_fields["constraint_id"] == "schema_verifier.unknown_currency"
-    assert result.developer_fields["currency"] == repr(value)
+    assert result.developer_fields["currency"] == f"<{type(value).__name__}>"
 
 
 @pytest.mark.parametrize("value, read_as", [(1, True), ("on", True), (0, False), (None, False), ("", False)])

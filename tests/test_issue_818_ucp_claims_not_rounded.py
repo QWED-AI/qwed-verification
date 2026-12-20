@@ -224,7 +224,7 @@ def test_a_currency_argument_that_is_not_text_is_unverifiable_for_verify(currenc
     result = SchemaVerifier().verify(data, TOTALS, currency=currency)
 
     assert result.status is DiagnosticStatus.UNVERIFIABLE
-    assert result.developer_fields["currency"] == repr(currency)
+    assert result.developer_fields["currency"] == f"<{type(currency).__name__}>"
     assert not _admitted(result)
 
 
@@ -504,3 +504,83 @@ def test_a_non_finite_amount_or_rate_is_never_admitted(delegation, bad, field):
     result = SchemaVerifier(enable_math_delegation=delegation).verify_ucp_transaction(transaction)
 
     assert not _admitted(result)
+
+
+# ------------------------------------------------------------ review round 3
+
+@pytest.mark.parametrize("transaction", [
+    {"subtotal": 100, "tax_rate": 0.1, "tax_amount": "50", "total": 150},
+    {"subtotal": 100, "tax_amount": "10", "total": 110},
+    {"subtotal": 100, "tax_amount": -10, "total": 90},
+    {"subtotal": 100, "tax_amount": True, "total": 101},
+    {"subtotal": 100, "tax_amount": None, "total": 100},
+    {"subtotal": 100, "tax_amount": [10], "total": 110},
+], ids=["numeric string with rate", "numeric string", "negative", "bool", "null", "list"])
+@pytest.mark.parametrize("delegation", [True, False])
+def test_tax_amount_is_held_to_the_rules_of_tax(transaction, delegation):
+    # Reading tax_amount without declaring it let a string or a negative
+    # tax through the total check (#831 review).
+    result = SchemaVerifier(enable_math_delegation=delegation).verify_ucp_transaction(transaction)
+
+    assert result.developer_fields["is_valid"] is False
+    assert not _admitted(result)
+
+
+@pytest.mark.parametrize("data, schema", [
+    ({"total": 0.001}, {"type": "object"}),
+    ({"total": 0.001}, {}),
+    ({"a": {"b": [{"discount": 0.001}]}}, {"type": "object"}),
+    ([{"tax": 0.001}], {"type": "array"}),
+    ({"Subtotal": 0.001}, {"type": "object", "properties": {"x": NUMBER}}),
+    ({"total": 0.001}, {"anyOf": [{}, {"properties": {"total": NUMBER}}]}),
+    ({"total": 0.001}, {"not": {"type": "string"}}),
+], ids=["undeclared", "empty schema", "nested in a list", "top-level list", "other case", "anyOf later", "not"])
+@pytest.mark.parametrize("delegation", [True, False])
+def test_every_amount_in_the_instance_is_checked_with_a_currency(data, schema, delegation):
+    result = SchemaVerifier(enable_math_delegation=delegation).verify(data, schema, currency="USD")
+
+    assert result.developer_fields["is_valid"] is False
+    assert "currency_precision" in _issue_types(result)
+
+
+def test_a_cyclic_instance_still_fails_closed_with_a_currency():
+    data = {"total": 1}
+    data["self"] = data
+    result = SchemaVerifier().verify(data, {"type": "object"}, currency="USD")
+
+    assert result.status is DiagnosticStatus.BLOCKED
+
+
+def test_a_wrong_total_in_a_later_anyof_branch_is_reported():
+    schema = {"anyOf": [{}, {"properties": {"total": NUMBER}}]}
+    result = SchemaVerifier().verify(WRONG_TOTAL, schema)
+
+    assert result.developer_fields["is_valid"] is False
+    assert "math_verification_failed" in _issue_types(result)
+
+
+def test_anyof_still_matches_on_its_first_branch_and_counts_its_stats():
+    schema = {"anyOf": [{"properties": {"x": NUMBER}}, {"properties": {"x": {"type": "string"}}}]}
+    result = SchemaVerifier().verify({"x": 1}, schema)
+
+    assert result.developer_fields["is_valid"] is True
+
+
+def test_a_currency_whose_repr_raises_is_unverifiable():
+    class Hostile:
+        def __repr__(self):
+            raise RuntimeError("no")
+
+    for result in (
+        SchemaVerifier().verify({"a": 1}, {"type": "object"}, currency=Hostile()),
+        _ucp({"subtotal": 1, "tax": 0, "total": 1}, currency=Hostile()),
+    ):
+        assert result.status is DiagnosticStatus.UNVERIFIABLE
+        assert result.developer_fields["currency"] == "<Hostile>"
+
+
+def test_a_declared_text_currency_takes_precedence_over_the_argument():
+    result = _ucp({"subtotal": 1, "tax": 0, "total": 1, "currency": "USD"}, currency=5)
+
+    assert result.developer_fields["currency"] == "USD"
+    assert result.developer_fields["is_valid"] is True

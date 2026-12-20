@@ -171,10 +171,11 @@ link opens from then.
   - **No claim is rounded.** An amount finer than the currency's minor unit
     (`subtotal`, `tax`, `tax_amount`, `discount`, `total`) is an `ERROR`,
     whether written as an integer or a float; it was a `WARNING`, and only
-    for floats. It holds with `enable_math_delegation=False` too, in both
-    `verify` and `verify_ucp_transaction`, and for an amount a total or tax
-    check reads that the schema does not declare. A string is not read as
-    an amount by any check, so it is not checked against the minor unit.
+    for floats. With a currency, every such field in the instance is
+    checked, at any depth and whether or not the schema declares it, with
+    `enable_math_delegation=False` too, in both `verify` and
+    `verify_ucp_transaction`. A string is not read as an amount by any
+    check, so it is not checked against the minor unit.
   - **Only the computed tax is rounded,** once: `subtotal x tax_rate` to the
     minor unit, half even. That is QWED's choice, not the Universal
     Commerce Protocol's, which leaves rounding to the business. The
@@ -183,18 +184,23 @@ link opens from then.
     it with math delegation off too, as it already did for the total, and
     reads `tax_amount` when there is no `tax`, as the generic total check
     does: a transaction with `tax_amount` was refused with delegation on
-    and its tax unchecked with it off.
+    and its tax unchecked with it off. Its schema declares `tax_amount` as
+    it does `tax`: a number, not negative.
   - **Totals are added exactly.** The sum is no longer rounded to the
     default 28-digit decimal context, where `10**30 + 1` was read as
     `10**30` (in `verify` with no currency too). A sum too long to add
     exactly is `BLOCKED`, never rounded.
-  - **Every ISO 4217 currency is known** (List One, published 2026-09-17),
+  - **Every ISO 4217 currency with a numeric minor unit is known** (List
+    One, published 2026-09-17),
     with BTC and ETH as before. Any other code, including one with no minor
     unit (XAU, XTS, XXX), one written differently (`usd`, `USD `, a
-    look-alike letter, a zero-width character) or a currency argument that
-    is not text, is `UNVERIFIABLE` (`schema_verifier.unknown_currency`), in
-    `verify` and `verify_ucp_transaction` alike. `verify` read a currency
-    that is not text as none (#785). `None` is still no currency.
+    look-alike letter, a zero-width character) or a currency that is not
+    text, is `UNVERIFIABLE` (`schema_verifier.unknown_currency`) when it is
+    the currency the amounts would be read in. In `verify` that is the
+    `currency` argument, and `None` is still no currency; `verify` read a
+    currency that is not text as none (#785). In `verify_ucp_transaction` a
+    currency the transaction declares as text takes precedence over the
+    argument, as before.
     `CURRENCY_PRECISION` is that read-only table and is no longer read from
     an instance or subclass.
   - **A wrong amount inside `not`, `oneOf` or `anyOf` is no longer
@@ -205,6 +211,8 @@ link opens from then.
     `{"not": {"properties": {"total": ...}}}` was valid and admitted. Such
     an issue now states a fact about the data: it is always reported, and
     whether a subschema matches is decided by its other issues only.
+    Every branch of `anyOf` is probed, not only up to the first match, so a
+    later branch's check is not skipped.
   - **Changed verdicts:** a total or tax that was rounded to match is now
     not valid (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
     `total` 1190); a currency the old table did not list either now has its
