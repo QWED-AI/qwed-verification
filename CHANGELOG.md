@@ -9,6 +9,32 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **The TypeScript SDK no longer sends the API key over plain http to
+  another machine (#829).** `QWEDClient` took any `baseUrl` and sent the
+  key, and every query, to it: to `http://qwed.example.com` in clear text,
+  for anyone on the path to read. A client is now made only for
+  `https://`, or for `http://` to this machine (`localhost`, a loopback
+  address), the rule its key fetch already used (#735), now shared
+  (`transportIsProtected`); any other `baseUrl` throws
+  `InsecureTransportError` (a `QWEDError`, code `QWED-TRANSPORT-001`) when
+  the client is made, before any request. The URL is read as `fetch` reads
+  it, so the host checked is the host asked, whatever userinfo, case,
+  tabs, Unicode or numeric form it has (`127.1` is `127.0.0.1` to both).
+  Each request's URL is checked again, so a `baseUrl` changed after the
+  client was made sends nothing. The error names only the URL's scheme,
+  host and port. Requests no longer follow redirects, which could take the
+  key and a POST body elsewhere; the Python SDK does not follow them
+  either. The spaces around `baseUrl` are trimmed.
+  - **Upgrading:** a client of a remote server over plain http either
+    moves to https, or passes `allowInsecureHttp: true` (only `true` or
+    `false`; anything else throws `TypeError`) where the network to the
+    server is trusted. That client still does not fetch the server's
+    attestation keys in the clear; it pins them (`jwks`), as before. A
+    server that answers with a redirect is now an error.
+  - Regression tests: `sdk-ts/tests/transport.test.ts`.
+
 ## [18.0.0] - 2026-12-20
 
 A major release. It fixes two advisories found in the project's own review.

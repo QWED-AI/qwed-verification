@@ -350,7 +350,20 @@ export interface AgentVerificationResponse {
 
 export interface QWEDClientOptions {
     apiKey: string;
+    /**
+     * The QWED server, by default `http://localhost:8000`. An `https://`
+     * URL, or `http://` to this machine (`localhost`, a loopback address):
+     * any other throws `InsecureTransportError` when the client is made
+     * (#829), unless `allowInsecureHttp`.
+     */
     baseUrl?: string;
+    /**
+     * Send the API key and every query over plain http to another machine,
+     * in clear text (#829). Only where the network to the server is trusted,
+     * such as a private or container network. The attestation keys are
+     * still never fetched over it: such a client pins them (`jwks`).
+     */
+    allowInsecureHttp?: boolean;
     timeout?: number;
     headers?: Record<string, string>;
     /**

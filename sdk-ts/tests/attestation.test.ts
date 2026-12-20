@@ -770,13 +770,14 @@ describe('the attested admission (#321)', () => {
                 const requests = countingFetch(genuine.jwks);
                 const answer = await answerOf(genuine.privateKey);
 
-                const client = new QWEDClient({ apiKey: 'k', baseUrl });
+                // Even with plain http allowed for its requests (#829).
+                const client = new QWEDClient({ apiKey: 'k', baseUrl, allowInsecureHttp: true });
                 await expect(client.verifyAttestation(answer)).rejects.toThrow(/plain http/);
                 await expect(client.getJwks(true)).rejects.toThrow(/plain http/);
                 expect(requests).toEqual([]);
 
                 // With pinned keys nothing is fetched, so the same client verifies.
-                const pinned = new QWEDClient({ apiKey: 'k', baseUrl, jwks: genuine.jwks });
+                const pinned = new QWEDClient({ apiKey: 'k', baseUrl, jwks: genuine.jwks, allowInsecureHttp: true });
                 await expect(pinned.verifyAttestation(answer)).resolves.toBeTruthy();
                 expect(requests).toEqual([]);
             },

@@ -100,20 +100,54 @@ function requireVersionAtLeast(signedVersion: unknown, minimum: string): void {
  * host asked. A URL that cannot be read, or of another scheme, is refused.
  */
 export function keyFetchRefusal(baseUrl: unknown): string | undefined {
-    const refusal = 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';
+    // Plain http to another machine is never allowed here, whatever the
+    // client's allowInsecureHttp says: such a client pins its keys.
+    return transportIsProtected(baseUrl)
+        ? undefined
+        : 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';
+}
+
+/**
+ * Whether what is sent to `baseUrl` cannot be read or changed on the way:
+ * https to a host, or plain http to this machine ("localhost" or a loopback
+ * address). The rule of the client's requests (#829) and of its key fetch
+ * (#735). The URL is read as `fetch` reads it (WHATWG URL), so the host
+ * checked is the host asked, whatever userinfo, case, tabs or numeric form
+ * the URL has. A URL that cannot be read, or of any other scheme, is not.
+ * `allowPlainHttp` (the literal `true` only) also takes plain http to any
+ * host: the caller says the network between is trusted.
+ */
+export function transportIsProtected(baseUrl: unknown, allowPlainHttp = false): boolean {
+    if (typeof baseUrl !== 'string' && !(baseUrl instanceof URL)) {
+        return false;
+    }
     let url: URL;
     try {
         url = new URL(String(baseUrl));
     } catch {
-        return refusal;
+        return false;
     }
-    if (url.protocol === 'https:' && url.hostname !== '') {
+    if (url.hostname === '') {
+        return false;
+    }
+    if (url.protocol === 'https:') {
+        return true;
+    }
+    return url.protocol === 'http:' && (allowPlainHttp === true || isThisMachine(url.hostname));
+}
+
+/**
+ * The scheme, host and port of `baseUrl`, to name it in an error: never its
+ * userinfo, path or query, which may carry a credential and are likely to
+ * be logged. Undefined if it cannot be read.
+ */
+export function originOf(baseUrl: unknown): string | undefined {
+    try {
+        const url = new URL(String(baseUrl));
+        return `${url.protocol}//${url.host}`;
+    } catch {
         return undefined;
     }
-    if (url.protocol === 'http:' && isThisMachine(url.hostname)) {
-        return undefined;
-    }
-    return refusal;
 }
 
 /** Whether `hostname`, as URL gives it, is "localhost" or a loopback address. */
