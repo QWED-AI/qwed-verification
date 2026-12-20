@@ -564,7 +564,7 @@ def test_a_wrong_total_in_a_later_anyof_branch_is_reported():
     assert "math_verification_failed" in _issue_types(result)
 
 
-def test_anyof_still_matches_on_its_first_branch_and_counts_its_stats():
+def test_anyof_still_matches_on_its_first_branch():
     schema = {"anyOf": [{"properties": {"x": NUMBER}}, {"properties": {"x": {"type": "string"}}}]}
     result = SchemaVerifier().verify({"x": 1}, schema)
 

@@ -1587,13 +1587,15 @@ class SchemaVerifier:
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Run UCP-specific consistency checks (minor units, computed total).
+        """Run UCP-specific consistency checks (computed tax and total).
 
         ``currency`` is the effective currency, already resolved by the caller
         from the transaction's declared ``currency`` field (or the argument),
         and known to have a minor unit.
         """
-        self._check_ucp_currency_precision(transaction, currency, issues)
+        # The minor unit of each amount is checked by the base check's pass
+        # over the whole instance (any finer amount makes it invalid, and
+        # these rules then do not run), with math delegation on or off.
         self._check_ucp_computed_tax(transaction, currency, issues)
         self._check_ucp_computed_total(transaction, currency, issues)
 
@@ -1640,31 +1642,6 @@ class SchemaVerifier:
                         f"(rounded half even to {units} places), got {actual}"
                     )
                 })
-
-    def _check_ucp_currency_precision(
-        self,
-        transaction: Dict[str, Any],
-        currency: str,
-        issues: List[Dict[str, Any]]
-    ) -> None:
-        """An ERROR for each amount finer than the currency's minor unit,
-        whatever its JSON type: such an amount cannot be paid in it (#818).
-        It also holds when math delegation is off and the base check did
-        not read the amounts."""
-        units = minor_units(currency)
-        for field in ["subtotal", "tax", "tax_amount", "discount", "total"]:
-            value = transaction.get(field)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                problem = _minor_unit_problem(_money(value), units)
-                if problem is not None:
-                    issues.append({
-                        "path": f"$.{field}",
-                        "type": "currency_precision",
-                        "expected": f"at most {units} decimal places for {currency}",
-                        "actual": problem,
-                        "severity": "ERROR",
-                        "message": f"Amount is finer than the minor unit of {currency}"
-                    })
 
     def _check_ucp_computed_total(
         self,

@@ -1379,7 +1379,7 @@ class TestEvidenceNormalization:
         """Unexpected UCP-specific errors must return BLOCKED, not crash."""
         def boom(*_args, **_kwargs):
             raise RuntimeError("boom")
-        monkeypatch.setattr(verifier, "_check_ucp_currency_precision", boom)
+        monkeypatch.setattr(verifier, "_check_ucp_computed_tax", boom)
         transaction = {"subtotal": 100.0, "tax": 10.0, "total": 110.0}
         result = verifier.verify_ucp_transaction(transaction)
         assert result.status is DiagnosticStatus.BLOCKED
