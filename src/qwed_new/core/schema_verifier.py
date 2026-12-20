@@ -475,12 +475,15 @@ class SchemaVerifier:
             data: The JSON data to verify.
             schema: JSON Schema definition.
             strict: If True, fail on additional properties not in schema.
-            currency: When set (an ISO 4217 code, or BTC or ETH), each
-                amount field (subtotal, tax, tax_amount, discount, total) must
-                be written in the currency's minor unit, and a computed tax is
-                rounded once to it (half even, named in the evidence). A
-                claimed amount is never rounded. A code that is not listed
-                gives UNVERIFIABLE (#818).
+            currency: When set (an ISO 4217 code, or BTC or ETH), every
+                amount field (subtotal, tax, tax_amount, discount, total)
+                anywhere in the instance, declared or not, must be an int or
+                a float in the currency's minor unit; an object's tax and
+                tax_amount, when both are numbers, must agree; and a
+                computed tax is rounded once to the minor unit (half even,
+                named in the evidence). A claimed amount is never rounded.
+                Any value other than None that is not a listed code gives
+                UNVERIFIABLE (#818).
             
         Returns:
             DiagnosticResult with:
@@ -1795,18 +1798,23 @@ class SchemaVerifier:
     ) -> DiagnosticResult:
         """
         Verify a commerce transaction in QWED's flat format: decimal amounts
-        in major units (``subtotal``, ``tax``, ``discount``, ``total``, with
-        a positive ``discount``) and an optional ``tax_rate``. This is not
+        in major units (``subtotal``, ``tax`` or ``tax_amount``,
+        ``discount``, ``total``, with a positive ``discount``) and an
+        optional ``tax_rate``. This is not
         the wire format of a Universal Commerce Protocol checkout, whose
         amounts are integers in minor units in a ``totals[]`` array.
 
         Validations:
-        1. Every amount is in the currency's minor unit (ISO 4217): a finer
-           one is an ERROR, whatever its JSON type. No claim is rounded.
-        2. Total = Subtotal + Tax - Discount, exactly.
-        3. Tax = Subtotal x Tax rate, rounded once to the minor unit, half
-           even (QWED's choice, named in the evidence; UCP sets none).
-        4. All amounts >= 0, and required fields present.
+        1. Every amount, int or float, is in the currency's minor unit (ISO
+           4217): a finer one is an ERROR. No claim is rounded.
+        2. ``tax`` and ``tax_amount``, when both are given, agree.
+        3. Total = Subtotal + Tax - Discount, exactly (``tax_amount`` when
+           there is no ``tax``).
+        4. Each tax claim = Subtotal x Tax rate, rounded once to the minor
+           unit, half even (QWED's choice, named in the evidence; UCP sets
+           none).
+        5. All amounts >= 0, and required fields present.
+        Rules 1 to 4 hold with math delegation off too.
 
         Args:
             transaction: Transaction data.

@@ -202,18 +202,19 @@ link opens from then.
     `10**30` (in `verify` with no currency too). A sum too long to add
     exactly is `BLOCKED`, never rounded.
   - **Every ISO 4217 currency with a numeric minor unit is known** (List
-    One, published 2026-09-17),
-    with BTC and ETH as before. Any other code, including one with no minor
-    unit (XAU, XTS, XXX), one written differently (`usd`, `USD `, a
-    look-alike letter, a zero-width character) or a currency that is not
-    text, is `UNVERIFIABLE` (`schema_verifier.unknown_currency`) when it is
-    the currency the amounts would be read in. In `verify` that is the
-    `currency` argument, and `None` is still no currency; `verify` read a
-    currency that is not text as none (#785). In `verify_ucp_transaction` a
-    currency the transaction declares as text takes precedence over the
-    argument, as before.
-    `CURRENCY_PRECISION` is that read-only table and is no longer read from
-    an instance or subclass.
+    One, published 2026-09-17), with BTC and ETH as before. Any other code,
+    including one with no minor unit (XAU, XTS, XXX), one written
+    differently (`usd`, `USD `, a look-alike letter, a zero-width
+    character), a `str` subclass (so its own equality cannot match a listed
+    code) or a currency that is not text, is `UNVERIFIABLE`
+    (`schema_verifier.unknown_currency`) when it is the currency the
+    amounts would be read in. In `verify` that is the `currency` argument,
+    and `None` is still no currency; `verify` read a currency that is not
+    text as none (#785). In `verify_ucp_transaction` a currency the
+    transaction declares as text takes precedence over the argument, as
+    before. A currency that is not text is named by its type only, so no
+    method of it runs. `CURRENCY_PRECISION` is that read-only table and is
+    no longer read from an instance or subclass.
   - **A wrong amount inside `not`, `oneOf` or `anyOf` is no longer
     discarded.** A wrong total or tax, or an amount finer than the minor
     unit, made the subschema whose property ran the check fail: inside
@@ -229,10 +230,14 @@ link opens from then.
     gates as validation (the type dispatch, an unresolved `$ref`) and
     visits each pair of a value and a subschema once, so a schema that
     reuses a subschema stays linear.
-  - **Changed verdicts:** a total or tax that was rounded to match is now
-    not valid (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
-    `total` 1190); a currency the old table did not list either now has its
-    own minor unit or is `UNVERIFIABLE`.
+  - **Changed verdicts, refused now:** a total or tax that was rounded to
+    match (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
+    `total` 1190); two tax claims that differ; a wrong amount inside `not`,
+    `oneOf` or a later `anyOf` branch; and a currency the old table did not
+    list now has its own minor unit or is `UNVERIFIABLE`.
+  - **Changed verdicts, valid now:** a UCP transaction whose total counts
+    its `tax_amount` (the UCP total check read it as 0 and refused it), and
+    a sum longer than 28 digits that adds up (it was rounded and refused).
   - **Not changed:** item prices are not checked against the minor unit (a
     unit price can be finer, such as fuel at 3.999), and the input is still
     QWED's flat format in major units, not a UCP checkout's `totals[]` in
