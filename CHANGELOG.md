@@ -180,7 +180,10 @@ link opens from then.
     Commerce Protocol's, which leaves rounding to the business. The
     verdict's evidence names it (`tax_rounding`) whenever a currency is
     set; with no currency the evidence is as before. The UCP check applies
-    it with math delegation off too, as it already did for the total.
+    it with math delegation off too, as it already did for the total, and
+    reads `tax_amount` when there is no `tax`, as the generic total check
+    does: a transaction with `tax_amount` was refused with delegation on
+    and its tax unchecked with it off.
   - **Totals are added exactly.** The sum is no longer rounded to the
     default 28-digit decimal context, where `10**30 + 1` was read as
     `10**30` (in `verify` with no currency too). A sum too long to add

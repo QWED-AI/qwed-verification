@@ -475,3 +475,32 @@ def test_the_places_of_an_amount_are_counted_from_its_digits(amount, problem):
     from qwed_new.core.schema_verifier import _minor_unit_problem
 
     assert _minor_unit_problem(amount, 2) == problem
+
+
+# ------------------------------------------------ tax_amount in the UCP check
+
+@pytest.mark.parametrize("delegation", [True, False])
+@pytest.mark.parametrize("transaction, valid", [
+    ({"subtotal": 100, "tax_rate": 0.1, "tax_amount": 10, "total": 110}, True),
+    ({"subtotal": 100, "tax_rate": 0.1, "tax_amount": 50, "total": 150}, False),
+    ({"subtotal": 100, "tax_amount": 10, "total": 100}, False),
+    ({"subtotal": 100, "tax_amount": 10.001, "total": 110.001}, False),
+    ({"subtotal": 100, "tax": 10, "tax_amount": 99, "total": 110}, True),
+], ids=["right", "wrong rate", "left out of the total", "finer", "tax wins"])
+def test_the_ucp_check_reads_tax_amount_as_the_total_check_does(delegation, transaction, valid):
+    # tax_amount was read by the generic total check but not by the UCP
+    # checks, so the verdict depended on math delegation (#831 review).
+    result = SchemaVerifier(enable_math_delegation=delegation).verify_ucp_transaction(transaction)
+
+    assert result.developer_fields["is_valid"] is valid, result.developer_fields["issues"]
+    assert _admitted(result) is valid
+
+
+@pytest.mark.parametrize("delegation", [True, False])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("field", ["subtotal", "tax_rate", "tax", "total"])
+def test_a_non_finite_amount_or_rate_is_never_admitted(delegation, bad, field):
+    transaction = {"subtotal": 100, "tax_rate": 0.1, "tax": 10, "total": 110, field: bad}
+    result = SchemaVerifier(enable_math_delegation=delegation).verify_ucp_transaction(transaction)
+
+    assert not _admitted(result)

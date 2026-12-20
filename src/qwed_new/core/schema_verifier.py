@@ -278,6 +278,12 @@ def _exact_money(operation: Any) -> Decimal:
         return operation()
 
 
+def _ucp_tax_key(transaction: Dict[str, Any]) -> str:
+    """The field a transaction's tax is in: ``tax``, or ``tax_amount`` when
+    there is no ``tax``, as the generic total check reads it."""
+    return "tax" if "tax" in transaction else "tax_amount"
+
+
 def _round_computed_tax(amount: Decimal, units: int) -> Decimal:
     """Round a computed tax once to ``units`` decimal places (_TAX_ROUNDING)."""
     with localcontext() as ctx:
@@ -1556,9 +1562,10 @@ class SchemaVerifier:
         """Verify tax = subtotal x tax_rate, rounded once to the minor unit
         half even, when the transaction gives a tax rate. It holds with math
         delegation off, as the total check does (#818 review)."""
-        if "tax" not in transaction or "tax_rate" not in transaction:
+        tax_key = _ucp_tax_key(transaction)
+        if tax_key not in transaction or "tax_rate" not in transaction:
             return
-        subtotal, rate, tax = transaction.get("subtotal"), transaction["tax_rate"], transaction["tax"]
+        subtotal, rate, tax = transaction.get("subtotal"), transaction["tax_rate"], transaction[tax_key]
         if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (subtotal, rate, tax)):
             return
         units = minor_units(currency)
@@ -1566,7 +1573,7 @@ class SchemaVerifier:
         actual = _money(tax)
         if actual != expected:
             issues.append({
-                "path": "$.tax",
+                "path": f"$.{tax_key}",
                 "type": "math_verification_failed",
                 "expected": str(expected),
                 "actual": str(actual),
@@ -1588,7 +1595,7 @@ class SchemaVerifier:
         It also holds when math delegation is off and the base check did
         not read the amounts."""
         units = minor_units(currency)
-        for field in ["subtotal", "tax", "discount", "total"]:
+        for field in ["subtotal", "tax", "tax_amount", "discount", "total"]:
             value = transaction.get(field)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 problem = _minor_unit_problem(_money(value), units)
@@ -1612,7 +1619,7 @@ class SchemaVerifier:
         rounded: each amount is in the currency's minor unit, so their sum
         is too, and the claimed total must equal it (#818)."""
         subtotal = transaction.get("subtotal", 0)
-        tax = transaction.get("tax", 0)
+        tax = transaction.get(_ucp_tax_key(transaction), 0)
         discount = transaction.get("discount", 0)
         total = transaction.get("total", 0)
 
