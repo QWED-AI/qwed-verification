@@ -1649,14 +1649,16 @@ class SchemaVerifier:
         if not (_is_number(tax) and _is_number(alias)):
             return
         stats["constraints_checked"] += 1
-        if _money(tax) != _money(alias):
-            issues.append(SchemaIssue(
-                path=f"{path}.tax_amount",
-                issue_type="math_verification_failed",
-                expected=str(_money(tax)),
-                actual=str(_money(alias)),
-                message="tax and tax_amount disagree: an amount claims one tax",
-            ))
+        claimed, alias_claimed = _money(tax), _money(alias)
+        if claimed == alias_claimed:
+            return
+        issues.append(SchemaIssue(
+            path=f"{path}.tax_amount",
+            issue_type="math_verification_failed",
+            expected=str(claimed),
+            actual=str(alias_claimed),
+            message="tax and tax_amount disagree: an amount claims one tax",
+        ))
 
     def _check_minor_unit(
         self,
