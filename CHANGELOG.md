@@ -205,8 +205,9 @@ link opens from then.
     One, published 2026-09-17), with BTC and ETH as before. Any other code,
     including one with no minor unit (XAU, XTS, XXX), one written
     differently (`usd`, `USD `, a look-alike letter, a zero-width
-    character), a `str` subclass (so its own equality cannot match a listed
-    code) or a currency that is not text, is `UNVERIFIABLE`
+    character), a `str` subclass (the lookup matches the exact type, so the
+    subclass's own equality is never called) or a currency that is not
+    text, is `UNVERIFIABLE`
     (`schema_verifier.unknown_currency`) when it is the currency the
     amounts would be read in. In `verify` that is the `currency` argument,
     and `None` is still no currency; `verify` read a currency that is not
@@ -221,8 +222,12 @@ link opens from then.
     `not` that satisfied `not`, and in `oneOf` or `anyOf` another branch
     could then match, so `subtotal` 1 + `tax` 1 with `total` 5 under
     `{"not": {"properties": {"total": ...}}}` was valid and admitted. Such
-    an issue now states a fact about the data: it is always reported, and
-    whether a subschema matches is decided by its other issues only.
+    an issue now states a fact about the data: when its check runs, it is
+    always reported, and whether a subschema matches is decided by its
+    other issues only. (In `verify`, the total and tax arithmetic runs only
+    with `enable_math_delegation=True`, as before; the minor-unit check,
+    the agreement of `tax` and `tax_amount`, and the UCP total and tax
+    checks run either way.)
     After the first `anyOf` branch that matches, the later branches run
     only their total and tax checks, so a wrong amount there is still
     reported, and no other validator (a pattern, a bound) runs on a branch

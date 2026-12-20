@@ -476,9 +476,10 @@ class SchemaVerifier:
             schema: JSON Schema definition.
             strict: If True, fail on additional properties not in schema.
             currency: When set (an ISO 4217 code, or BTC or ETH), every
-                amount field (subtotal, tax, tax_amount, discount, total)
-                anywhere in the instance, declared or not, must be an int or
-                a float in the currency's minor unit; an object's tax and
+                numeric amount field (subtotal, tax, tax_amount, discount,
+                total) anywhere in the instance, declared or not, is checked
+                against the currency's minor unit (which types a field may
+                have is the schema's to say); an object's tax and
                 tax_amount, when both are numbers, must agree; and a
                 computed tax is rounded once to the minor unit (half even,
                 named in the evidence). A claimed amount is never rounded.
