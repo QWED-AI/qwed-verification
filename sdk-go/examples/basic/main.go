@@ -14,7 +14,7 @@ import (
 	"os"
 	"time"
 
-	qwed "github.com/QWED-AI/qwed-verification/sdk-go/v17"
+	qwed "github.com/QWED-AI/qwed-verification/sdk-go/v18"
 )
 
 func main() {
