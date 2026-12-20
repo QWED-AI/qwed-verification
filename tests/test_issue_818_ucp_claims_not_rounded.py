@@ -836,8 +836,10 @@ def test_the_money_context_inherits_nothing_from_the_default_context(monkeypatch
     monkeypatch.setattr(decimal.DefaultContext, "Emax", 2)
     monkeypatch.setattr(decimal.DefaultContext, "prec", 3)
     # The patch bites: a context that inherits it cannot add these amounts.
+    inheriting = decimal.Context(prec=400, traps=[decimal.Overflow])
+    subtotal, tax = Decimal(1000), Decimal("82.5")
     with pytest.raises(decimal.Overflow):
-        decimal.Context(prec=400, traps=[decimal.Overflow]).add(Decimal(1000), Decimal("82.5"))
+        inheriting.add(subtotal, tax)
 
     for exact in (True, False):
         context = _money_context(exact)
