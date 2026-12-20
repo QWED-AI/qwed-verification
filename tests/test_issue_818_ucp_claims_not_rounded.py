@@ -808,12 +808,17 @@ def test_the_minor_unit_pass_queues_only_containers(monkeypatch):
             queued.append(item)
             super().append(item)
 
+    # The recording queue only watches; the real pass runs, and still finds
+    # the one amount finer than a cent behind 1,000 scalars.
     monkeypatch.setattr("qwed_new.core.schema_verifier.deque", Recording)
-    data = {"rows": list(range(1000)) + [{"total": 1}], "total": 1}
+    data = {"rows": list(range(1000)) + [{"total": 0.001}], "total": 1}
     result = SchemaVerifier().verify(data, {"type": "object"}, currency="USD")
 
-    assert result.developer_fields["is_valid"] is True
     assert [path for _, path in queued] == ["$.rows", "$.rows[1000]"]
+    assert result.developer_fields["is_valid"] is False
+    assert [(i["path"], i["type"], i["actual"]) for i in result.developer_fields["issues"]] == [
+        ("$.rows[1000].total", "currency_precision", "3 decimal places"),
+    ]
 
 
 @pytest.mark.parametrize("root", [5, 1.001, "x", None, True])
