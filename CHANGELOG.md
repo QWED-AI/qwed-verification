@@ -185,8 +185,9 @@ link opens from then.
     reads `tax_amount` when there is no `tax`, as the generic total check
     does: a transaction with `tax_amount` was refused with delegation on
     and its tax unchecked with it off. Its schema declares `tax_amount` as
-    it does `tax`: a number, not negative. When a transaction gives both,
-    each is checked against the rate.
+    it does `tax`: a number, not negative. When a transaction gives both
+    and they agree, each is checked against the rate (two that differ are
+    refused, as below).
   - **Two tax claims must agree.** With a currency, an object anywhere in
     the instance that gives `tax` and `tax_amount` as numbers that differ
     is refused, in `verify` and `verify_ucp_transaction`, with math
@@ -224,8 +225,10 @@ link opens from then.
     After the first `anyOf` branch that matches, the later branches run
     only their total and tax checks, so a wrong amount there is still
     reported, and no other validator (a pattern, a bound) runs on a branch
-    that cannot change the match. That walk visits each pair of a value and
-    a subschema once, so a schema that reuses a subschema stays linear.
+    that cannot change the match. That walk enters keywords under the same
+    gates as validation (the type dispatch, an unresolved `$ref`) and
+    visits each pair of a value and a subschema once, so a schema that
+    reuses a subschema stays linear.
   - **Changed verdicts:** a total or tax that was rounded to match is now
     not valid (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
     `total` 1190); a currency the old table did not list either now has its

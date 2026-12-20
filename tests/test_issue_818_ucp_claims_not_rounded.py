@@ -9,7 +9,6 @@ are added exactly. A currency with no known minor unit is UNVERIFIABLE."""
 
 import decimal
 import json
-import time
 from decimal import Decimal
 
 import pytest
@@ -610,14 +609,24 @@ def test_a_currency_whose_type_name_raises_is_still_unverifiable():
 
 # ------------------------------------------------------------ review round 7
 
-def test_a_later_anyof_branch_runs_no_validator_but_the_amount_checks():
+def test_a_later_anyof_branch_runs_no_validator_but_the_amount_checks(monkeypatch):
     # After the first match only the total and tax checks run on the later
     # branches: a pattern there would backtrack exponentially (#831 review).
-    schema = {"anyOf": [{}, {"type": "string", "pattern": "^(a+)+$"}]}
-    started = time.perf_counter()
-    result = SchemaVerifier().verify("a" * 40 + "!", schema)
+    # Deterministic: the string validator runs once, for the first branch.
+    verifier = SchemaVerifier()
+    validate_string = verifier._validate_string
+    calls = []
 
-    assert time.perf_counter() - started < 2
+    def spy(data, schema, *args, **kwargs):
+        calls.append(schema)
+        return validate_string(data, schema, *args, **kwargs)
+
+    monkeypatch.setattr(verifier, "_validate_string", spy)
+    later = {"type": "string", "pattern": "^(a+)+$"}
+    result = verifier.verify("a" * 40 + "!", {"anyOf": [{}, later]})
+
+    assert {} in calls
+    assert later not in calls
     assert result.developer_fields["is_valid"] is True
 
 
@@ -722,11 +731,11 @@ def test_the_callers_decimal_context_never_changes_a_verdict(delegation, ambient
     assert [r.developer_fields.get("is_valid") for r in verdicts] == [True, False, False]
 
 
-def test_a_later_anyof_branch_that_reuses_a_subschema_stays_linear():
-    # A subschema reused at every level has 2**40 routes but few distinct
-    # value-and-subschema pairs: the walk visits each pair once. (Checking
-    # such a schema's shape and hashing it as evidence expand it, on main
-    # too; that cost is outside this walk.)
+def test_a_later_anyof_branch_that_reuses_a_subschema_stays_linear(monkeypatch):
+    # A subschema reused at every level has 2**40 routes but one distinct
+    # value-and-subschema pair below the fan: the walk checks it once.
+    # (Checking such a schema's shape and hashing it as evidence expand it,
+    # on main too; that cost is outside this walk.)
     def fanned(levels):
         fan = {"allOf": [{"properties": {"total": NUMBER}}] * 2}
         for _ in range(levels):
@@ -734,13 +743,21 @@ def test_a_later_anyof_branch_that_reuses_a_subschema_stays_linear():
         return fan
 
     verifier = SchemaVerifier()
+    check = verifier._check_math_field
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append(args[0])
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(verifier, "_check_math_field", spy)
     issues = []
-    started = time.perf_counter()
     verifier._collect_amount_facts(WRONG_TOTAL, fanned(40), "$", issues, None)
 
-    assert time.perf_counter() - started < 1
+    assert calls == ["total"]
     assert [i.issue_type for i in issues] == ["math_verification_failed"]
-    result = verifier.verify(WRONG_TOTAL, {"anyOf": [{}, fanned(6)]})
+    monkeypatch.undo()
+    result = SchemaVerifier().verify(WRONG_TOTAL, {"anyOf": [{}, fanned(6)]})
     assert result.developer_fields["is_valid"] is False
 
 
@@ -754,3 +771,28 @@ def test_a_cyclic_or_deep_instance_in_a_later_anyof_branch_is_never_admitted(dep
     result = SchemaVerifier().verify(data, {"anyOf": [{}, later]})
 
     assert not _admitted(result)
+
+
+def test_a_later_anyof_branch_reads_dict_and_list_subclasses():
+    from collections import OrderedDict
+
+    class Rows(list):
+        pass
+
+    later = {"anyOf": [{}, {"properties": {"total": NUMBER}}]}
+    assert SchemaVerifier().verify(OrderedDict(WRONG_TOTAL), later).developer_fields["is_valid"] is False
+    rows = {"anyOf": [{}, {"items": {"properties": {"total": NUMBER}}}]}
+    assert SchemaVerifier().verify(Rows([WRONG_TOTAL]), rows).developer_fields["is_valid"] is False
+
+
+@pytest.mark.parametrize("later", [
+    {"type": "array", "properties": {"total": NUMBER}},
+    {"type": "string", "properties": {"total": NUMBER}},
+    {"$ref": "#/defs/x", "properties": {"total": NUMBER}},
+], ids=["array type", "string type", "$ref"])
+def test_a_later_anyof_branch_is_entered_under_validations_gates(later):
+    # Validation enters properties only where the type dispatch is an
+    # object, and stops at an unresolved $ref: so does the walk, in either
+    # order of the branches.
+    for schema in ({"anyOf": [{}, later]}, {"anyOf": [later, {}]}):
+        assert SchemaVerifier().verify(WRONG_TOTAL, schema).developer_fields["is_valid"] is True

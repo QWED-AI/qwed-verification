@@ -172,6 +172,14 @@ def _serialize_issues(issues: List["SchemaIssue"]) -> Tuple[List[Dict[str, Any]]
     return serialized, errors, warnings
 
 
+def _children(node: Any, path: str):
+    """The (path, key, value) of each member of a dict, or (path, None,
+    value) of each item of a list or tuple, with validation's paths."""
+    if isinstance(node, dict):
+        return ((f"{path}.{key}", key, value) for key, value in node.items())
+    return ((f"{path}[{i}]", None, value) for i, value in enumerate(node))
+
+
 def _currency_name(currency: Any) -> str:
     """The currency as text for a verdict: itself when text, else only its
     type's name. No method of a caller's object runs (its ``__repr__`` could
@@ -830,10 +838,7 @@ class SchemaVerifier:
         # the type_mismatch ERROR above already accounted for the violation
         # and running the type's constraints on mismatched data would error
         # or double-count.
-        schema_type = schema.get("type")
-        resolved_type = self._resolve_schema_type(schema_type, data)
-        if resolved_type is None and schema_type is None:
-            resolved_type = self._runtime_type(data)
+        resolved_type = self._dispatch_type(schema, data)
 
         if resolved_type == "string":
             self._validate_string(data, schema, path, issues, stats)
@@ -892,51 +897,60 @@ class SchemaVerifier:
         seen: Optional[set] = None,
     ) -> None:
         """Run, on ``data``, only the total and tax checks that validating it
-        against ``schema`` would run: for each declared property in
-        MATH_FIELDS, following properties, additionalProperties,
-        prefixItems, items and composition as validation does, with the same
-        paths. Nothing else runs, and its stats are not counted. Each pair
-        of a value and a subschema is walked once: its facts are the same
-        on every route to it, so a schema that reuses one subschema many
-        times stays linear, not exponential (#831 review). Recursion
-        follows the schema, which is a finite tree, so a cyclic instance
+        against ``schema`` would run, entering the same keywords under the
+        same gates (an unresolved ``$ref`` stops it; properties apply only
+        where the type dispatch is an object, items only where it is an
+        array), with the same paths. Nothing else runs, and its stats are
+        not counted. Each pair of a value and a subschema is walked once:
+        its facts are the same on every route to it, so a schema that
+        reuses one subschema many times stays linear (#831 review).
+        Recursion follows the schema, a finite tree, so a cyclic instance
         cannot make it endless; any error fails the verdict closed."""
-        if not isinstance(schema, dict) or not self._math_delegation():
+        if not isinstance(schema, dict) or "$ref" in schema or not self._math_delegation():
             return
         seen = set() if seen is None else seen
         if (id(data), id(schema)) in seen:
             return
         seen.add((id(data), id(schema)))
-        scratch = {"paths_checked": 0, "constraints_checked": 0}
-        if type(data) is dict:
-            properties = schema.get("properties")
-            properties = properties if isinstance(properties, dict) else {}
-            additional = schema.get("additionalProperties")
-            for key, value in data.items():
-                prop_path = f"{path}.{key}"
-                if key in properties:
-                    if isinstance(key, str) and key.lower() in self.MATH_FIELDS:
-                        self._check_math_field(key, value, data, prop_path, issues, scratch, currency)
-                    self._collect_amount_facts(value, properties[key], prop_path, issues, currency, seen)
-                elif isinstance(additional, dict):
-                    self._collect_amount_facts(value, additional, prop_path, issues, currency, seen)
-        elif type(data) is list:
-            prefix = schema.get("prefixItems")
-            prefix = prefix if isinstance(prefix, list) else []
-            for i, sub in enumerate(prefix[:len(data)]):
-                self._collect_amount_facts(data[i], sub, f"{path}[{i}]", issues, currency, seen)
-            items = schema.get("items")
-            if isinstance(items, dict):
-                for i in range(len(prefix), len(data)):
-                    self._collect_amount_facts(data[i], items, f"{path}[{i}]", issues, currency, seen)
+        walk = (issues, currency, seen)
+        resolved_type = self._dispatch_type(schema, data)
+        if resolved_type == "object":
+            self._amount_facts_in_object(data, schema, path, walk)
+        elif resolved_type == "array":
+            self._amount_facts_in_array(data, schema, path, walk)
         for keyword in ("allOf", "anyOf", "oneOf"):
             subschemas = schema.get(keyword)
-            if isinstance(subschemas, list):
-                for i, sub in enumerate(subschemas):
-                    self._collect_amount_facts(data, sub, f"{path}.{keyword}[{i}]", issues, currency, seen)
-        not_schema = schema.get("not")
-        if isinstance(not_schema, dict):
-            self._collect_amount_facts(data, not_schema, f"{path}.not", issues, currency, seen)
+            for i, sub in enumerate(subschemas if isinstance(subschemas, list) else []):
+                self._collect_amount_facts(data, sub, f"{path}.{keyword}[{i}]", *walk)
+        self._collect_amount_facts(data, schema.get("not"), f"{path}.not", *walk)
+
+    def _amount_facts_in_object(self, data: Dict[str, Any], schema: Dict[str, Any], path: str, walk: Tuple) -> None:
+        """The object part of ``_collect_amount_facts``, as ``_validate_object``
+        enters properties and additionalProperties."""
+        issues, currency, _ = walk
+        properties = schema.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        additional = schema.get("additionalProperties")
+        scratch = {"paths_checked": 0, "constraints_checked": 0}
+        for key, value in data.items():
+            prop_path = f"{path}.{key}"
+            if key in properties:
+                if isinstance(key, str) and key.lower() in self.MATH_FIELDS:
+                    self._check_math_field(key, value, data, prop_path, issues, scratch, currency)
+                self._collect_amount_facts(value, properties[key], prop_path, *walk)
+            else:
+                self._collect_amount_facts(value, additional, prop_path, *walk)
+
+    def _amount_facts_in_array(self, data: List[Any], schema: Dict[str, Any], path: str, walk: Tuple) -> None:
+        """The array part of ``_collect_amount_facts``, as ``_validate_array``
+        enters prefixItems and items."""
+        prefix = schema.get("prefixItems")
+        prefix = prefix if isinstance(prefix, list) else []
+        for i, sub in enumerate(prefix[:len(data)]):
+            self._collect_amount_facts(data[i], sub, f"{path}[{i}]", *walk)
+        items = schema.get("items")
+        for i in range(len(prefix), len(data)):
+            self._collect_amount_facts(data[i], items, f"{path}[{i}]", *walk)
 
     def _probe_subschema(
         self, data: Any, sub: Dict[str, Any], sub_path: str,
@@ -1069,6 +1083,17 @@ class SchemaVerifier:
             message=f"{path}: composition {issue_type} (expected {expected}, got {actual})",
         ))
     
+    def _dispatch_type(self, schema: Dict[str, Any], data: Any) -> Optional[str]:
+        """The JSON type whose keyword constraints apply to ``data`` under
+        ``schema``: the declared type it matches, or, when no type is
+        declared, its runtime type. Shared by validation and the amount
+        walk after an anyOf match, so both enter the same keywords."""
+        schema_type = schema.get("type")
+        resolved_type = self._resolve_schema_type(schema_type, data)
+        if resolved_type is None and schema_type is None:
+            resolved_type = self._runtime_type(data)
+        return resolved_type
+
     def _resolve_schema_type(self, schema_type: Any, data: Any) -> Optional[str]:
         """Resolve which concrete JSON type a runtime value matches within a
         single-type or union-type schema declaration (None if no match)."""
@@ -1598,22 +1623,15 @@ class SchemaVerifier:
         seen = set()
         while pending:
             node, path = pending.popleft()
-            if isinstance(node, dict):
-                items = ((f"{path}.{key}", key, value) for key, value in node.items())
-            elif isinstance(node, (list, tuple)):
-                items = ((f"{path}[{i}]", None, value) for i, value in enumerate(node))
-            else:
-                continue
-            if id(node) in seen:
+            if not isinstance(node, (dict, list, tuple)) or id(node) in seen:
                 continue
             seen.add(id(node))
             if isinstance(node, dict):
                 self._check_tax_claims_agree(node, path, issues, stats)
-            for item_path, key, value in items:
+            for item_path, key, value in _children(node, path):
                 if isinstance(key, str):
                     self._check_minor_unit(key, value, item_path, issues, stats, currency)
-                if isinstance(value, (dict, list, tuple)):
-                    pending.append((value, item_path))
+                pending.append((value, item_path))
 
     def _check_tax_claims_agree(
         self, node: Dict[str, Any], path: str,
