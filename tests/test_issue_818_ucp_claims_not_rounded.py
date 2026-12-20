@@ -485,8 +485,13 @@ def test_the_places_of_an_amount_are_counted_from_its_digits(amount, problem):
     ({"subtotal": 100, "tax_rate": 0.1, "tax_amount": 50, "total": 150}, False),
     ({"subtotal": 100, "tax_amount": 10, "total": 100}, False),
     ({"subtotal": 100, "tax_amount": 10.001, "total": 110.001}, False),
-    ({"subtotal": 100, "tax": 10, "tax_amount": 99, "total": 110}, True),
-], ids=["right", "wrong rate", "left out of the total", "finer", "tax wins"])
+    ({"subtotal": 100, "tax": 10, "tax_amount": 99, "total": 110}, False),
+    ({"subtotal": 100, "tax_rate": 0.1, "tax": 10, "tax_amount": 99, "total": 110}, False),
+    ({"subtotal": 100, "tax_rate": 0.1, "tax": 10, "tax_amount": 10, "total": 110}, True),
+    ({"subtotal": 100, "tax": 10, "tax_amount": 10.0, "total": 110}, True),
+    ({"subtotal": 100, "tax_rate": 0.1, "tax": 99, "tax_amount": 10, "total": 199}, False),
+], ids=["right", "wrong rate", "left out of the total", "finer", "two taxes disagree",
+        "two taxes disagree with a rate", "two taxes agree with a rate", "two taxes agree", "tax wrong, alias right"])
 def test_the_ucp_check_reads_tax_amount_as_the_total_check_does(delegation, transaction, valid):
     # tax_amount was read by the generic total check but not by the UCP
     # checks, so the verdict depended on math delegation (#831 review).

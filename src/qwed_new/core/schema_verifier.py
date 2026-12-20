@@ -291,6 +291,11 @@ def _exact_money(operation: Any) -> Decimal:
         return operation()
 
 
+def _is_number(value: Any) -> bool:
+    """An int or a float, and not a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _ucp_tax_key(transaction: Dict[str, Any]) -> str:
     """The field a transaction's tax is in: ``tax``, or ``tax_amount`` when
     there is no ``tax``, as the generic total check reads it."""
@@ -1598,30 +1603,43 @@ class SchemaVerifier:
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Verify tax = subtotal x tax_rate, rounded once to the minor unit
-        half even, when the transaction gives a tax rate. It holds with math
-        delegation off, as the total check does (#818 review)."""
-        tax_key = _ucp_tax_key(transaction)
-        if tax_key not in transaction or "tax_rate" not in transaction:
-            return
-        subtotal, rate, tax = transaction.get("subtotal"), transaction["tax_rate"], transaction[tax_key]
-        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (subtotal, rate, tax)):
+        """Verify each tax the transaction claims. With a tax rate, ``tax``
+        and ``tax_amount`` each must be subtotal x tax_rate, rounded once to
+        the minor unit half even; with both present they must agree, rate or
+        not: two tax claims that differ cannot both be right. It holds with
+        math delegation off, as the total check does (#818, #831 review)."""
+        claims = [
+            (key, transaction[key]) for key in ("tax", "tax_amount")
+            if key in transaction and _is_number(transaction[key])
+        ]
+        if len(claims) == 2 and _money(claims[0][1]) != _money(claims[1][1]):
+            issues.append({
+                "path": "$.tax_amount",
+                "type": "math_verification_failed",
+                "expected": str(_money(claims[0][1])),
+                "actual": str(_money(claims[1][1])),
+                "severity": "ERROR",
+                "message": "tax and tax_amount disagree: a transaction claims one tax",
+            })
+        subtotal, rate = transaction.get("subtotal"), transaction.get("tax_rate")
+        if "tax_rate" not in transaction or not (_is_number(subtotal) and _is_number(rate)):
             return
         units = minor_units(currency)
         expected = _round_computed_tax(_exact_money(lambda: _money(subtotal) * _money(rate)), units)
-        actual = _money(tax)
-        if actual != expected:
-            issues.append({
-                "path": f"$.{tax_key}",
-                "type": "math_verification_failed",
-                "expected": str(expected),
-                "actual": str(actual),
-                "severity": "ERROR",
-                "message": (
-                    f"Tax mismatch: {subtotal} x {rate} = {expected} {currency} "
-                    f"(rounded half even to {units} places), got {actual}"
-                )
-            })
+        for key, tax in claims:
+            actual = _money(tax)
+            if actual != expected:
+                issues.append({
+                    "path": f"$.{key}",
+                    "type": "math_verification_failed",
+                    "expected": str(expected),
+                    "actual": str(actual),
+                    "severity": "ERROR",
+                    "message": (
+                        f"Tax mismatch: {subtotal} x {rate} = {expected} {currency} "
+                        f"(rounded half even to {units} places), got {actual}"
+                    )
+                })
 
     def _check_ucp_currency_precision(
         self,
