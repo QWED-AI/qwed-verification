@@ -275,6 +275,8 @@ _STRING_KEYWORDS = frozenset({"pattern", "format"})
 # closed, rather than being rounded to the 28 digits of the default context
 # (#818: 10**30 + 1 was read as 10**30).
 _UCP_TOTAL_PRECISION = 400
+# Exponent bounds of the money context: decimal's own defaults, written out.
+_MONEY_EXPONENT_BOUND = 999999
 
 # How a computed tax (subtotal x tax_rate) is rounded to the currency's minor
 # unit, once, before it is compared with the claimed tax. It is QWED's choice
@@ -319,7 +321,13 @@ def _money_context(exact: bool) -> Context:
     ambient context (its precision, rounding or traps) never changes a
     verdict (#831 review). ``exact`` traps Inexact: no rounding at all."""
     traps = [InvalidOperation, DivisionByZero, Overflow] + ([Inexact] if exact else [])
-    return Context(prec=_UCP_TOTAL_PRECISION, rounding=ROUND_HALF_EVEN, traps=traps)
+    # Every setting is given, so none is inherited from the mutable
+    # decimal.DefaultContext (#831 review).
+    return Context(
+        prec=_UCP_TOTAL_PRECISION, rounding=ROUND_HALF_EVEN,
+        Emin=-_MONEY_EXPONENT_BOUND, Emax=_MONEY_EXPONENT_BOUND,
+        capitals=1, clamp=0, flags=[], traps=traps,
+    )
 
 
 def _exact_money(operation: Any) -> Decimal:
@@ -922,7 +930,9 @@ class SchemaVerifier:
             subschemas = schema.get(keyword)
             for i, sub in enumerate(subschemas if isinstance(subschemas, list) else []):
                 self._collect_amount_facts(data, sub, f"{path}.{keyword}[{i}]", *walk)
-        self._collect_amount_facts(data, schema.get("not"), f"{path}.not", *walk)
+        not_schema = schema.get("not")
+        if isinstance(not_schema, dict):
+            self._collect_amount_facts(data, not_schema, f"{path}.not", *walk)
 
     def _amount_facts_in_object(self, data: Dict[str, Any], schema: Dict[str, Any], path: str, walk: Tuple) -> None:
         """The object part of ``_collect_amount_facts``, as ``_validate_object``
@@ -938,7 +948,7 @@ class SchemaVerifier:
                 if isinstance(key, str) and key.lower() in self.MATH_FIELDS:
                     self._check_math_field(key, value, data, prop_path, issues, scratch, currency)
                 self._collect_amount_facts(value, properties[key], prop_path, *walk)
-            else:
+            elif isinstance(additional, dict):
                 self._collect_amount_facts(value, additional, prop_path, *walk)
 
     def _amount_facts_in_array(self, data: List[Any], schema: Dict[str, Any], path: str, walk: Tuple) -> None:
@@ -949,8 +959,9 @@ class SchemaVerifier:
         for i, sub in enumerate(prefix[:len(data)]):
             self._collect_amount_facts(data[i], sub, f"{path}[{i}]", *walk)
         items = schema.get("items")
-        for i in range(len(prefix), len(data)):
-            self._collect_amount_facts(data[i], items, f"{path}[{i}]", *walk)
+        if isinstance(items, dict):  # as _validate_array: no items, no walk
+            for i in range(len(prefix), len(data)):
+                self._collect_amount_facts(data[i], items, f"{path}[{i}]", *walk)
 
     def _probe_subschema(
         self, data: Any, sub: Dict[str, Any], sub_path: str,
@@ -1650,7 +1661,7 @@ class SchemaVerifier:
             return
         stats["constraints_checked"] += 1
         claimed, alias_claimed = _money(tax), _money(alias)
-        if claimed == alias_claimed:
+        if _exact_money(lambda: claimed - alias_claimed).is_zero():
             return
         issues.append(SchemaIssue(
             path=f"{path}.tax_amount",
@@ -1724,7 +1735,8 @@ class SchemaVerifier:
         # Two claims that differ are refused by the base check's pass over
         # the instance, before these rules run.
         subtotal, rate = transaction.get("subtotal"), transaction.get("tax_rate")
-        if "tax_rate" not in transaction or not (_is_number(subtotal) and _is_number(rate)):
+        # No tax claimed: nothing to compare, so nothing is computed.
+        if not claims or "tax_rate" not in transaction or not (_is_number(subtotal) and _is_number(rate)):
             return
         units = minor_units(currency)
         expected = _round_computed_tax(_exact_money(lambda: _money(subtotal) * _money(rate)), units)

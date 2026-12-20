@@ -827,3 +827,37 @@ def test_a_scalar_root_with_a_currency_is_validated_as_usual(root):
 
     assert result.status is DiagnosticStatus.VERIFIED
     assert result.developer_fields["is_valid"] is True
+
+
+def test_the_money_context_inherits_nothing_from_the_default_context(monkeypatch):
+    # A changed decimal.DefaultContext must not reach the money arithmetic.
+    monkeypatch.setattr(decimal.DefaultContext, "Emax", 2)
+    monkeypatch.setattr(decimal.DefaultContext, "prec", 3)
+    result = _ucp({"subtotal": 1000, "tax_rate": 0.0825, "tax": 82.5, "total": 1082.5})
+
+    assert result.developer_fields["is_valid"] is True
+
+
+def test_a_later_anyof_branch_without_items_walks_no_element(monkeypatch):
+    verifier = SchemaVerifier()
+    collect = verifier._collect_amount_facts
+    calls = []
+
+    def spy(data, schema, path, *args, **kwargs):
+        calls.append(path)
+        return collect(data, schema, path, *args, **kwargs)
+
+    monkeypatch.setattr(verifier, "_collect_amount_facts", spy)
+    verifier.verify(list(range(500)), {"anyOf": [{}, {}, {"properties": {}}]})
+
+    assert calls == ["$.anyOf[1]", "$.anyOf[2]"]
+
+
+def test_a_tax_rate_with_no_tax_claimed_computes_nothing(monkeypatch):
+    # subtotal x rate needs more digits than the exact context holds; with
+    # no tax claimed it is never computed, so the transaction is not blocked.
+    transaction = {"subtotal": 10**300, "tax_rate": 0.1234567890123456, "total": 10**300}
+    result = SchemaVerifier(enable_math_delegation=False).verify_ucp_transaction(transaction)
+
+    assert result.status is DiagnosticStatus.VERIFIED
+    assert result.developer_fields["is_valid"] is True
