@@ -1661,7 +1661,9 @@ class SchemaVerifier:
             return
         stats["constraints_checked"] += 1
         claimed, alias_claimed = _money(tax), _money(alias)
-        if _exact_money(lambda: claimed - alias_claimed).is_zero():
+        # compare() is exact for any length, unlike a subtraction in the
+        # 400-digit context (#831 review).
+        if claimed.compare(alias_claimed).is_zero():
             return
         issues.append(SchemaIssue(
             path=f"{path}.tax_amount",

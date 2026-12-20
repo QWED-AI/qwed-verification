@@ -842,7 +842,7 @@ def test_the_money_context_inherits_nothing_from_the_default_context(monkeypatch
     for exact in (True, False):
         context = _money_context(exact)
         assert (context.prec, context.Emax, context.Emin) == (400, 999999, -999999)
-        assert context.traps[decimal.Inexact] is exact
+        assert bool(context.traps[decimal.Inexact]) is exact  # 1 or True, by Python build
     result = _ucp({"subtotal": 1000, "tax_rate": 0.0825, "tax": 82.5, "total": 1082.5})
     assert result.developer_fields["is_valid"] is True
 
@@ -875,3 +875,17 @@ def test_a_tax_rate_with_no_tax_claimed_computes_nothing():
     result = verifier.verify_ucp_transaction(untaxed)
     assert result.status is DiagnosticStatus.VERIFIED
     assert result.developer_fields["is_valid"] is True
+
+
+def test_two_huge_tax_claims_that_differ_are_reported_not_blocked():
+    # Their difference needs more digits than the exact context holds; an
+    # exact comparison still tells them apart (#831 review).
+    tax = int("9" * 450)
+    data = {"tax": tax, "tax_amount": tax - 1}
+    result = SchemaVerifier().verify(data, {"type": "object"}, currency="USD")
+
+    assert result.status is DiagnosticStatus.VERIFIED
+    assert result.developer_fields["is_valid"] is False
+    assert [i["path"] for i in result.developer_fields["issues"]] == ["$.tax_amount"]
+    same = SchemaVerifier().verify({"tax": tax, "tax_amount": tax}, {"type": "object"}, currency="USD")
+    assert same.developer_fields["is_valid"] is True
