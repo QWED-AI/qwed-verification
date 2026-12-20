@@ -150,6 +150,26 @@ def _verified_or_blocked(blocked_message: str, **verified: Any) -> DiagnosticRes
         )
 
 
+def _serialize_issues(issues: List["SchemaIssue"]) -> Tuple[List[Dict[str, Any]], int, int]:
+    """Serialize the issues and tally severities in one pass."""
+    serialized: List[Dict[str, Any]] = []
+    errors = warnings = 0
+    for i in issues:
+        if i.severity == "ERROR":
+            errors += 1
+        elif i.severity == "WARNING":
+            warnings += 1
+        serialized.append({
+            "path": i.path,
+            "type": i.issue_type,
+            "expected": i.expected,
+            "actual": i.actual,
+            "severity": i.severity,
+            "message": i.message,
+        })
+    return serialized, errors, warnings
+
+
 def _currency_name(currency: Any) -> str:
     """The currency as text for a verdict: itself when text, else only its
     type's name. No method of a caller's object runs (its ``__repr__`` could
@@ -502,32 +522,7 @@ class SchemaVerifier:
                 },
             )
 
-        # Single pass: serialize the issues and tally severities together.
-        serialized_issues = []
-        error_count = 0
-        warning_count = 0
-        seen_money = set()
-        for i in issues:
-            if _is_money_issue(i):
-                # One amount can be checked by its own property and as an
-                # operand of a total, or in several subschemas: once each.
-                key = (i.path, i.issue_type, i.expected, i.actual)
-                if key in seen_money:
-                    continue
-                seen_money.add(key)
-            severity = i.severity
-            if severity == "ERROR":
-                error_count += 1
-            elif severity == "WARNING":
-                warning_count += 1
-            serialized_issues.append({
-                "path": i.path,
-                "type": i.issue_type,
-                "expected": i.expected,
-                "actual": i.actual,
-                "severity": severity,
-                "message": i.message,
-            })
+        serialized_issues, error_count, warning_count = _serialize_issues(issues)
 
         is_valid = error_count == 0
 
@@ -539,7 +534,7 @@ class SchemaVerifier:
             "is_valid": is_valid,
             "issues": serialized_issues,
             "summary": {
-                "total_issues": len(serialized_issues),
+                "total_issues": len(issues),
                 "errors": error_count,
                 "warnings": warning_count,
                 "paths_checked": stats["paths_checked"],

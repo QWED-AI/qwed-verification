@@ -589,3 +589,18 @@ def test_a_declared_text_currency_takes_precedence_over_the_argument():
 
     assert result.developer_fields["currency"] == "USD"
     assert result.developer_fields["is_valid"] is True
+
+
+def test_a_currency_whose_type_name_raises_is_still_unverifiable():
+    class Hostile(type):
+        @property
+        def __name__(cls):
+            raise RuntimeError("no")
+
+    class Currency(metaclass=Hostile):
+        pass
+
+    result = SchemaVerifier().verify({"a": 1}, {"type": "object"}, currency=Currency())
+
+    assert result.status is DiagnosticStatus.UNVERIFIABLE
+    assert result.developer_fields["currency"] == "<object>"
