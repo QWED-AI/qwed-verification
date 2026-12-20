@@ -22,7 +22,9 @@ from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
-from decimal import Decimal, Inexact, ROUND_HALF_EVEN, localcontext
+from decimal import (
+    Context, Decimal, DivisionByZero, Inexact, InvalidOperation, Overflow, ROUND_HALF_EVEN, localcontext,
+)
 import math
 import re
 import json
@@ -174,7 +176,9 @@ def _currency_name(currency: Any) -> str:
     """The currency as text for a verdict: itself when text, else only its
     type's name. No method of a caller's object runs (its ``__repr__`` could
     raise, or be slow), so the refusal cannot escape (#831 review)."""
-    if isinstance(currency, str):
+    # type(), not isinstance(): isinstance reads ``__class__``, which a
+    # caller's object can make raise (#831 review).
+    if issubclass(type(currency), str):
         return str.__str__(currency)
     try:
         return f"<{type(currency).__name__}>"
@@ -302,12 +306,18 @@ def _money(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
+def _money_context(exact: bool) -> Context:
+    """A Decimal context of its own for money arithmetic, so the caller's
+    ambient context (its precision, rounding or traps) never changes a
+    verdict (#831 review). ``exact`` traps Inexact: no rounding at all."""
+    traps = [InvalidOperation, DivisionByZero, Overflow] + ([Inexact] if exact else [])
+    return Context(prec=_UCP_TOTAL_PRECISION, rounding=ROUND_HALF_EVEN, traps=traps)
+
+
 def _exact_money(operation: Any) -> Decimal:
     """Run ``operation`` on Decimals with no rounding: a result that would
     need rounding raises Inexact, so no check compares a rounded value."""
-    with localcontext() as ctx:
-        ctx.prec = _UCP_TOTAL_PRECISION
-        ctx.traps[Inexact] = True
+    with localcontext(_money_context(exact=True)):
         return operation()
 
 
@@ -324,8 +334,7 @@ def _ucp_tax_key(transaction: Dict[str, Any]) -> str:
 
 def _round_computed_tax(amount: Decimal, units: int) -> Decimal:
     """Round a computed tax once to ``units`` decimal places (_TAX_ROUNDING)."""
-    with localcontext() as ctx:
-        ctx.prec = _UCP_TOTAL_PRECISION
+    with localcontext(_money_context(exact=False)):
         return amount.quantize(Decimal(1).scaleb(-units), rounding=ROUND_HALF_EVEN)
 
 
@@ -877,6 +886,48 @@ class SchemaVerifier:
         if isinstance(not_schema, dict):
             self._check_not(data, not_schema, path, issues, stats, strict, currency)
 
+    def _collect_amount_facts(
+        self, data: Any, schema: Any, path: str,
+        issues: List[SchemaIssue], currency: Optional[str],
+    ) -> None:
+        """Run, on ``data``, only the total and tax checks that validating it
+        against ``schema`` would run: for each declared property in
+        MATH_FIELDS, following properties, additionalProperties,
+        prefixItems, items and composition as validation does, with the same
+        paths. Nothing else runs, and its stats are not counted."""
+        if not isinstance(schema, dict) or not self._math_delegation():
+            return
+        scratch = {"paths_checked": 0, "constraints_checked": 0}
+        if type(data) is dict:
+            properties = schema.get("properties")
+            properties = properties if isinstance(properties, dict) else {}
+            additional = schema.get("additionalProperties")
+            for key, value in data.items():
+                prop_path = f"{path}.{key}"
+                if key in properties:
+                    if isinstance(key, str) and key.lower() in self.MATH_FIELDS:
+                        self._check_math_field(key, value, data, prop_path, issues, scratch, currency)
+                    self._collect_amount_facts(value, properties[key], prop_path, issues, currency)
+                elif isinstance(additional, dict):
+                    self._collect_amount_facts(value, additional, prop_path, issues, currency)
+        elif type(data) is list:
+            prefix = schema.get("prefixItems")
+            prefix = prefix if isinstance(prefix, list) else []
+            for i, sub in enumerate(prefix[:len(data)]):
+                self._collect_amount_facts(data[i], sub, f"{path}[{i}]", issues, currency)
+            items = schema.get("items")
+            if isinstance(items, dict):
+                for i in range(len(prefix), len(data)):
+                    self._collect_amount_facts(data[i], items, f"{path}[{i}]", issues, currency)
+        for keyword in ("allOf", "anyOf", "oneOf"):
+            subschemas = schema.get(keyword)
+            if isinstance(subschemas, list):
+                for i, sub in enumerate(subschemas):
+                    self._collect_amount_facts(data, sub, f"{path}.{keyword}[{i}]", issues, currency)
+        not_schema = schema.get("not")
+        if isinstance(not_schema, dict):
+            self._collect_amount_facts(data, not_schema, f"{path}.not", issues, currency)
+
     def _probe_subschema(
         self, data: Any, sub: Dict[str, Any], sub_path: str,
         strict: bool, currency: Optional[str]
@@ -921,16 +972,21 @@ class SchemaVerifier:
         """anyOf: at least one subschema must pass (first match wins)."""
         stats["constraints_checked"] += 1
         matched = False
-        # Every branch is probed, not only up to the first match, so a wrong
-        # amount a later branch's property checks is reported (#831 review).
         for i, sub in enumerate(subschemas):
             if not isinstance(sub, dict):
                 continue
-            sub_issues, probe_stats = self._probe_subschema(
-                data, sub, f"{path}.anyOf[{i}]", strict, currency
-            )
+            sub_path = f"{path}.anyOf[{i}]"
+            if matched:
+                # After the first match only the total and tax checks a
+                # later branch's properties would run, so its wrong amounts
+                # are still reported; no other validator (a pattern, a
+                # bound) runs on a branch that cannot change the match
+                # (#831 review).
+                self._collect_amount_facts(data, sub, sub_path, issues, currency)
+                continue
+            sub_issues, probe_stats = self._probe_subschema(data, sub, sub_path, strict, currency)
             issues.extend(_money_issues(sub_issues))
-            if not matched and not _schema_errors(sub_issues):
+            if not _schema_errors(sub_issues):
                 self._merge_stats(stats, probe_stats)
                 matched = True
         if matched:
@@ -1541,11 +1597,33 @@ class SchemaVerifier:
             if id(node) in seen:
                 continue
             seen.add(id(node))
+            if isinstance(node, dict):
+                self._check_tax_claims_agree(node, path, issues, stats)
             for item_path, key, value in items:
                 if isinstance(key, str):
                     self._check_minor_unit(key, value, item_path, issues, stats, currency)
                 if isinstance(value, (dict, list, tuple)):
                     pending.append((value, item_path))
+
+    def _check_tax_claims_agree(
+        self, node: Dict[str, Any], path: str,
+        issues: List[SchemaIssue], stats: Dict[str, int],
+    ) -> None:
+        """An ERROR when an object gives both ``tax`` and ``tax_amount`` as
+        numbers and they differ: two tax claims that differ cannot both be
+        right, and a total check reads only one of them (#831 review)."""
+        tax, alias = node.get("tax"), node.get("tax_amount")
+        if not (_is_number(tax) and _is_number(alias)):
+            return
+        stats["constraints_checked"] += 1
+        if _money(tax) != _money(alias):
+            issues.append(SchemaIssue(
+                path=f"{path}.tax_amount",
+                issue_type="math_verification_failed",
+                expected=str(_money(tax)),
+                actual=str(_money(alias)),
+                message="tax and tax_amount disagree: an amount claims one tax",
+            ))
 
     def _check_minor_unit(
         self,
@@ -1602,22 +1680,14 @@ class SchemaVerifier:
     ) -> None:
         """Verify each tax the transaction claims. With a tax rate, ``tax``
         and ``tax_amount`` each must be subtotal x tax_rate, rounded once to
-        the minor unit half even; with both present they must agree, rate or
-        not: two tax claims that differ cannot both be right. It holds with
-        math delegation off, as the total check does (#818, #831 review)."""
+        the minor unit half even. It holds with math delegation off, as the
+        total check does (#818, #831 review)."""
         claims = [
             (key, transaction[key]) for key in ("tax", "tax_amount")
             if key in transaction and _is_number(transaction[key])
         ]
-        if len(claims) == 2 and _money(claims[0][1]) != _money(claims[1][1]):
-            issues.append({
-                "path": "$.tax_amount",
-                "type": "math_verification_failed",
-                "expected": str(_money(claims[0][1])),
-                "actual": str(_money(claims[1][1])),
-                "severity": "ERROR",
-                "message": "tax and tax_amount disagree: a transaction claims one tax",
-            })
+        # Two claims that differ are refused by the base check's pass over
+        # the instance, before these rules run.
         subtotal, rate = transaction.get("subtotal"), transaction.get("tax_rate")
         if "tax_rate" not in transaction or not (_is_number(subtotal) and _is_number(rate)):
             return
@@ -1737,10 +1807,10 @@ class SchemaVerifier:
         # reported currency would contradict the precision rules actually
         # applied (CodeRabbit/Sentry/Greptile). Guard for non-dict payloads.
         declared_currency = (
-            transaction.get("currency") if isinstance(transaction, dict) else None
+            transaction.get("currency") if issubclass(type(transaction), dict) else None
         )
         effective_currency = (
-            declared_currency if isinstance(declared_currency, str) else currency
+            declared_currency if issubclass(type(declared_currency), str) else currency
         )
         if minor_units(effective_currency) is None:
             return _unknown_currency(

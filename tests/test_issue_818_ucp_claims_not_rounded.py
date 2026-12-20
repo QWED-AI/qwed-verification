@@ -7,7 +7,9 @@ unit is an ERROR, whatever its JSON type. Only the computed tax (subtotal x
 tax_rate) is rounded, once, half even, and the evidence names that. Totals
 are added exactly. A currency with no known minor unit is UNVERIFIABLE."""
 
+import decimal
 import json
+import time
 from decimal import Decimal
 
 import pytest
@@ -604,3 +606,117 @@ def test_a_currency_whose_type_name_raises_is_still_unverifiable():
 
     assert result.status is DiagnosticStatus.UNVERIFIABLE
     assert result.developer_fields["currency"] == "<object>"
+
+
+# ------------------------------------------------------------ review round 7
+
+def test_a_later_anyof_branch_runs_no_validator_but_the_amount_checks():
+    # After the first match only the total and tax checks run on the later
+    # branches: a pattern there would backtrack exponentially (#831 review).
+    schema = {"anyOf": [{}, {"type": "string", "pattern": "^(a+)+$"}]}
+    started = time.perf_counter()
+    result = SchemaVerifier().verify("a" * 40 + "!", schema)
+
+    assert time.perf_counter() - started < 2
+    assert result.developer_fields["is_valid"] is True
+
+
+def test_a_later_anyof_branch_that_would_raise_does_not_block_the_match(monkeypatch):
+    # Only the later branch declares a type, so only it would call
+    # _check_type: after the first match it must not run.
+    verifier = SchemaVerifier()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("a validator that should not run")
+
+    monkeypatch.setattr(verifier, "_check_type", boom)
+    result = verifier.verify("x", {"anyOf": [{}, {"type": "string"}]})
+
+    assert result.status is DiagnosticStatus.VERIFIED
+    assert result.developer_fields["is_valid"] is True
+
+
+@pytest.mark.parametrize("later", [
+    {"properties": {"total": NUMBER}},
+    {"properties": {"inner": {"properties": {"total": NUMBER}}}},
+    {"additionalProperties": {"properties": {"total": NUMBER}}},
+    {"allOf": [{"properties": {"total": NUMBER}}]},
+    {"not": {"properties": {"total": NUMBER}}},
+    {"items": {"properties": {"total": NUMBER}}},
+    {"prefixItems": [{"properties": {"total": NUMBER}}]},
+], ids=["properties", "nested", "additionalProperties", "allOf", "not", "items", "prefixItems"])
+def test_a_wrong_total_a_later_anyof_branch_declares_is_reported(later):
+    data = WRONG_TOTAL
+    if "inner" in str(later) or "additionalProperties" in str(later):
+        data = {"inner": WRONG_TOTAL}
+    if "items" in str(later).lower():
+        data = [WRONG_TOTAL]
+    result = SchemaVerifier().verify(data, {"anyOf": [{}, later]})
+
+    assert result.developer_fields["is_valid"] is False
+    assert "math_verification_failed" in _issue_types(result)
+
+
+def test_a_later_anyof_branch_runs_no_amount_check_with_math_delegation_off():
+    schema = {"anyOf": [{}, {"properties": {"total": NUMBER}}]}
+    result = SchemaVerifier(enable_math_delegation=False).verify(WRONG_TOTAL, schema)
+
+    assert result.developer_fields["is_valid"] is True
+
+
+@pytest.mark.parametrize("delegation", [True, False])
+@pytest.mark.parametrize("data, valid", [
+    ({"subtotal": 100, "tax": 10, "tax_amount": 5, "total": 110}, False),
+    ({"subtotal": 100, "tax": 10, "tax_amount": 10.0, "total": 110}, True),
+    ({"items": [{"tax": 1, "tax_amount": 2}]}, False),
+    ({"tax": 1, "tax_amount": "2"}, True),
+], ids=["disagree", "agree", "nested disagree", "alias not a number"])
+def test_verify_with_a_currency_refuses_two_tax_claims_that_differ(delegation, data, valid):
+    result = SchemaVerifier(enable_math_delegation=delegation).verify(data, {"type": "object"}, currency="USD")
+
+    assert result.developer_fields["is_valid"] is valid
+
+
+def test_two_tax_claims_are_not_compared_without_a_currency():
+    result = SchemaVerifier().verify({"tax": 1, "tax_amount": 2}, {"type": "object"})
+
+    assert result.developer_fields["is_valid"] is True
+
+
+class _RaisingClass:
+    @property
+    def __class__(self):
+        raise RuntimeError("no")
+
+
+def test_a_currency_whose_class_raises_is_unverifiable():
+    for result in (
+        _ucp({"subtotal": 1, "tax": 0, "total": 1}, currency=_RaisingClass()),
+        SchemaVerifier().verify({"a": 1}, {"type": "object"}, currency=_RaisingClass()),
+    ):
+        assert result.status is DiagnosticStatus.UNVERIFIABLE
+        assert result.developer_fields["currency"] == "<_RaisingClass>"
+
+
+def test_a_declared_currency_whose_class_raises_is_never_admitted():
+    result = _ucp({"subtotal": 1, "tax": 0, "total": 1, "currency": _RaisingClass()})
+
+    assert not _admitted(result)
+
+
+@pytest.mark.parametrize("delegation", [True, False])
+@pytest.mark.parametrize("ambient", [
+    {"traps": [decimal.Inexact, decimal.Rounded]},
+    {"prec": 3},
+    {"rounding": decimal.ROUND_UP},
+    {"Emax": 10, "Emin": -10},
+], ids=["traps Inexact", "precision 3", "rounds up", "small exponents"])
+def test_the_callers_decimal_context_never_changes_a_verdict(delegation, ambient):
+    right = {"subtotal": 1.05, "tax_rate": 0.5, "tax": 0.52, "total": 1.57}
+    wrong = {"subtotal": 1.05, "tax_rate": 0.5, "tax": 0.53, "total": 1.58}
+    big = {"subtotal": 10**30, "tax": 1, "total": 10**30}
+    verifier = SchemaVerifier(enable_math_delegation=delegation)
+    with decimal.localcontext(decimal.Context(**ambient)):
+        verdicts = [verifier.verify_ucp_transaction(t) for t in (right, wrong, big)]
+
+    assert [r.developer_fields.get("is_valid") for r in verdicts] == [True, False, False]

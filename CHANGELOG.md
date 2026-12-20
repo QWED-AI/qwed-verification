@@ -186,8 +186,16 @@ link opens from then.
     does: a transaction with `tax_amount` was refused with delegation on
     and its tax unchecked with it off. Its schema declares `tax_amount` as
     it does `tax`: a number, not negative. When a transaction gives both,
-    each is checked against the rate and they must agree: two tax claims
-    that differ are refused with delegation on or off.
+    each is checked against the rate.
+  - **Two tax claims must agree.** With a currency, an object anywhere in
+    the instance that gives `tax` and `tax_amount` as numbers that differ
+    is refused, in `verify` and `verify_ucp_transaction`, with math
+    delegation on or off: a total check reads only one of them.
+  - **The caller's decimal context does not change a verdict.** The money
+    arithmetic runs in a context of its own (exact sums with `Inexact`
+    trapped; the one permitted rounding of a computed tax without it), so
+    an ambient context that traps `Inexact` or has a small precision no
+    longer blocks a valid transaction or rounds a sum.
   - **Totals are added exactly.** The sum is no longer rounded to the
     default 28-digit decimal context, where `10**30 + 1` was read as
     `10**30` (in `verify` with no currency too). A sum too long to add
@@ -213,8 +221,10 @@ link opens from then.
     `{"not": {"properties": {"total": ...}}}` was valid and admitted. Such
     an issue now states a fact about the data: it is always reported, and
     whether a subschema matches is decided by its other issues only.
-    Every branch of `anyOf` is probed, not only up to the first match, so a
-    later branch's check is not skipped.
+    After the first `anyOf` branch that matches, the later branches run
+    only their total and tax checks, so a wrong amount there is still
+    reported, and no other validator (a pattern, a bound) runs on a branch
+    that cannot change the match.
   - **Changed verdicts:** a total or tax that was rounded to match is now
     not valid (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
     `total` 1190); a currency the old table did not list either now has its
