@@ -831,10 +831,19 @@ def test_a_scalar_root_with_a_currency_is_validated_as_usual(root):
 
 def test_the_money_context_inherits_nothing_from_the_default_context(monkeypatch):
     # A changed decimal.DefaultContext must not reach the money arithmetic.
+    from qwed_new.core.schema_verifier import _money_context
+
     monkeypatch.setattr(decimal.DefaultContext, "Emax", 2)
     monkeypatch.setattr(decimal.DefaultContext, "prec", 3)
-    result = _ucp({"subtotal": 1000, "tax_rate": 0.0825, "tax": 82.5, "total": 1082.5})
+    # The patch bites: a context that inherits it cannot add these amounts.
+    with pytest.raises(decimal.Overflow):
+        decimal.Context(prec=400, traps=[decimal.Overflow]).add(Decimal(1000), Decimal("82.5"))
 
+    for exact in (True, False):
+        context = _money_context(exact)
+        assert (context.prec, context.Emax, context.Emin) == (400, 999999, -999999)
+        assert context.traps[decimal.Inexact] is exact
+    result = _ucp({"subtotal": 1000, "tax_rate": 0.0825, "tax": 82.5, "total": 1082.5})
     assert result.developer_fields["is_valid"] is True
 
 
@@ -853,11 +862,16 @@ def test_a_later_anyof_branch_without_items_walks_no_element(monkeypatch):
     assert calls == ["$.anyOf[1]", "$.anyOf[2]"]
 
 
-def test_a_tax_rate_with_no_tax_claimed_computes_nothing(monkeypatch):
-    # subtotal x rate needs more digits than the exact context holds; with
-    # no tax claimed it is never computed, so the transaction is not blocked.
-    transaction = {"subtotal": 10**300, "tax_rate": 0.1234567890123456, "total": 10**300}
-    result = SchemaVerifier(enable_math_delegation=False).verify_ucp_transaction(transaction)
+def test_a_tax_rate_with_no_tax_claimed_computes_nothing():
+    # subtotal x rate needs more digits than the exact context holds, so
+    # computing it fails closed: with a tax claimed the transaction is
+    # BLOCKED. With no tax claimed it is never computed, so it is verified.
+    verifier = SchemaVerifier(enable_math_delegation=False)
+    subtotal = int("7" * 395)  # x a 16-digit rate: more than 400 digits
+    untaxed = {"subtotal": subtotal, "tax_rate": 0.1234567890123456, "total": subtotal}
+    taxed = {**untaxed, "tax": 1, "total": subtotal + 1}
 
+    assert verifier.verify_ucp_transaction(taxed).status is DiagnosticStatus.BLOCKED
+    result = verifier.verify_ucp_transaction(untaxed)
     assert result.status is DiagnosticStatus.VERIFIED
     assert result.developer_fields["is_valid"] is True
