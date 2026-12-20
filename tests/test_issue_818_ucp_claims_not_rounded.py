@@ -1,0 +1,329 @@
+"""#818: SchemaVerifier rounded a claimed tax and total to the currency's
+precision before comparing them, and read every currency it did not list at
+two decimal places, so wrong amounts were VERIFIED, valid and admitted.
+
+Now a claimed amount is never rounded: one finer than the currency's minor
+unit is an ERROR, whatever its JSON type. Only the computed tax (subtotal x
+tax_rate) is rounded, once, half even, and the evidence names that. Totals
+are added exactly. A currency with no known minor unit is UNVERIFIABLE."""
+
+import json
+from decimal import Decimal
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from qwed_new.core.currency_minor_units import (
+    ISO_4217_MINOR_UNITS,
+    MINOR_UNITS,
+    minor_units,
+)
+from qwed_new.core.diagnostics import AdmissionDecision, DiagnosticStatus, admission_decision
+from qwed_new.core.schema_verifier import SchemaVerifier
+
+TOTALS = {
+    "type": "object",
+    "properties": {
+        "subtotal": {"type": "number"},
+        "tax": {"type": "number"},
+        "tax_amount": {"type": "number"},
+        "discount": {"type": "number"},
+        "total": {"type": "number"},
+    },
+}
+
+
+def _ucp(transaction, **kwargs):
+    return SchemaVerifier().verify_ucp_transaction(transaction, **kwargs)
+
+
+def _admitted(result):
+    return admission_decision(result) is AdmissionDecision.ADMIT
+
+
+def _issue_types(result):
+    return {i["type"] for i in result.developer_fields["issues"]}
+
+
+# ------------------------------------------------- the advisory's reproduction
+
+@pytest.mark.parametrize("transaction", [
+    {"subtotal": 10, "tax_rate": 0.1, "tax": 1.004, "total": 11.004, "currency": "KWD"},
+    {"subtotal": 10.000, "tax": 0.004, "total": 10.000, "currency": "KWD"},
+    {"subtotal": 100, "tax_rate": 0.0825, "tax": 8.254, "total": 108.254},
+    {"subtotal": 100, "tax_rate": 0.0825, "tax": 8.25, "total": 108.254},
+    {"subtotal": 100, "tax_rate": 0.08, "tax": 8.4, "total": 108.4, "currency": "JPY"},
+    {"subtotal": 1000, "tax": 190.4, "total": 1190, "currency": "CLP"},
+], ids=["KWD tax 4 fils off", "KWD total 4 fils short", "USD tax below a cent",
+        "USD total below a cent", "JPY tax in tenths of a yen", "CLP tax rounded away"])
+def test_a_wrong_amount_is_not_valid_and_not_admitted(transaction):
+    result = _ucp(transaction)
+
+    assert result.status is DiagnosticStatus.VERIFIED
+    assert result.developer_fields["is_valid"] is False
+    assert result.constraint_id == "schema_verifier.ucp_violation"
+    assert not _admitted(result)
+
+
+@pytest.mark.parametrize("transaction", [
+    {"subtotal": 100, "tax_rate": 0.0825, "tax": 8.25, "total": 108.25},
+    {"subtotal": 10, "tax_rate": 0.1, "tax": 1.0, "total": 11.0, "currency": "KWD"},
+    {"subtotal": 10.000, "tax": 0.004, "total": 10.004, "currency": "KWD"},
+    {"subtotal": 100, "tax_rate": 0.08, "tax": 8, "total": 108, "currency": "JPY"},
+    {"subtotal": 1000, "tax": 190, "total": 1190, "currency": "CLP"},
+    {"subtotal": 1.5, "tax": 0.0001, "total": 1.5001, "currency": "CLF"},
+    {"subtotal": 0.1, "tax": 0.00000001, "total": 0.10000001, "currency": "BTC"},
+], ids=["USD control", "KWD", "KWD fils", "JPY", "CLP", "CLF 4 places", "BTC satoshi"])
+def test_a_right_amount_is_valid_and_admitted(transaction):
+    result = _ucp(transaction)
+
+    assert result.developer_fields["is_valid"] is True, result.developer_fields["issues"]
+    assert _admitted(result)
+
+
+# ------------------------------------------------------ finer than the minor unit
+
+@pytest.mark.parametrize("currency, amount", [
+    ("USD", 0.001), ("USD", 1.005), ("JPY", 0.5), ("JPY", 100.1),
+    ("KWD", 0.0001), ("CLP", 1.5), ("CLF", 0.00001), ("BTC", 1e-9),
+])
+@pytest.mark.parametrize("field", ["subtotal", "tax", "discount", "total"])
+def test_an_amount_finer_than_the_minor_unit_is_an_error_in_any_field(currency, amount, field):
+    # The other amounts are chosen so the sum still holds exactly: only the
+    # minor unit is wrong.
+    transaction = {"subtotal": 10, "tax": 0, "discount": 0, "total": 10, "currency": currency}
+    transaction[field] = amount
+    if field in ("subtotal", "tax"):
+        transaction["total"] = float(Decimal("10") + Decimal(str(amount))) if field == "tax" else amount
+    elif field == "discount":
+        transaction["subtotal"] = float(Decimal("10") + Decimal(str(amount)))
+    else:
+        transaction["subtotal"] = amount
+    result = _ucp(transaction)
+
+    assert result.developer_fields["is_valid"] is False
+    errors = [i for i in result.developer_fields["issues"] if i["type"] == "currency_precision"]
+    assert errors and all(i["severity"] == "ERROR" for i in errors)
+    assert not _admitted(result)
+
+
+@pytest.mark.parametrize("delegation", [True, False])
+def test_the_minor_unit_holds_with_math_delegation_off(delegation):
+    # With delegation off the base check reads no amount; the UCP check does.
+    transaction = {"subtotal": 100, "tax": 8.254, "total": 108.254}
+    result = SchemaVerifier(enable_math_delegation=delegation).verify_ucp_transaction(transaction)
+
+    assert result.developer_fields["is_valid"] is False
+    assert "currency_precision" in _issue_types(result)
+
+
+@pytest.mark.parametrize("currency, amount", [("USD", 100.0), ("JPY", 100.0), ("KWD", 1.10), ("USD", 1e300)])
+def test_an_integer_valued_float_or_trailing_zero_is_in_the_minor_unit(currency, amount):
+    result = _ucp({"subtotal": amount, "tax": 0, "total": amount, "currency": currency})
+
+    assert result.developer_fields["is_valid"] is True
+    assert _admitted(result)
+
+
+@pytest.mark.parametrize("field", ["subtotal", "tax", "discount", "total"])
+def test_a_bool_amount_is_refused(field):
+    transaction = {"subtotal": 1, "tax": 0, "discount": 0, "total": 1}
+    transaction[field] = True
+    result = _ucp(transaction)
+
+    assert result.developer_fields["is_valid"] is False
+    assert not _admitted(result)
+
+
+# ----------------------------------------------- rounding the computed tax once
+
+@pytest.mark.parametrize("currency, subtotal, rate, even, other", [
+    # 1.05 x 0.5 = 0.525: half even gives 0.52, half up 0.53.
+    ("USD", 1.05, 0.5, 0.52, 0.53),
+    # 1.15 x 0.5 = 0.575: half even and half up both give 0.58; half down 0.57.
+    ("USD", 1.15, 0.5, 0.58, 0.57),
+    # 105 x 0.5 = 52.5 yen: half even gives 52, half up 53.
+    ("JPY", 105, 0.5, 52, 53),
+    # 1.001 x 0.5 = 0.5005 dinar: half even gives 0.500, half up 0.501.
+    ("KWD", 1.001, 0.5, 0.5, 0.501),
+])
+def test_a_computed_tax_on_a_tie_is_rounded_half_even(currency, subtotal, rate, even, other):
+    def transaction(tax):
+        total = float(Decimal(str(subtotal)) + Decimal(str(tax)))
+        return {"subtotal": subtotal, "tax_rate": rate, "tax": tax, "total": total, "currency": currency}
+
+    assert _ucp(transaction(even)).developer_fields["is_valid"] is True
+    refused = _ucp(transaction(other))
+    assert refused.developer_fields["is_valid"] is False
+    assert "half even" in " ".join(i["message"] for i in refused.developer_fields["issues"])
+
+
+def test_the_evidence_names_how_the_computed_tax_was_rounded():
+    result = _ucp({"subtotal": 1.05, "tax_rate": 0.5, "tax": 0.52, "total": 1.57})
+
+    evidence = json.loads(result.proof_evidence)
+    assert evidence["tax_rounding"] == "ROUND_HALF_EVEN"
+    assert evidence["currency"] == "USD"
+
+
+@pytest.mark.parametrize("field", ["tax", "tax_amount"])
+def test_verify_with_a_currency_rounds_the_computed_tax_and_not_the_claim(field):
+    verifier = SchemaVerifier()
+    right = {"subtotal": 100, "tax_rate": 0.0825, field: 8.25, "total": 108.25}
+    finer = {"subtotal": 100, "tax_rate": 0.0825, field: 8.254, "total": 108.254}
+
+    assert verifier.verify(right, TOTALS, currency="USD").developer_fields["is_valid"] is True
+    refused = verifier.verify(finer, TOTALS, currency="USD")
+    assert refused.developer_fields["is_valid"] is False
+    assert {"currency_precision", "math_verification_failed"} <= _issue_types(refused)
+
+
+# ----------------------------------------------------------------- the currency
+
+@pytest.mark.parametrize("currency", [
+    "XYZ", "usd", "Usd", "USD ", " USD", "US D", "U_SD", "USD\n", "USD\t", "",
+    "U\u0405D",            # Cyrillic DZE looks like S
+    "\u0423SD",            # Cyrillic U
+    "U\u200bSD",           # zero-width space
+    "USD\u200d",           # zero-width joiner
+    "\uff35\uff33\uff24",  # fullwidth USD: NFKC would make it USD, the check does not
+    "XAU", "XAG", "XDR", "XTS", "XXX", "XBA", "XSU", "XUA",  # ISO with no minor unit
+    "USDD", "US",
+])
+def test_a_currency_with_no_known_minor_unit_is_unverifiable(currency):
+    transaction = {"subtotal": 100, "tax": 0, "total": 100}
+    as_argument = _ucp(transaction, currency=currency)
+    as_declared = _ucp({**transaction, "currency": currency})
+
+    for result in (as_argument, as_declared):
+        assert result.status is DiagnosticStatus.UNVERIFIABLE
+        assert result.proof_ref is None
+        assert result.constraint_id == "schema_verifier.unknown_currency"
+        assert result.developer_fields["currency"] == currency
+        assert not _admitted(result)
+    unverifiable = SchemaVerifier().verify(transaction, TOTALS, currency=currency)
+    assert unverifiable.status is DiagnosticStatus.UNVERIFIABLE
+
+
+@pytest.mark.parametrize("currency", [None, 5, b"USD", ["USD"]])
+def test_a_currency_argument_that_is_not_text_is_unverifiable_for_a_transaction(currency):
+    # It was read at two decimal places.
+    result = _ucp({"subtotal": 100, "tax": 0, "total": 100}, currency=currency)
+
+    assert result.status is DiagnosticStatus.UNVERIFIABLE
+    assert not _admitted(result)
+
+
+def test_a_text_subclass_is_not_matched_as_its_text():
+    class Sneaky(str):
+        def __eq__(self, other):
+            return True
+
+        __hash__ = str.__hash__
+
+    assert minor_units(Sneaky("XYZ")) is None
+    assert _ucp({"subtotal": 1, "tax": 0, "total": 1}, currency=Sneaky("USD")).status is DiagnosticStatus.UNVERIFIABLE
+
+
+def test_the_table_is_iso_4217_with_btc_and_eth_and_cannot_be_widened():
+    assert len(ISO_4217_MINOR_UNITS) == 165
+    assert (MINOR_UNITS["KWD"], MINOR_UNITS["BHD"], MINOR_UNITS["CLP"], MINOR_UNITS["CLF"]) == (3, 3, 0, 4)
+    assert (MINOR_UNITS["BTC"], MINOR_UNITS["ETH"]) == (8, 18)
+    assert not {"XAU", "XTS", "XXX", "XDR"} & set(MINOR_UNITS)
+    assert SchemaVerifier.CURRENCY_PRECISION is MINOR_UNITS
+    with pytest.raises(TypeError):
+        MINOR_UNITS["XYZ"] = 2  # type: ignore[index]
+
+
+@pytest.mark.parametrize("currency, units", sorted(MINOR_UNITS.items()))
+def test_every_listed_currency_admits_its_minor_unit_and_refuses_one_place_finer(currency, units):
+    unit = Decimal(1).scaleb(-units)
+    right = {"subtotal": 1, "tax": unit, "total": 1 + unit, "currency": currency}
+    finer = {"subtotal": 1, "tax": unit / 10, "total": 1 + unit / 10, "currency": currency}
+    # Decimals are not JSON numbers: write them as the floats or ints a
+    # caller sends, where the float spells the same digits.
+    for transaction in (right, finer):
+        for key in ("tax", "total"):
+            value = transaction[key]
+            transaction[key] = int(value) if value == value.to_integral_value() else float(value)
+            assert Decimal(str(transaction[key])) == value or units > 15
+
+    if units > 15:
+        pytest.skip("ETH's 18 places do not round-trip through a float")
+    assert _ucp(right).developer_fields["is_valid"] is True
+    assert _ucp(finer).developer_fields["is_valid"] is False
+
+
+# ----------------------------------------------- exact sums, no 28-digit rounding
+
+@pytest.mark.parametrize("check", ["verify", "ucp"])
+def test_a_large_total_one_unit_off_is_refused(check):
+    # 10**30 + 1 was 10**30 in the default 28-digit context.
+    data = {"subtotal": 10**30, "tax": 1, "total": 10**30}
+    if check == "verify":
+        result = SchemaVerifier().verify(data, TOTALS)
+    else:
+        result = _ucp(data)
+
+    assert result.developer_fields["is_valid"] is False
+    assert not _admitted(result)
+
+
+def test_a_large_total_that_adds_up_is_valid():
+    result = _ucp({"subtotal": 10**30, "tax": 1, "total": 10**30 + 1})
+
+    assert result.developer_fields["is_valid"] is True
+
+
+@pytest.mark.parametrize("check", ["verify", "ucp"])
+def test_a_sum_too_long_to_add_exactly_fails_closed(check):
+    # 10**500 + 1 needs more digits than the money context holds: it is
+    # refused, never rounded to 10**500 and admitted.
+    data = {"subtotal": 10**500, "tax": 1, "total": 10**500}
+    result = SchemaVerifier().verify(data, TOTALS) if check == "verify" else _ucp(data)
+
+    assert result.status is DiagnosticStatus.BLOCKED
+    assert result.constraint_id == "schema_verifier.validation_error"
+    assert not _admitted(result)
+
+
+# ----------------------------------------------------------- property: any claim
+
+_SMALL_UNITS = sorted(c for c, u in MINOR_UNITS.items() if u <= 4)
+
+
+@st.composite
+def _priced(draw):
+    currency = draw(st.sampled_from(_SMALL_UNITS))
+    units = MINOR_UNITS[currency]
+    cents = st.integers(min_value=0, max_value=10**10)
+    subtotal, tax = draw(cents), draw(cents)
+    discount = draw(st.integers(min_value=0, max_value=subtotal))
+    return currency, units, subtotal, tax, discount
+
+
+def _major(minor, units):
+    value = Decimal(minor).scaleb(-units)
+    return int(value) if units == 0 else float(value)
+
+
+@settings(max_examples=150, deadline=None)
+@given(_priced(), st.sampled_from(["right", "unit off", "finer"]), st.integers(min_value=1, max_value=9))
+def test_a_claimed_total_is_admitted_only_when_it_is_the_exact_sum(priced, claim, digit):
+    currency, units, subtotal, tax, discount = priced
+    total = Decimal(subtotal + tax - discount).scaleb(-units)
+    if claim == "unit off":
+        total += Decimal(1).scaleb(-units)
+    elif claim == "finer":
+        total += Decimal(digit).scaleb(-units - 1)
+    transaction = {
+        "subtotal": _major(subtotal, units), "tax": _major(tax, units),
+        "discount": _major(discount, units), "total": float(total), "currency": currency,
+    }
+    if Decimal(str(transaction["total"])) != total:
+        return  # the float does not spell this total; nothing to claim
+    result = _ucp(transaction)
+
+    assert result.developer_fields["is_valid"] is (claim == "right"), (transaction, result.developer_fields["issues"])
+    assert _admitted(result) is (claim == "right")

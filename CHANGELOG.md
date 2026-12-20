@@ -10,9 +10,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Security fixes (advisories)
 
-One advisory, found in the project's own review. It is published on the
-repository Security tab with the release that carries the fix, so its link
-opens from then.
+Two advisories, found in the project's own review. Each is published on
+the repository Security tab with the release that carries the fix, so its
+link opens from then.
 
 - **The LangChain callback's `block_on_failure` blocks
   ([GHSA-fw54-g3rr-hvhm](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-fw54-g3rr-hvhm),
@@ -158,6 +158,45 @@ opens from then.
     the caller's own) get events with the model's text during a run, as
     LangChain's callbacks do.
   - Regression tests: `tests/test_crewai_block_on_failure.py`.
+
+- **`SchemaVerifier` no longer rounds a claimed amount before comparing it
+  ([GHSA-wmqm-r7m7-wqfm](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-wmqm-r7m7-wqfm),
+  low, #818).** `verify_ucp_transaction`, and `verify(..., currency=...)`
+  for `total`, `tax` and `tax_amount`, rounded the claimed tax and total
+  half even to the currency's precision, and only then compared them with
+  the computed values. Every currency outside USD, EUR, GBP, INR, JPY, KRW,
+  BTC and ETH was read at two decimal places. So a wrong tax or total was
+  `VERIFIED`, valid and admitted: below a cent in dollars, and up to 4 fils
+  in Kuwaiti dinars (KWD has three decimal places).
+  - **No claim is rounded.** An amount finer than the currency's minor unit
+    (`subtotal`, `tax`, `tax_amount`, `discount`, `total`) is an `ERROR`,
+    whatever its JSON type; it was a `WARNING`, and only for floats. It
+    holds with `enable_math_delegation=False` too.
+  - **Only the computed tax is rounded,** once: `subtotal x tax_rate` to the
+    minor unit, half even. That is QWED's choice, not the Universal
+    Commerce Protocol's, which leaves rounding to the business. The
+    verdict's evidence names it (`tax_rounding`) whenever a currency is
+    set; with no currency the evidence is as before.
+  - **Totals are added exactly.** The sum is no longer rounded to the
+    default 28-digit decimal context, where `10**30 + 1` was read as
+    `10**30` (in `verify` with no currency too). A sum too long to add
+    exactly is `BLOCKED`, never rounded.
+  - **Every ISO 4217 currency is known** (List One, published 2026-09-17),
+    with BTC and ETH as before. Any other code, including one with no minor
+    unit (XAU, XTS, XXX), one written differently (`usd`, `USD `, a
+    look-alike letter, a zero-width character) or a currency that is not
+    text, is `UNVERIFIABLE` (`schema_verifier.unknown_currency`).
+    `CURRENCY_PRECISION` is that read-only table and is no longer read from
+    an instance or subclass.
+  - **Changed verdicts:** a total or tax that was rounded to match is now
+    not valid (USD `subtotal` 1.005 with `total` 1.00, CLP `tax` 190.4 with
+    `total` 1190); a currency the old table did not list either now has its
+    own minor unit or is `UNVERIFIABLE`.
+  - **Not changed:** item prices are not checked against the minor unit (a
+    unit price can be finer, such as fuel at 3.999), and the input is still
+    QWED's flat format in major units, not a UCP checkout's `totals[]` in
+    minor units; the docstring now says so.
+  - Regression tests: `tests/test_issue_818_ucp_claims_not_rounded.py`.
 
 ### Fixed
 

@@ -292,7 +292,8 @@ TOTALS = {
     "type": "object",
     "properties": {"subtotal": {"type": "number"}, "tax": {"type": "number"}, "total": {"type": "number"}},
 }
-ROUNDS_TO_THE_TOTAL = {"subtotal": 10.0, "tax": 0.004, "total": 10.0}
+# 10.05 x 0.5 is 5.025: 5.02 in cents (half even), and not 5.025 exactly.
+ROUNDS_TO_THE_TOTAL = {"subtotal": 10.05, "tax_rate": 0.5, "tax": 5.02, "total": 15.07}
 ADDS_UP = {"subtotal": 10.0, "tax": 1.0, "total": 11.0}
 DOES_NOT_ADD_UP = {"subtotal": 10.0, "tax": 1.0, "total": 12.0}
 
@@ -325,7 +326,7 @@ def test_strict_flipped_alone_gives_another_proof_ref(data, verdicts):
 
 
 @pytest.mark.parametrize("data, verdicts", [
-    # 10.004 is 10.00 in dollars, and not 10.0 exactly.
+    # The computed tax 5.025 is 5.02 in dollars, and not 5.02 exactly.
     (ROUNDS_TO_THE_TOTAL, (False, True)),
     (ADDS_UP, (True, True)),
     (DOES_NOT_ADD_UP, (False, False)),
@@ -354,10 +355,25 @@ def test_math_delegation_flipped_alone_gives_another_proof_ref(data, verdicts):
 def test_every_combination_of_the_options_has_its_own_proof_ref():
     refs = {
         (strict, currency, delegation): _schema(ADDS_UP, TOTALS, delegation, strict=strict, currency=currency).proof_ref
-        for strict in (True, False) for currency in (None, "USD", "JPY", "usd", "USD ") for delegation in (True, False)
+        for strict in (True, False) for currency in (None, "USD", "JPY", "KWD") for delegation in (True, False)
     }
     assert None not in refs.values()
     assert len(set(refs.values())) == len(refs)
+
+
+@pytest.mark.parametrize("currency", ["usd", "USD ", "XYZ", "XAU", ""])
+def test_a_currency_with_no_known_minor_unit_is_unverifiable(currency):
+    # Such a code was read at two decimal places (#818): it has no proof now.
+    result = _schema(ADDS_UP, TOTALS, currency=currency)
+
+    assert result.status.value == "UNVERIFIABLE"
+    assert result.proof_ref is None
+    assert result.developer_fields == {"constraint_id": "schema_verifier.unknown_currency", "currency": currency}
+
+
+def test_the_evidence_names_how_a_computed_tax_is_rounded():
+    assert _evidence(_schema(ADDS_UP, TOTALS, currency="USD"))["tax_rounding"] == "ROUND_HALF_EVEN"
+    assert "tax_rounding" not in _evidence(_schema(ADDS_UP, TOTALS)), "no currency: nothing is rounded"
 
 
 @pytest.mark.parametrize("value, read_as", [(1, True), ("yes", True), ([0], True), (0, False), ("", False), (None, False)])

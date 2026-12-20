@@ -21,12 +21,13 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
-from decimal import Decimal, ROUND_HALF_EVEN, localcontext
+from decimal import Decimal, Inexact, ROUND_HALF_EVEN, localcontext
 import math
 import re
 import json
 
 from qwed_new.core.diagnostics import DiagnosticResult
+from qwed_new.core.currency_minor_units import MINOR_UNITS, minor_units
 
 from .verification_context import VerificationContextDocument
 
@@ -75,6 +76,7 @@ _CONSTRAINT_ID_SCHEMA_VALID = "schema_verifier.schema_valid"
 _CONSTRAINT_ID_SCHEMA_VIOLATION = "schema_verifier.schema_violation"
 _CONSTRAINT_ID_UCP_VALID = "schema_verifier.ucp_valid"
 _CONSTRAINT_ID_UCP_VIOLATION = "schema_verifier.ucp_violation"
+_CONSTRAINT_ID_UNKNOWN_CURRENCY = "schema_verifier.unknown_currency"
 
 
 def _set_to_sorted_list(o: Any) -> Any:
@@ -147,6 +149,16 @@ def _verified_or_blocked(blocked_message: str, **verified: Any) -> DiagnosticRes
         )
 
 
+def _unknown_currency(currency: str, check: str, **fields: Any) -> DiagnosticResult:
+    """UNVERIFIABLE for a currency whose minor unit is not known: an amount
+    in it cannot be checked, so none is assumed (#818, #538)."""
+    return DiagnosticResult.unverifiable(
+        f"{check} unverifiable: the currency {currency!r} is not an ISO 4217 "
+        "code with a minor unit, so its amounts cannot be checked.",
+        {"constraint_id": _CONSTRAINT_ID_UNKNOWN_CURRENCY, **fields, "currency": currency},
+    )
+
+
 def _assert_string_keys(evidence: Any) -> None:
     """Reject non-string mapping keys anywhere in the proof evidence.
 
@@ -211,10 +223,62 @@ _SIZE_KEYWORDS = frozenset(
 )
 _STRING_KEYWORDS = frozenset({"pattern", "format"})
 
-# Local decimal precision used when quantizing UCP total amounts. Generous so
-# schema-accepted amounts of any magnitude (e.g. 1e300) never raise
-# Decimal.InvalidOperation under the default 28-digit context.
+# Local decimal precision for money arithmetic. Generous so schema-accepted
+# amounts of any magnitude (e.g. 1e300) are added exactly; a sum or product
+# that would still need more digits raises Inexact, and the check fails
+# closed, rather than being rounded to the 28 digits of the default context
+# (#818: 10**30 + 1 was read as 10**30).
 _UCP_TOTAL_PRECISION = 400
+
+# How a computed tax (subtotal x tax_rate) is rounded to the currency's minor
+# unit, once, before it is compared with the claimed tax. It is QWED's choice
+# and is named in each verdict's evidence: UCP sets no rounding mode, it
+# leaves rounding to the business (#818). A claimed amount is never rounded.
+_TAX_ROUNDING = "ROUND_HALF_EVEN"
+
+# Amount fields that must be written in the currency's minor unit when a
+# currency is set: an amount finer than that cannot be paid in it (#818).
+_MONEY_AMOUNT_FIELDS = frozenset({"subtotal", "tax", "tax_amount", "discount", "total"})
+
+
+def _money(value: Any) -> Decimal:
+    """An amount as the exact decimal its JSON text spells."""
+    return Decimal(str(value))
+
+
+def _exact_money(operation: Any) -> Decimal:
+    """Run ``operation`` on Decimals with no rounding: a result that would
+    need rounding raises Inexact, so no check compares a rounded value."""
+    with localcontext() as ctx:
+        ctx.prec = _UCP_TOTAL_PRECISION
+        ctx.traps[Inexact] = True
+        return operation()
+
+
+def _round_computed_tax(amount: Decimal, units: int) -> Decimal:
+    """Round a computed tax once to ``units`` decimal places (_TAX_ROUNDING)."""
+    with localcontext() as ctx:
+        ctx.prec = _UCP_TOTAL_PRECISION
+        return amount.quantize(Decimal(1).scaleb(-units), rounding=ROUND_HALF_EVEN)
+
+
+def _minor_unit_problem(amount: Decimal, units: int) -> Optional[str]:
+    """Why ``amount`` cannot be paid in a currency with ``units`` decimal
+    places, or None when it can. Trailing zeros do not count (100.10 is
+    100.1)."""
+    if not amount.is_finite():
+        return "not a finite amount"
+    # Count the places from the digits, not with normalize(), which rounds
+    # to the context's precision and would hide a long amount's last places.
+    _, digits, exponent = amount.as_tuple()
+    places = -exponent if exponent < 0 else 0
+    end = len(digits)
+    while places > 0 and end > 0 and digits[end - 1] == 0:
+        end -= 1
+        places -= 1
+    if places > units:
+        return f"{places} decimal places"
+    return None
 
 # Max entries in the per-instance schema-shape cache before it is cleared.
 _SHAPE_CACHE_MAX = 128
@@ -257,12 +321,9 @@ class SchemaVerifier:
         "sum", "average", "mean", "computed", "calculated"
     }
     
-    # Currency precision rules
-    CURRENCY_PRECISION = {
-        "USD": 2, "EUR": 2, "GBP": 2, "INR": 2,
-        "JPY": 0, "KRW": 0,  # No decimal places
-        "BTC": 8, "ETH": 18  # Crypto precision
-    }
+    # Decimal places of each currency's minor unit: ISO 4217, plus BTC and
+    # ETH (see currency_minor_units). A code not listed is UNVERIFIABLE.
+    CURRENCY_PRECISION = MINOR_UNITS
     
     def __init__(self, enable_math_delegation: bool = True):
         """
@@ -286,12 +347,18 @@ class SchemaVerifier:
         ``enable_math_delegation`` whether totals are checked at all. Each
         is written as the checks read it: ``strict`` and
         ``enable_math_delegation`` by their truth, and a ``currency`` that is
-        not text as none."""
-        return {
+        not text as none. With a currency, ``tax_rounding`` names how a
+        computed tax was rounded to its minor unit (#818); without one there
+        is no rounding, and the evidence is as it was before."""
+        named = currency if isinstance(currency, str) else None
+        options = {
             "strict": bool(strict),
-            "currency": currency if isinstance(currency, str) else None,
+            "currency": named,
             "enable_math_delegation": self._math_delegation(),
         }
+        if named is not None:
+            options["tax_rounding"] = _TAX_ROUNDING
+        return options
 
     def _math_delegation(self) -> bool:
         """Whether totals are checked: this verdict's one reading of
@@ -316,11 +383,12 @@ class SchemaVerifier:
             data: The JSON data to verify.
             schema: JSON Schema definition.
             strict: If True, fail on additional properties not in schema.
-            currency: When set, inline computed-total math checks quantize
-                to the currency's declared precision (ROUND_HALF_EVEN) so a
-                legitimately currency-rounded total is not rejected. Used by
-                ``verify_ucp_transaction`` to keep the generic total check
-                consistent with the currency-aware UCP check.
+            currency: When set (an ISO 4217 code, or BTC or ETH), each
+                amount field (subtotal, tax, tax_amount, discount, total) must
+                be written in the currency's minor unit, and a computed tax is
+                rounded once to it (half even, named in the evidence). A
+                claimed amount is never rounded. A code that is not listed
+                gives UNVERIFIABLE (#818).
             
         Returns:
             DiagnosticResult with:
@@ -330,6 +398,8 @@ class SchemaVerifier:
               schema cannot be parsed as a schema object.
             - BLOCKED (constraint_id schema_verifier.validation_error) when
               an unexpected error occurs during validation.
+            - UNVERIFIABLE (constraint_id schema_verifier.unknown_currency)
+              when ``currency`` is text that names no listed currency.
             
         Example:
             >>> schema = {"type": "object", "properties": {"name": {"type": "string"}}}
@@ -364,6 +434,9 @@ class SchemaVerifier:
                     "errors": schema_errors,
                 },
             )
+
+        if isinstance(currency, str) and minor_units(currency) is None:
+            return _unknown_currency(currency, "Schema verification")
 
         issues: List[SchemaIssue] = []
         stats = {"paths_checked": 0, "constraints_checked": 0}
@@ -1318,24 +1391,36 @@ class SchemaVerifier:
     ) -> None:
         """
         Check computed fields using inline arithmetic consistency.
-        
-        For fields like 'total', 'tax', etc., verify against
-        related fields using exact Decimal comparison (no float noise).
-        When a currency is supplied, the total is compared at that
-        currency's declared precision with ROUND_HALF_EVEN — the same
-        quantization UCP uses — so a currency-rounded total (e.g. USD
-        subtotal=1.005 with total=1.00) is not rejected by the generic
-        check before the currency-aware one runs.
+
+        For fields like 'total', 'tax', etc., verify against related fields
+        with exact Decimal arithmetic: no float noise, and no rounding to the
+        default context's 28 digits. A claimed amount is never rounded (#818).
+        When a currency is supplied, each amount field must be written in
+        its minor unit, and the computed tax (subtotal x tax_rate) is rounded
+        once to it, half even, before the claimed tax is compared with it.
         """
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             return
-        
+        name = field_name.lower()
+        units = minor_units(currency)
+        if units is not None and name in _MONEY_AMOUNT_FIELDS:
+            stats["constraints_checked"] += 1
+            problem = _minor_unit_problem(_money(value), units)
+            if problem is not None:
+                issues.append(SchemaIssue(
+                    path=path,
+                    issue_type="currency_precision",
+                    expected=f"at most {units} decimal places for {currency}",
+                    actual=problem,
+                    message=f"Amount is finer than the minor unit of {currency}",
+                ))
+
         # Example: total = subtotal + tax - discount
-        if field_name.lower() == "total":
+        if name == "total":
             subtotal = parent_data.get("subtotal")
             tax = parent_data["tax"] if "tax" in parent_data else parent_data.get("tax_amount", 0)
             discount = parent_data.get("discount", 0)
-            
+
             if (
                 subtotal is not None
                 and isinstance(subtotal, (int, float)) and not isinstance(subtotal, bool)
@@ -1343,18 +1428,8 @@ class SchemaVerifier:
                 and isinstance(discount, (int, float)) and not isinstance(discount, bool)
             ):
                 stats["constraints_checked"] += 1
-                expected = (
-                    Decimal(str(subtotal)) + Decimal(str(tax)) - Decimal(str(discount))
-                )
-                actual = Decimal(str(value))
-                
-                # Currency-aware comparisons quantize both operands to the
-                # currency precision (half-even) before comparing. Without a
-                # currency we fall back to exact Decimal comparison.
-                actual = self._quantize_currency_amount(actual, currency)
-                expected = self._quantize_currency_amount(expected, currency)
-                
-                # Exact Decimal comparison; operand scales are preserved in messages.
+                expected = _exact_money(lambda: _money(subtotal) + _money(tax) - _money(discount))
+                actual = _money(value)
                 if actual != expected:
                     issues.append(SchemaIssue(
                         path=path,
@@ -1363,48 +1438,32 @@ class SchemaVerifier:
                         actual=str(actual),
                         message=f"Total mismatch: expected {expected}, got {actual}"
                     ))
-        
+
         # Example: tax = subtotal * tax_rate
-        elif field_name.lower() in ("tax", "tax_amount"):
+        elif name in ("tax", "tax_amount"):
             subtotal = parent_data.get("subtotal")
             tax_rate = parent_data.get("tax_rate")
-            
+
             if (
                 subtotal is not None and tax_rate is not None
                 and isinstance(subtotal, (int, float)) and not isinstance(subtotal, bool)
                 and isinstance(tax_rate, (int, float)) and not isinstance(tax_rate, bool)
             ):
                 stats["constraints_checked"] += 1
-                expected = Decimal(str(subtotal)) * Decimal(str(tax_rate))
-                actual = Decimal(str(value))
-                
-                # Apply the same currency-aware quantization as the total
-                # branch so a legitimately rounded tax (e.g. 7.00 from
-                # 7.00035) is not rejected for a currency payload.
-                actual = self._quantize_currency_amount(actual, currency)
-                expected = self._quantize_currency_amount(expected, currency)
-                
+                expected = _exact_money(lambda: _money(subtotal) * _money(tax_rate))
+                rounded = ""
+                if units is not None:
+                    expected = _round_computed_tax(expected, units)
+                    rounded = f" (subtotal x tax_rate, rounded half even to {units} places)"
+                actual = _money(value)
                 if actual != expected:
                     issues.append(SchemaIssue(
                         path=path,
                         issue_type="math_verification_failed",
                         expected=str(expected),
                         actual=str(actual),
-                        message=f"Tax mismatch: expected {expected}, got {actual}"
+                        message=f"Tax mismatch: expected {expected}{rounded}, got {actual}"
                     ))
-    
-    def _quantize_currency_amount(self, amount: Decimal, currency: Optional[str]) -> Decimal:
-        """Quantize a Decimal amount to the currency's precision using
-        ROUND_HALF_EVEN, matching UCP. Uses ``_ucp_precision`` so unlisted
-        currencies fall back to two decimals exactly as UCP does — without a
-        currency, the amount is returned unchanged (exact comparison)."""
-        if not isinstance(currency, str):
-            return amount
-        precision = self._ucp_precision(currency)
-        quant = Decimal(1).scaleb(-precision)
-        with localcontext() as ctx:
-            ctx.prec = _UCP_TOTAL_PRECISION
-            return amount.quantize(quant, rounding=ROUND_HALF_EVEN)
 
     def _check_ucp_business_rules(
         self,
@@ -1412,17 +1471,14 @@ class SchemaVerifier:
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Run UCP-specific consistency checks (currency precision, computed total).
+        """Run UCP-specific consistency checks (minor units, computed total).
 
-        ``currency`` is the effective currency — already resolved by the caller
-        from the transaction's declared ``currency`` field (or the argument).
+        ``currency`` is the effective currency, already resolved by the caller
+        from the transaction's declared ``currency`` field (or the argument),
+        and known to have a minor unit.
         """
         self._check_ucp_currency_precision(transaction, currency, issues)
         self._check_ucp_computed_total(transaction, currency, issues)
-
-    def _ucp_precision(self, currency: str) -> int:
-        """Resolve currency code to declared decimal precision."""
-        return self.CURRENCY_PRECISION.get(currency, 2) if isinstance(currency, str) else 2
 
     def _check_ucp_currency_precision(
         self,
@@ -1430,26 +1486,24 @@ class SchemaVerifier:
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Appends a WARNING issue when an amount exceeds the currency precision."""
-        precision = self._ucp_precision(currency)
+        """An ERROR for each amount finer than the currency's minor unit,
+        whatever its JSON type: such an amount cannot be paid in it (#818).
+        It also holds when math delegation is off and the base check did
+        not read the amounts."""
+        units = minor_units(currency)
         for field in ["subtotal", "tax", "discount", "total"]:
-            if field in transaction:
-                value = transaction[field]
-                if isinstance(value, float):
-                    # Derive scale from Decimal exponent so scientific notation
-                    # (e.g. 1e-07) and large integral floats (e.g. 1e16) count
-                    # their true decimal places instead of parsing str().
-                    exponent = Decimal(str(value)).normalize().as_tuple().exponent
-                    decimal_places = -exponent if isinstance(exponent, int) and exponent < 0 else 0
-                    if decimal_places > precision:
-                        issues.append({
-                            "path": f"$.{field}",
-                            "type": "currency_precision",
-                            "expected": f"max {precision} decimal places for {currency}",
-                            "actual": f"{decimal_places} decimal places",
-                            "severity": "WARNING",
-                            "message": f"Currency precision exceeded for {currency}"
-                        })
+            value = transaction.get(field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                problem = _minor_unit_problem(_money(value), units)
+                if problem is not None:
+                    issues.append({
+                        "path": f"$.{field}",
+                        "type": "currency_precision",
+                        "expected": f"at most {units} decimal places for {currency}",
+                        "actual": problem,
+                        "severity": "ERROR",
+                        "message": f"Amount is finer than the minor unit of {currency}"
+                    })
 
     def _check_ucp_computed_total(
         self,
@@ -1457,37 +1511,30 @@ class SchemaVerifier:
         currency: str,
         issues: List[Dict[str, Any]]
     ) -> None:
-        """Verify total = subtotal + tax - discount using exact Decimal arithmetic."""
-        precision = self._ucp_precision(currency)
-        quant = Decimal(1).scaleb(-precision)
-        
+        """Verify total = subtotal + tax - discount exactly. Neither side is
+        rounded: each amount is in the currency's minor unit, so their sum
+        is too, and the claimed total must equal it (#818)."""
         subtotal = transaction.get("subtotal", 0)
         tax = transaction.get("tax", 0)
         discount = transaction.get("discount", 0)
         total = transaction.get("total", 0)
-        
-        # Quantize under a local context with a precision generous enough for
-        # schema-accepted amounts (e.g. 1e300), so quantize does not raise
-        # Decimal.InvalidOperation at the default 28-digit context.
-        with localcontext() as ctx:
-            ctx.prec = _UCP_TOTAL_PRECISION
-            expected_total = Decimal(str(subtotal)) + Decimal(str(tax)) - Decimal(str(discount))
-            expected_total = expected_total.quantize(quant, rounding=ROUND_HALF_EVEN)
-            actual = Decimal(str(total)).quantize(quant, rounding=ROUND_HALF_EVEN)
-        
+
+        expected_total = _exact_money(lambda: _money(subtotal) + _money(tax) - _money(discount))
+        actual = _money(total)
+
         if actual != expected_total:
             issues.append({
                 "path": "$.total",
                 "type": "math_verification_failed",
-                "expected": f"{expected_total:.{precision}f}",
-                "actual": f"{actual:.{precision}f}",
+                "expected": str(expected_total),
+                "actual": str(actual),
                 "severity": "ERROR",
                 "message": (
                     f"Total mismatch: {subtotal} + {tax} - {discount} = "
-                    f"{expected_total:.{precision}f}, got {actual:.{precision}f}"
+                    f"{expected_total} {currency}, got {actual}"
                 )
             })
-    
+
     @_reads_its_options_once
     def verify_ucp_transaction(
         self,
@@ -1495,17 +1542,23 @@ class SchemaVerifier:
         currency: str = "USD"
     ) -> DiagnosticResult:
         """
-        Verify a UCP (Unified Commerce Protocol) transaction.
-        
-        UCP-specific validations:
-        1. Currency precision
-        2. Total = Subtotal + Tax - Discount
-        3. All amounts >= 0
-        4. Required fields present
-        
+        Verify a commerce transaction in QWED's flat format: decimal amounts
+        in major units (``subtotal``, ``tax``, ``discount``, ``total``, with
+        a positive ``discount``) and an optional ``tax_rate``. This is not
+        the wire format of a Universal Commerce Protocol checkout, whose
+        amounts are integers in minor units in a ``totals[]`` array.
+
+        Validations:
+        1. Every amount is in the currency's minor unit (ISO 4217): a finer
+           one is an ERROR, whatever its JSON type. No claim is rounded.
+        2. Total = Subtotal + Tax - Discount, exactly.
+        3. Tax = Subtotal x Tax rate, rounded once to the minor unit, half
+           even (QWED's choice, named in the evidence; UCP sets none).
+        4. All amounts >= 0, and required fields present.
+
         Args:
-            transaction: UCP transaction data.
-            currency: Currency code for precision checking.
+            transaction: Transaction data.
+            currency: Currency code, used when the transaction declares none.
             
         Returns:
             DiagnosticResult:
@@ -1514,6 +1567,9 @@ class SchemaVerifier:
               schema + instance evidence.
             - Passed through BLOCKED when the schema itself cannot be parsed
               or validation errors occur.
+            - UNVERIFIABLE (constraint_id schema_verifier.unknown_currency)
+              when the currency is not listed, so no amount is assumed to
+              have two decimal places.
         """
         schema = {
             "type": "object",
@@ -1551,6 +1607,12 @@ class SchemaVerifier:
         effective_currency = (
             declared_currency if isinstance(declared_currency, str) else currency
         )
+        if minor_units(effective_currency) is None:
+            return _unknown_currency(
+                effective_currency,
+                "UCP transaction verification",
+                transaction_type="UCP",
+            )
 
         result = self.verify(transaction, schema, strict=False, currency=effective_currency)
         # Fail closed: pass through BLOCKED results as-is. Every other path
