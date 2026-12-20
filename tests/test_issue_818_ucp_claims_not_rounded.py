@@ -799,17 +799,16 @@ def test_a_later_anyof_branch_is_entered_under_validations_gates(later):
 
 
 def test_the_minor_unit_pass_queues_only_containers(monkeypatch):
-    import qwed_new.core.schema_verifier as module
+    from collections import deque
 
     queued = []
-    real_deque = module.deque
 
-    class Recording(real_deque):
+    class Recording(deque):
         def append(self, item):
             queued.append(item)
             super().append(item)
 
-    monkeypatch.setattr(module, "deque", Recording)
+    monkeypatch.setattr("qwed_new.core.schema_verifier.deque", Recording)
     data = {"rows": list(range(1000)) + [{"total": 1}], "total": 1}
     result = SchemaVerifier().verify(data, {"type": "object"}, currency="USD")
 
