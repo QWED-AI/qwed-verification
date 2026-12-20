@@ -152,10 +152,11 @@ def _verified_or_blocked(blocked_message: str, **verified: Any) -> DiagnosticRes
 def _unknown_currency(currency: str, check: str, **fields: Any) -> DiagnosticResult:
     """UNVERIFIABLE for a currency whose minor unit is not known: an amount
     in it cannot be checked, so none is assumed (#818, #538)."""
+    named = str.__str__(currency) if isinstance(currency, str) else repr(currency)[:64]
     return DiagnosticResult.unverifiable(
-        f"{check} unverifiable: the currency {currency!r} is not an ISO 4217 "
+        f"{check} unverifiable: the currency {named!r} is not an ISO 4217 "
         "code with a minor unit, so its amounts cannot be checked.",
-        {"constraint_id": _CONSTRAINT_ID_UNKNOWN_CURRENCY, **fields, "currency": currency},
+        {"constraint_id": _CONSTRAINT_ID_UNKNOWN_CURRENCY, **fields, "currency": named},
     )
 
 
@@ -239,6 +240,28 @@ _TAX_ROUNDING = "ROUND_HALF_EVEN"
 # Amount fields that must be written in the currency's minor unit when a
 # currency is set: an amount finer than that cannot be paid in it (#818).
 _MONEY_AMOUNT_FIELDS = frozenset({"subtotal", "tax", "tax_amount", "discount", "total"})
+
+# Issues that state a fact about the data's amounts (a wrong total or tax,
+# an amount finer than the currency allows), whichever subschema's property
+# made the check run. They never decide whether a subschema of anyOf, oneOf
+# or not matches, and they are never discarded with a probe: on main a wrong
+# total inside ``not`` or ``oneOf`` made the branch fail, which made the
+# instance valid (#818 review).
+_MONEY_ISSUE_TYPES = frozenset({"math_verification_failed", "currency_precision"})
+
+
+def _is_money_issue(issue: "SchemaIssue") -> bool:
+    return issue.issue_type in _MONEY_ISSUE_TYPES
+
+
+def _schema_errors(issues: List["SchemaIssue"]) -> bool:
+    """Whether ``issues`` hold an ERROR about the schema's shape of the
+    data, so a probed subschema does not match. Amount facts do not count."""
+    return any(i.severity == "ERROR" and not _is_money_issue(i) for i in issues)
+
+
+def _money_issues(issues: List["SchemaIssue"]) -> List["SchemaIssue"]:
+    return [i for i in issues if _is_money_issue(i)]
 
 
 def _money(value: Any) -> Decimal:
@@ -399,7 +422,8 @@ class SchemaVerifier:
             - BLOCKED (constraint_id schema_verifier.validation_error) when
               an unexpected error occurs during validation.
             - UNVERIFIABLE (constraint_id schema_verifier.unknown_currency)
-              when ``currency`` is text that names no listed currency.
+              when ``currency`` is not None and names no listed currency
+              (text that is not a listed code, or a value that is not text).
             
         Example:
             >>> schema = {"type": "object", "properties": {"name": {"type": "string"}}}
@@ -435,7 +459,7 @@ class SchemaVerifier:
                 },
             )
 
-        if isinstance(currency, str) and minor_units(currency) is None:
+        if currency is not None and minor_units(currency) is None:
             return _unknown_currency(currency, "Schema verification")
 
         issues: List[SchemaIssue] = []
@@ -456,7 +480,15 @@ class SchemaVerifier:
         serialized_issues = []
         error_count = 0
         warning_count = 0
+        seen_money = set()
         for i in issues:
+            if _is_money_issue(i):
+                # One amount can be checked by its own property and as an
+                # operand of a total, or in several subschemas: once each.
+                key = (i.path, i.issue_type, i.expected, i.actual)
+                if key in seen_money:
+                    continue
+                seen_money.add(key)
             severity = i.severity
             if severity == "ERROR":
                 error_count += 1
@@ -481,7 +513,7 @@ class SchemaVerifier:
             "is_valid": is_valid,
             "issues": serialized_issues,
             "summary": {
-                "total_issues": len(issues),
+                "total_issues": len(serialized_issues),
                 "errors": error_count,
                 "warnings": warning_count,
                 "paths_checked": stats["paths_checked"],
@@ -873,7 +905,8 @@ class SchemaVerifier:
             sub_issues, probe_stats = self._probe_subschema(
                 data, sub, f"{path}.anyOf[{i}]", strict, currency
             )
-            if not any(iss.severity == "ERROR" for iss in sub_issues):
+            issues.extend(_money_issues(sub_issues))
+            if not _schema_errors(sub_issues):
                 self._merge_stats(stats, probe_stats)
                 return
         self._append_composition_issue(
@@ -895,7 +928,8 @@ class SchemaVerifier:
             sub_issues, probe_stats = self._probe_subschema(
                 data, sub, f"{path}.oneOf[{i}]", strict, currency
             )
-            if not any(iss.severity == "ERROR" for iss in sub_issues):
+            issues.extend(_money_issues(sub_issues))
+            if not _schema_errors(sub_issues):
                 passed += 1
                 winner_stats = probe_stats
         if passed == 1 and winner_stats is not None:
@@ -916,7 +950,8 @@ class SchemaVerifier:
         sub_issues, probe_stats = self._probe_subschema(
             data, not_schema, f"{path}.not", strict, currency
         )
-        if not any(iss.severity == "ERROR" for iss in sub_issues):
+        issues.extend(_money_issues(sub_issues))
+        if not _schema_errors(sub_issues):
             self._append_composition_issue(
                 path, issues, "not_violation", "not subschema to fail", "subschema passed"
             )
@@ -1336,6 +1371,9 @@ class SchemaVerifier:
             if key in properties:
                 self._validate_node(value, properties[key], prop_path, issues, stats, strict, currency)
                 
+                # The minor unit is a currency rule, not math: it holds
+                # with math delegation off too (#818 review).
+                self._check_minor_unit(key, value, prop_path, issues, stats, currency)
                 # Check for math delegation
                 if self._math_delegation() and key.lower() in self.MATH_FIELDS:
                     self._check_math_field(key, value, data, prop_path, issues, stats, currency)
@@ -1403,22 +1441,13 @@ class SchemaVerifier:
             return
         name = field_name.lower()
         units = minor_units(currency)
-        if units is not None and name in _MONEY_AMOUNT_FIELDS:
-            stats["constraints_checked"] += 1
-            problem = _minor_unit_problem(_money(value), units)
-            if problem is not None:
-                issues.append(SchemaIssue(
-                    path=path,
-                    issue_type="currency_precision",
-                    expected=f"at most {units} decimal places for {currency}",
-                    actual=problem,
-                    message=f"Amount is finer than the minor unit of {currency}",
-                ))
+        parent_path = path[: len(path) - len(field_name) - 1]
 
         # Example: total = subtotal + tax - discount
         if name == "total":
             subtotal = parent_data.get("subtotal")
-            tax = parent_data["tax"] if "tax" in parent_data else parent_data.get("tax_amount", 0)
+            tax_key = "tax" if "tax" in parent_data else "tax_amount"
+            tax = parent_data.get(tax_key, 0)
             discount = parent_data.get("discount", 0)
 
             if (
@@ -1428,6 +1457,13 @@ class SchemaVerifier:
                 and isinstance(discount, (int, float)) and not isinstance(discount, bool)
             ):
                 stats["constraints_checked"] += 1
+                # The amounts the sum reads are checked against the minor
+                # unit even when the schema does not declare them.
+                for operand in ("subtotal", tax_key, "discount"):
+                    if operand in parent_data:
+                        self._check_minor_unit(
+                            operand, parent_data[operand], f"{parent_path}.{operand}", issues, stats, currency
+                        )
                 expected = _exact_money(lambda: _money(subtotal) + _money(tax) - _money(discount))
                 actual = _money(value)
                 if actual != expected:
@@ -1450,6 +1486,7 @@ class SchemaVerifier:
                 and isinstance(tax_rate, (int, float)) and not isinstance(tax_rate, bool)
             ):
                 stats["constraints_checked"] += 1
+                self._check_minor_unit("subtotal", subtotal, f"{parent_path}.subtotal", issues, stats, currency)
                 expected = _exact_money(lambda: _money(subtotal) * _money(tax_rate))
                 rounded = ""
                 if units is not None:
@@ -1465,6 +1502,35 @@ class SchemaVerifier:
                         message=f"Tax mismatch: expected {expected}{rounded}, got {actual}"
                     ))
 
+    def _check_minor_unit(
+        self,
+        field_name: str,
+        value: Any,
+        path: str,
+        issues: List[SchemaIssue],
+        stats: Dict[str, int],
+        currency: Optional[str],
+    ) -> None:
+        """An ERROR when an amount field (subtotal, tax, tax_amount, discount,
+        total) written as an int or a float is finer than the currency's
+        minor unit (#818). Nothing to check without a listed currency; a
+        value that is not a number is not read as an amount by any check."""
+        units = minor_units(currency)
+        if units is None or field_name.lower() not in _MONEY_AMOUNT_FIELDS:
+            return
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return
+        stats["constraints_checked"] += 1
+        problem = _minor_unit_problem(_money(value), units)
+        if problem is not None:
+            issues.append(SchemaIssue(
+                path=path,
+                issue_type="currency_precision",
+                expected=f"at most {units} decimal places for {currency}",
+                actual=problem,
+                message=f"Amount is finer than the minor unit of {currency}",
+            ))
+
     def _check_ucp_business_rules(
         self,
         transaction: Dict[str, Any],
@@ -1478,7 +1544,38 @@ class SchemaVerifier:
         and known to have a minor unit.
         """
         self._check_ucp_currency_precision(transaction, currency, issues)
+        self._check_ucp_computed_tax(transaction, currency, issues)
         self._check_ucp_computed_total(transaction, currency, issues)
+
+    def _check_ucp_computed_tax(
+        self,
+        transaction: Dict[str, Any],
+        currency: str,
+        issues: List[Dict[str, Any]]
+    ) -> None:
+        """Verify tax = subtotal x tax_rate, rounded once to the minor unit
+        half even, when the transaction gives a tax rate. It holds with math
+        delegation off, as the total check does (#818 review)."""
+        if "tax" not in transaction or "tax_rate" not in transaction:
+            return
+        subtotal, rate, tax = transaction.get("subtotal"), transaction["tax_rate"], transaction["tax"]
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (subtotal, rate, tax)):
+            return
+        units = minor_units(currency)
+        expected = _round_computed_tax(_exact_money(lambda: _money(subtotal) * _money(rate)), units)
+        actual = _money(tax)
+        if actual != expected:
+            issues.append({
+                "path": "$.tax",
+                "type": "math_verification_failed",
+                "expected": str(expected),
+                "actual": str(actual),
+                "severity": "ERROR",
+                "message": (
+                    f"Tax mismatch: {subtotal} x {rate} = {expected} {currency} "
+                    f"(rounded half even to {units} places), got {actual}"
+                )
+            })
 
     def _check_ucp_currency_precision(
         self,

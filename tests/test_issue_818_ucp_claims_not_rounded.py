@@ -104,7 +104,8 @@ def test_an_amount_finer_than_the_minor_unit_is_an_error_in_any_field(currency, 
 
     assert result.developer_fields["is_valid"] is False
     errors = [i for i in result.developer_fields["issues"] if i["type"] == "currency_precision"]
-    assert errors and all(i["severity"] == "ERROR" for i in errors)
+    assert errors
+    assert {i["severity"] for i in errors} == {"ERROR"}
     assert not _admitted(result)
 
 
@@ -215,6 +216,35 @@ def test_a_currency_argument_that_is_not_text_is_unverifiable_for_a_transaction(
     assert not _admitted(result)
 
 
+@pytest.mark.parametrize("currency", [5, b"USD", ["USD"], True])
+def test_a_currency_argument_that_is_not_text_is_unverifiable_for_verify(currency):
+    # It was read as no currency, so amounts finer than any listed currency
+    # were valid and proved (#818 review).
+    data = {"subtotal": 0.005, "tax": 0.005, "total": 0.01}
+    result = SchemaVerifier().verify(data, TOTALS, currency=currency)
+
+    assert result.status is DiagnosticStatus.UNVERIFIABLE
+    assert result.developer_fields["currency"] == repr(currency)
+    assert not _admitted(result)
+
+
+def test_no_currency_for_verify_is_still_the_exact_comparison():
+    result = SchemaVerifier().verify({"subtotal": 0.005, "tax": 0.005, "total": 0.01}, TOTALS)
+
+    assert result.developer_fields["is_valid"] is True
+
+
+@pytest.mark.parametrize("declared", [None, 5, ["USD"], {"code": "USD"}, True])
+def test_a_transaction_declaring_a_currency_that_is_not_text_is_not_valid(declared):
+    # The argument's currency is used, and the schema refuses the field.
+    result = _ucp({"subtotal": 1, "tax": 0, "total": 1, "currency": declared})
+
+    assert result.status is DiagnosticStatus.VERIFIED
+    assert result.developer_fields["is_valid"] is False
+    assert result.developer_fields["currency"] == "USD"
+    assert not _admitted(result)
+
+
 def test_a_text_subclass_is_not_matched_as_its_text():
     class Sneaky(str):
         def __eq__(self, other):
@@ -238,21 +268,20 @@ def test_the_table_is_iso_4217_with_btc_and_eth_and_cannot_be_widened():
 
 @pytest.mark.parametrize("currency, units", sorted(MINOR_UNITS.items()))
 def test_every_listed_currency_admits_its_minor_unit_and_refuses_one_place_finer(currency, units):
-    unit = Decimal(1).scaleb(-units)
-    right = {"subtotal": 1, "tax": unit, "total": 1 + unit, "currency": currency}
-    finer = {"subtotal": 1, "tax": unit / 10, "total": 1 + unit / 10, "currency": currency}
-    # Decimals are not JSON numbers: write them as the floats or ints a
-    # caller sends, where the float spells the same digits.
-    for transaction in (right, finer):
-        for key in ("tax", "total"):
-            value = transaction[key]
-            transaction[key] = int(value) if value == value.to_integral_value() else float(value)
-            assert Decimal(str(transaction[key])) == value or units > 15
+    # One minor unit, and a tenth of one, as the int or float a caller
+    # sends: 10**-n as a float spells exactly 1e-n, ETH's 18 places included.
+    def amount(places):
+        return 1 if places == 0 else float(f"1e-{places}")
 
-    if units > 15:
-        pytest.skip("ETH's 18 places do not round-trip through a float")
+    for places in (units, units + 1):
+        assert Decimal(str(amount(places))) == Decimal(1).scaleb(-places)
+    right = {"subtotal": 0, "tax": amount(units), "total": amount(units), "currency": currency}
+    finer = {"subtotal": 0, "tax": amount(units + 1), "total": amount(units + 1), "currency": currency}
+
     assert _ucp(right).developer_fields["is_valid"] is True
-    assert _ucp(finer).developer_fields["is_valid"] is False
+    refused = _ucp(finer)
+    assert refused.developer_fields["is_valid"] is False
+    assert "currency_precision" in _issue_types(refused)
 
 
 # ----------------------------------------------- exact sums, no 28-digit rounding
@@ -327,3 +356,122 @@ def test_a_claimed_total_is_admitted_only_when_it_is_the_exact_sum(priced, claim
 
     assert result.developer_fields["is_valid"] is (claim == "right"), (transaction, result.developer_fields["issues"])
     assert _admitted(result) is (claim == "right")
+
+
+# ------------------------------------- amounts and subschema matching (review)
+
+NUMBER = {"type": "number"}
+WRONG_TOTAL = {"subtotal": 1, "tax": 1, "total": 5}
+
+
+@pytest.mark.parametrize("schema", [
+    {"not": {"properties": {"total": NUMBER}}},
+    {"oneOf": [{"properties": {"total": NUMBER}}, {}]},
+    {"anyOf": [{"properties": {"total": NUMBER}}, {}]},
+    {"anyOf": [{"properties": {"total": NUMBER}}]},
+    {"allOf": [{"properties": {"total": NUMBER}}, {"properties": {"total": NUMBER}}]},
+    {"properties": {"inner": {"oneOf": [{"properties": {"total": NUMBER}}, {}]}}},
+    {"not": {"not": {"properties": {"total": NUMBER}}}},
+    {"oneOf": [{"anyOf": [{"properties": {"total": NUMBER}}, {"type": "string"}]}, {"type": "string"}]},
+], ids=["not", "oneOf", "anyOf first", "anyOf only", "allOf", "nested oneOf", "not not", "oneOf of anyOf"])
+@pytest.mark.parametrize("data, currency", [
+    (WRONG_TOTAL, None),
+    ({"total": 0.001}, "USD"),
+    ({"subtotal": 1, "tax_rate": 0.0825, "tax": 0.09, "total": 1.09}, "USD"),
+], ids=["wrong total", "finer than a cent", "wrong tax"])
+def test_an_amount_fact_inside_a_subschema_is_never_discarded(schema, data, currency):
+    # A wrong amount made its branch fail: inside not, oneOf or anyOf that
+    # made the instance valid and admitted (on main for a wrong total; in
+    # this PR's first commit for a precision error).
+    if "inner" in str(schema):
+        data = {"inner": data}
+    if "tax_rate" in str(data):
+        # The tax is checked where the schema declares it.
+        schema = json.loads(json.dumps(schema).replace('"total"', '"tax"'))
+    result = SchemaVerifier().verify(data, schema, currency=currency)
+
+    assert result.developer_fields["is_valid"] is False, result.developer_fields["issues"]
+    types = _issue_types(result)
+    assert types & {"math_verification_failed", "currency_precision"}
+    assert not _admitted(result)
+
+
+@pytest.mark.parametrize("schema, valid", [
+    ({"not": {"properties": {"total": NUMBER}}}, False),
+    ({"not": {"properties": {"total": {"type": "string"}}}}, True),
+    ({"oneOf": [{"properties": {"total": NUMBER}}, {}]}, False),
+    ({"oneOf": [{"properties": {"total": NUMBER}}, {"properties": {"total": {"type": "string"}}}]}, True),
+    ({"anyOf": [{"properties": {"total": {"type": "string"}}}, {"properties": {"total": NUMBER}}]}, True),
+], ids=["not matches", "not refuses", "oneOf two match", "oneOf one matches", "anyOf second"])
+def test_a_right_amount_leaves_subschema_matching_as_it_was(schema, valid):
+    result = SchemaVerifier().verify({"subtotal": 1, "tax": 1, "total": 2}, schema, currency="USD")
+
+    assert result.developer_fields["is_valid"] is valid
+
+
+@pytest.mark.parametrize("data", [
+    {"subtotal": 0.005, "tax": 0.005, "total": 0.01},
+    {"subtotal": 1, "tax_amount": 0.005, "total": 1.005},
+    {"subtotal": 1.005, "discount": 0.005, "total": 1},
+    {"subtotal": 100.004, "tax_rate": 0.1, "tax": 10},
+], ids=["subtotal and tax", "tax_amount", "discount", "tax's subtotal"])
+def test_an_undeclared_amount_that_a_check_reads_is_checked_against_the_minor_unit(data):
+    # Only the checked field was declared: the amounts it reads escaped.
+    field = "tax" if "tax_rate" in data else "total"
+    schema = {"type": "object", "properties": {field: NUMBER}}
+    result = SchemaVerifier().verify(data, schema, currency="USD")
+
+    assert result.developer_fields["is_valid"] is False
+    assert "currency_precision" in _issue_types(result)
+
+
+def test_an_amount_checked_twice_is_reported_once():
+    result = SchemaVerifier().verify({"subtotal": 0.005, "tax": 0, "total": 0.005}, TOTALS, currency="USD")
+    paths = [i["path"] for i in result.developer_fields["issues"] if i["type"] == "currency_precision"]
+
+    assert sorted(paths) == ["$.subtotal", "$.total"]
+    assert result.developer_fields["summary"]["total_issues"] == len(result.developer_fields["issues"])
+
+
+@pytest.mark.parametrize("field", ["subtotal", "tax", "tax_amount", "discount", "total", "Total"])
+def test_verify_checks_the_minor_unit_with_math_delegation_off(field):
+    schema = {"type": "object", "properties": {field: NUMBER}}
+    result = SchemaVerifier(enable_math_delegation=False).verify({field: 0.001}, schema, currency="USD")
+
+    assert result.developer_fields["is_valid"] is False
+    assert "currency_precision" in _issue_types(result)
+
+
+def test_a_wrong_tax_rate_is_refused_with_math_delegation_off():
+    transaction = {"subtotal": 100, "tax_rate": 0.1, "tax": 50, "total": 150}
+    off = SchemaVerifier(enable_math_delegation=False).verify_ucp_transaction(transaction)
+
+    assert off.developer_fields["is_valid"] is False
+    assert any(i["path"] == "$.tax" for i in off.developer_fields["issues"])
+    right = SchemaVerifier(enable_math_delegation=False).verify_ucp_transaction(
+        {"subtotal": 100, "tax_rate": 0.1, "tax": 10, "total": 110})
+    assert right.developer_fields["is_valid"] is True
+
+
+def test_a_numeric_string_is_not_read_as_an_amount():
+    # No check reads a string as an amount, so none is checked against the
+    # minor unit; the schema decides whether a string is allowed.
+    schema = {"type": "object", "properties": {"total": {"type": "string"}}}
+    result = SchemaVerifier().verify({"total": "10.001"}, schema, currency="USD")
+
+    assert "currency_precision" not in _issue_types(result)
+
+
+@pytest.mark.parametrize("amount, problem", [
+    (Decimal("NaN"), "not a finite amount"),
+    (Decimal("Infinity"), "not a finite amount"),
+    (Decimal("1.100"), None),
+    (Decimal("1.1000001"), "7 decimal places"),
+    (Decimal("1E+5"), None),
+    (Decimal("0.000"), None),
+    (Decimal("1" + "0" * 40 + ".001"), "3 decimal places"),
+])
+def test_the_places_of_an_amount_are_counted_from_its_digits(amount, problem):
+    from qwed_new.core.schema_verifier import _minor_unit_problem
+
+    assert _minor_unit_problem(amount, 2) == problem

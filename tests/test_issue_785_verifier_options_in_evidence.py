@@ -386,13 +386,15 @@ def test_strict_is_named_by_its_truth_as_the_check_reads_it(value, read_as):
 
 
 @pytest.mark.parametrize("value", [5, 0, True, ["USD"], {"code": "USD"}, b"USD"])
-def test_a_currency_that_is_not_text_is_none_as_the_check_reads_it(value):
+def test_a_currency_that_is_not_text_is_unverifiable(value):
+    # It was read as no currency (#785); a caller who passes one asked for
+    # its amounts to be checked in it, which cannot be done (#818 review).
     result = _schema(ROUNDS_TO_THE_TOTAL, TOTALS, currency=value)
 
-    assert result.status.value == "VERIFIED"
-    assert _evidence(result)["currency"] is None
-    assert result.proof_ref == _schema(ROUNDS_TO_THE_TOTAL, TOTALS).proof_ref
-    assert result.developer_fields["is_valid"] is False, "no currency: the exact comparison"
+    assert result.status.value == "UNVERIFIABLE"
+    assert result.proof_ref is None
+    assert result.developer_fields["constraint_id"] == "schema_verifier.unknown_currency"
+    assert result.developer_fields["currency"] == repr(value)
 
 
 @pytest.mark.parametrize("value, read_as", [(1, True), ("on", True), (0, False), (None, False), ("", False)])
