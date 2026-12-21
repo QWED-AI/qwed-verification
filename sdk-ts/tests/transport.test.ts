@@ -18,11 +18,15 @@ import {
     transportIsProtected,
 } from '../src';
 
-/** A fetch that answers every request and records where each went. */
-function recordingFetch() {
+/**
+ * A fetch that answers every request and records where each went. Like a
+ * browser's, it reads the URL against `page`, the page it runs on (Node's
+ * fetch has no page, so only an absolute URL reaches it).
+ */
+function recordingFetch(page = 'http://app.example/page/') {
     const requests: { url: URL; init?: RequestInit }[] = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-        requests.push({ url: new URL(url), init });
+        requests.push({ url: new URL(url, page), init });
         return new Response(JSON.stringify({ status: 'healthy' }), { status: 200 });
     });
     return requests;
@@ -64,7 +68,10 @@ afterEach(() => {
 // needed here.
 const PROTECTED = [
     'https://qwed.example.com', 'https://qwed.example.com:8443/base/', 'https://10.0.0.5', 'HTTPS://QWED.EXAMPLE.COM',
-    `https://user:pass${'@'}qwed.example.com`, 'https:qwed.example.com',
+    `https://user:pass${'@'}qwed.example.com`, 'https:qwed.example.com', 'http:localhost:8000', 'http:127.0.0.1',
+    // A scheme with no //, or one /, or backslashes: an absolute URL with no
+    // base, a path on the page's host to a browser's fetch if sent as it is.
+    'HTTP:localhost:8000', 'http:/localhost:8000', 'https:/qwed.example.com', 'http:\\\\localhost:8000',
     'http://localhost:8000', 'http://localhost', 'http://localhost/', 'http://LOCALHOST:8000', 'HTTP://localhost:8000',
     'http://LocalHost:8000/api', 'http://127.0.0.1:8000', 'http://127.5.5.5:9000', 'http://127.255.255.255',
     'http://[::1]:8000', 'http://[0:0:0:0:0:0:0:1]:8000', 'http://127.1:8000', 'http://2130706433', 'http://0x7f.1',
@@ -81,6 +88,7 @@ const PROTECTED = [
 // Refused: plain http to any host that is not this machine, however it is
 // written, and any URL that is not https or http with a host.
 const PLAIN_HTTP_ELSEWHERE = [
+    'http:qwed.example.com', 'http:/qwed.example.com', 'http:localhost%2Eevil',
     'http://qwed.example.com', 'http://qwed:8000', 'http://10.0.0.5:8000', 'http://192.168.1.10', `http://${'0.0.0'}.0:8000`,
     'http://[fe80::1]:8000', 'http://[::ffff:127.0.0.1]:8000', 'http://[::]:8000', 'http://localhost.evil.example',
     'http://evil-localhost', 'http://localhost-evil', 'http://localhostevil.example', 'http://127.0.0.1.evil.example',
@@ -162,16 +170,36 @@ describe('transportIsProtected (#829)', () => {
 });
 
 describe('the client (#829)', () => {
-    it.each(PROTECTED)('is made for %j, and its requests go where was checked', async (baseUrl) => {
-        const requests = recordingFetch();
-        const client = new QWEDClient({ apiKey: 'secret-key', baseUrl });
+    it.each(PROTECTED)('is made for %j, and its requests go where was checked, on any page', async (baseUrl) => {
+        // The host the check reads; the request must go there, whatever page
+        // a browser reads the URL against (http:x is a path on an http page).
+        const checked = new URL(baseUrl.trim()).host;
+        for (const page of ['http://app.example/page/', 'https://app.example/page/']) {
+            const requests = recordingFetch(page);
+            const client = new QWEDClient({ apiKey: 'secret-key', baseUrl });
 
-        await client.health();
+            await client.health();
 
-        expect(requests).toHaveLength(1);
-        const { url, init } = requests[0];
-        expect(url.protocol === 'https:' || (url.protocol === 'http:' && isThisMachine(url))).toBe(true);
-        expect(init?.redirect).toBe('manual');
+            expect(requests).toHaveLength(1);
+            const { url, init } = requests[0];
+            expect(url.host).toBe(checked);
+            expect(url.protocol === 'https:' || (url.protocol === 'http:' && isThisMachine(url))).toBe(true);
+            expect(init?.redirect).toBe('manual');
+        }
+    });
+
+    it('fetches the keys from the URL it checked, on any page', async () => {
+        for (const page of ['http://app.example/page/', 'https://app.example/page/']) {
+            for (const baseUrl of ['http:localhost:8000', 'https:qwed.example.com']) {
+                const requests = recordingFetch(page);
+                const client = new QWEDClient({ apiKey: 'secret-key', baseUrl });
+
+                await client.getJwks(true).catch(() => undefined);
+
+                expect(requests.map(({ url }) => url.host)).toEqual([new URL(baseUrl).host]);
+                expect(requests[0].url.pathname).toBe('/.well-known/jwks.json');
+            }
+        }
     });
 
     it('trims the spaces around baseUrl, and checks what it keeps', async () => {

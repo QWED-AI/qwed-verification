@@ -323,7 +323,9 @@ const client = new QWEDClient({
 loopback address). Any other, such as `http://qwed.example.com`, would send
 the API key and every query in clear text, so the client throws
 `InsecureTransportError` when it is made, before any request (#829). The
-URL is read as `fetch` reads it, so the host checked is the host asked.
+URL is read as `fetch` reads it, so the host checked is the host asked, and
+each request is sent to the URL checked, written out in full, so a browser
+does not read a URL such as `http:localhost:8000` against the page.
 Where the network to the server is trusted (a private or container
 network), pass `allowInsecureHttp: true`. It opens `http://` only; other
 schemes are still refused. The attestation keys are still never fetched

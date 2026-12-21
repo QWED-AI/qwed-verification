@@ -98,14 +98,20 @@ export class InsecureTransportError extends QWEDError {
 /** The statuses fetch follows as a redirect (Fetch standard, "redirect status"). */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** Throw unless what the client sends to `baseUrl` is protected on the way (#829). */
-function requireProtectedTransport(baseUrl: string, allowInsecureHttp: unknown): void {
+/**
+ * `baseUrl` written out in full (`URL.href`), the URL to send; throw unless
+ * what the client sends to it is protected on the way (#829). The check reads
+ * the URL with no base, so it is sent as that absolute URL: a browser's fetch
+ * reads a string against the page, and would take `http:localhost:8000` as a
+ * path on the page's own host.
+ */
+function protectedHref(baseUrl: string, allowInsecureHttp: unknown): string {
     if (allowInsecureHttp !== undefined && typeof allowInsecureHttp !== 'boolean') {
         // A truthy "false" must not turn the check off.
         throw new TypeError(`allowInsecureHttp must be true or false, not ${typeof allowInsecureHttp}`);
     }
     if (transportIsProtected(baseUrl, allowInsecureHttp === true)) {
-        return;
+        return new URL(baseUrl).href;
     }
     const origin = originOf(baseUrl);
     if (!transportIsProtected(baseUrl, true) || origin === undefined) {
@@ -155,7 +161,7 @@ export class QWEDClient {
         this.baseUrl = (options.baseUrl || 'http://localhost:8000').trim().replace(/\/$/, '');
         // The URL every request is made from (#829): checked as it is kept,
         // before any request, and each request's URL again (request()).
-        requireProtectedTransport(this.baseUrl, options.allowInsecureHttp);
+        protectedHref(this.baseUrl, options.allowInsecureHttp);
         this.allowInsecureHttp = options.allowInsecureHttp === true;
         this.timeout = options.timeout || 30000;
         this.headers = {
@@ -208,7 +214,8 @@ export class QWEDClient {
     private async fetchJwks(): Promise<Jwks> {
         // Not over plain http from another machine (#735): no request is
         // made, and no option turns this off. Such a client must pin its keys (jwks).
-        const refusal = keyFetchRefusal(`${this.baseUrl}${JWKS_PATH}`);
+        const jwksUrl = `${this.baseUrl}${JWKS_PATH}`;
+        const refusal = keyFetchRefusal(jwksUrl);
         if (refusal !== undefined) {
             throw new QWEDError(refusal, 'QWED-ATTEST-002');
         }
@@ -217,7 +224,8 @@ export class QWEDClient {
         try {
             // No redirects: one from an allowed server could lead to plain
             // http on another machine.
-            const response = await fetch(`${this.baseUrl}${JWKS_PATH}`, { signal: controller.signal, redirect: 'error' });
+            // The URL checked, written out in full, as request() sends it.
+            const response = await fetch(new URL(jwksUrl).href, { signal: controller.signal, redirect: 'error' });
             if (!response.ok) {
                 throw new QWEDError('Attestation keys unavailable', 'QWED-ATTEST-001', response.status);
             }
@@ -335,11 +343,11 @@ export class QWEDClient {
         body?: unknown,
         extraHeaders?: Record<string, string>
     ): Promise<T> {
-        const url = `${this.baseUrl}${endpoint}`;
-        // The URL asked, checked as fetch reads it (#829): the API key goes
-        // nowhere that was not checked, even if baseUrl was changed after
-        // the client was made (JavaScript does not keep it private).
-        requireProtectedTransport(url, this.allowInsecureHttp);
+        // The URL asked, checked, and sent as the absolute URL checked
+        // (#829): the API key goes nowhere that was not checked, even if
+        // baseUrl was changed after the client was made (JavaScript does not
+        // keep it private), and a browser does not read it against the page.
+        const url = protectedHref(`${this.baseUrl}${endpoint}`, this.allowInsecureHttp);
 
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), this.timeout);
