@@ -126,8 +126,9 @@ def test_an_action_that_stops_early_sets_no_verdict(output_file, monkeypatch, in
         monkeypatch.delenv(f"INPUT_{name}", raising=False)
     for name, value in inputs.items():
         monkeypatch.setenv(f"INPUT_{name}", value)
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as stopped:
         entry.main()
+    assert stopped.value.code == 1
     assert VERDICT_OUTPUTS & set(_parse_github_output(_read(output_file))) == set()
 
 
@@ -137,8 +138,9 @@ def test_a_result_that_fails_the_step_still_sets_the_verdict(output_file, monkey
     monkeypatch.setenv("INPUT_PATHS", "unsafe.py")
     monkeypatch.setenv("INPUT_OUTPUT_FORMAT", "text")
     monkeypatch.delenv("INPUT_FAIL_ON_FINDINGS", raising=False)
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as stopped:
         entry.main()
+    assert stopped.value.code == 1
     outputs = _parse_github_output(_read(output_file))
     assert VERDICT_OUTPUTS <= set(outputs)
     assert outputs["admission"] == "DENY"
