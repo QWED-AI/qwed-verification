@@ -109,6 +109,7 @@ def test_the_descriptions_and_the_readme_say_a_consumer_denies_it():
     assert "unsigned v1.0" in section
     assert "`DENY`" in section
     assert "reaches a result" in section
+    assert "reaches a result" in ACTION["outputs"]["verdict"]["description"]
 
 
 VERDICT_OUTPUTS = {"verdict", "admission", "proof_ref"}

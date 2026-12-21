@@ -62,7 +62,7 @@ outputs:
   verified:
     description: 'True only when the result is admitted (admission ADMIT). Always false for verify-process, whose keyword check does not verify the reasoning'
   explanation:
-    description: 'Detailed proof or error explanation'
+    description: 'verify: the explanation the server gave for its result'
   findings_count:
     description: 'Number of security issues found (for scan modes)'
   files_scanned:
@@ -74,7 +74,7 @@ outputs:
   sarif_file:
     description: 'Path to SARIF output file (if output_format=sarif)'
   verdict:
-    description: 'VERIFIED, UNVERIFIABLE or BLOCKED, for every action'
+    description: 'VERIFIED, UNVERIFIABLE or BLOCKED. Set by every action that reaches a result, even when the result then fails the step; not by one that stops on a missing input or an error'
   admission:
     description: 'ADMIT or DENY: whether the Action admits the result (verified is true only with ADMIT). fail_on_findings decides whether a result that is not admitted fails the step; verify-process always reports DENY and fails the step only on a missing IRAC step or milestone. It is not a signed result to pass on; see verification_context'
   proof_ref:
