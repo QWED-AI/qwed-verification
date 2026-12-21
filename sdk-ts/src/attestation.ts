@@ -98,6 +98,7 @@ function requireVersionAtLeast(signedVersion: unknown, minimum: string): void {
  * nothing, unless the server is this machine ("localhost" or a loopback
  * address). The URL is read as `fetch` reads it, so the host checked is the
  * host asked. A URL that cannot be read, or of another scheme, is refused.
+ * It takes what transportIsProtected takes: a string, or a URL of this realm.
  */
 export function keyFetchRefusal(baseUrl: unknown): string | undefined {
     // Plain http to another machine is never allowed here, whatever the
@@ -116,6 +117,11 @@ export function keyFetchRefusal(baseUrl: unknown): string | undefined {
  * the URL has. A URL that cannot be read, or of any other scheme, is not.
  * `allowPlainHttp` (the literal `true` only) also takes plain http to any
  * host: the caller says the network between is trusted.
+ *
+ * `baseUrl` is a string, or a `URL` made with this realm's `URL`. Any other
+ * value is refused, not turned into text: a `String` object, an object with
+ * its own `toString`, and a `URL` made in another realm (a `node:vm`
+ * context, an iframe) too. Pass such a URL's string (`url.href`).
  */
 export function transportIsProtected(baseUrl: unknown, allowPlainHttp = false): boolean {
     if (typeof baseUrl !== 'string' && !(baseUrl instanceof URL)) {

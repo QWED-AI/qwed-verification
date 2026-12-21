@@ -34,7 +34,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     attestation keys in the clear: to verify attestations it must be given
     them pinned (`jwks`), and without them `getJwks()` and
     `verifyAttestation()` reject, as before. A server that answers with a
-    redirect is now an error.
+    redirect is now an error. `keyFetchRefusal` read any value as text;
+    it now takes, as `transportIsProtected` does, only a string or a `URL`
+    of the SDK's own realm, and refuses any other value, such as a `URL`
+    made in another realm: pass its `href`.
   - Regression tests: `sdk-ts/tests/transport.test.ts`.
 
 ## [18.0.0] - 2026-12-20

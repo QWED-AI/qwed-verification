@@ -6,6 +6,7 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { runInNewContext } from 'node:vm';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -111,6 +112,38 @@ describe('transportIsProtected (#829)', () => {
     it.each([[undefined], [null], [8000], [{}], [['http://localhost']]])('refuses a URL that is not one: %j', (baseUrl) => {
         expect(transportIsProtected(baseUrl)).toBe(false);
         expect(transportIsProtected(baseUrl, true)).toBe(false);
+    });
+
+    it('takes a URL of this realm, and refuses one of another realm or a value that only reads as one', () => {
+        const here = new URL('https://qwed.example.com');
+        // A URL made in another realm (a node:vm context, which has no URL of
+        // its own, so it gets one): it reads as a URL, but is not this realm's.
+        const elsewhere = runInNewContext(`
+            class URL {
+                constructor(href) { this.href = href; }
+                toString() { return this.href; }
+                get [Symbol.toStringTag]() { return 'URL'; }
+            }
+            new URL('https://qwed.example.com');
+        `) as unknown;
+        const lookalikes: unknown[] = [
+            elsewhere,
+            new String('https://qwed.example.com'),
+            { toString: () => 'https://qwed.example.com' },
+            { href: 'https://qwed.example.com' },
+        ];
+
+        expect(transportIsProtected(here)).toBe(true);
+        expect(keyFetchRefusal(here)).toBeUndefined();
+        expect(elsewhere instanceof URL).toBe(false);
+        for (const value of lookalikes) {
+            expect(transportIsProtected(value)).toBe(false);
+            expect(transportIsProtected(value, true)).toBe(false);
+            expect(keyFetchRefusal(value)).toMatch(/plain http/);
+        }
+        // Its string is taken.
+        expect(transportIsProtected((elsewhere as URL).href)).toBe(true);
+        expect(keyFetchRefusal((elsewhere as URL).href)).toBeUndefined();
     });
 
     it.each([['true'], [1], ['yes'], [{}]])('takes only the literal true as the opt-in: %j', (allow) => {
