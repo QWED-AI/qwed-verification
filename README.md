@@ -232,6 +232,8 @@ A passing scan means no known dangerous pattern was found, not that the code is 
 
 With `output_format: sarif` the action writes `qwed-results.sarif`; add [`github/codeql-action/upload-sarif`](https://github.com/github/codeql-action) to show the findings in the Security tab. The `verify` action calls a QWED API and needs `api_key` and a reachable server.
 
+Every action sets the `verdict`, `admission` and `proof_ref` outputs; `action.yml` lists them all. `admission` is the result for the workflow step, which `fail_on_findings` acts on. With `output_format: json` or `verification-context` the action also writes a `verification_context` output. That document is unsigned v1.0: the action has no issuer key, so a consumer following the [QWED Security integration contract](docs/integration/qwed-security.md) treats it as `DENY`, whatever its admission. Do not pass it on as an admitted result. A signed Action result would be a separate feature.
+
 [QWED Security](https://github.com/marketplace/qwed-security) is a separate GitHub App built on QWED that checks pull requests.
 
 ## Dashboard
