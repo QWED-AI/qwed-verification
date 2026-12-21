@@ -101,7 +101,7 @@ function requireVersionAtLeast(signedVersion: unknown, minimum: string): void {
  */
 export function keyFetchRefusal(baseUrl: unknown): string | undefined {
     // Plain http to another machine is never allowed here, whatever the
-    // client's allowInsecureHttp says: such a client pins its keys.
+    // client's allowInsecureHttp says: such a client must pin its keys (jwks).
     return transportIsProtected(baseUrl)
         ? undefined
         : 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';

@@ -204,7 +204,7 @@ export class QWEDClient {
 
     private async fetchJwks(): Promise<Jwks> {
         // Not over plain http from another machine (#735): no request is
-        // made, and no option turns this off. Such a client pins its keys.
+        // made, and no option turns this off. Such a client must pin its keys (jwks).
         const refusal = keyFetchRefusal(`${this.baseUrl}${JWKS_PATH}`);
         if (refusal !== undefined) {
             throw new QWEDError(refusal, 'QWED-ATTEST-002');

@@ -31,8 +31,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     moves to https, or passes `allowInsecureHttp: true` (only `true` or
     `false`; anything else throws `TypeError`) where the network to the
     server is trusted. That client still does not fetch the server's
-    attestation keys in the clear; it pins them (`jwks`), as before. A
-    server that answers with a redirect is now an error.
+    attestation keys in the clear: to verify attestations it must be given
+    them pinned (`jwks`), and without them `getJwks()` and
+    `verifyAttestation()` reject, as before. A server that answers with a
+    redirect is now an error.
   - Regression tests: `sdk-ts/tests/transport.test.ts`.
 
 ## [18.0.0] - 2026-12-20
