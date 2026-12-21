@@ -352,12 +352,24 @@ export class QWEDClient {
                 signal: controller.signal,
                 // No redirects (#829): fetch would send the API key, and a
                 // POST body, on to wherever one points, plain http to
-                // another machine included. The Python SDK does not follow
-                // them either.
-                redirect: 'error',
+                // another machine included. 'manual' hands back the redirect
+                // itself, so the error below can say what happened. The
+                // Python SDK does not follow them either.
+                redirect: 'manual',
             });
 
             clearTimeout(timeoutId);
+
+            // A redirect is answered here, not followed: a 3xx, or in a
+            // browser an opaque redirect (status 0). Nothing was sent on.
+            if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+                throw new QWEDError(
+                    'the server answered with a redirect, which the client does not follow: '
+                    + 'the API key would go wherever it points. Set baseUrl to the server itself',
+                    'QWED-TRANSPORT-002',
+                    response.status || undefined,
+                );
+            }
 
             if (!response.ok) {
                 const errorData = await response.json().catch(() => ({})) as {

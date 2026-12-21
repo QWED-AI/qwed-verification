@@ -282,6 +282,12 @@ try {
 }
 ```
 
+`new QWEDClient(...)` itself throws `InsecureTransportError` (a
+`QWEDError`, code `QWED-TRANSPORT-001`) for a `baseUrl` that would send the
+API key in clear text to another machine; see [Configuration](#configuration).
+A request to a server that answers with a redirect throws `QWEDError` with
+code `QWED-TRANSPORT-002`: the client does not follow it.
+
 ## Types
 
 All types are exported and fully documented:
@@ -323,7 +329,8 @@ schemes are still refused. The attestation keys are still never fetched
 over plain http from another machine, so to verify attestations such a
 client must be given them pinned as `jwks`: without it, `getJwks()` and
 `verifyAttestation()` reject. The client does not follow redirects, which
-could take the key elsewhere.
+could take the key elsewhere: a server that answers with one is an error
+(`QWEDError`, code `QWED-TRANSPORT-002`), and nothing is sent on.
 
 ## Building from source
 

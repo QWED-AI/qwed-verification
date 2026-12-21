@@ -42,6 +42,16 @@ async function close(server: Server): Promise<void> {
     await new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
+/** A fetch that answers every request with `response`, and counts the calls. */
+function answeringFetch(response: Partial<Response>) {
+    const calls: RequestInit[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+        calls.push(init ?? {});
+        return { ok: false, headers: new Headers(), json: async () => ({}), ...response } as Response;
+    });
+    return calls;
+}
+
 afterEach(() => {
     vi.unstubAllGlobals();
 });
@@ -161,7 +171,7 @@ describe('the client (#829)', () => {
         expect(requests).toHaveLength(1);
         const { url, init } = requests[0];
         expect(url.protocol === 'https:' || (url.protocol === 'http:' && isThisMachine(url))).toBe(true);
-        expect(init?.redirect).toBe('error');
+        expect(init?.redirect).toBe('manual');
     });
 
     it('trims the spaces around baseUrl, and checks what it keeps', async () => {
@@ -260,6 +270,24 @@ describe('the client (#829)', () => {
         expect(requests).toEqual([]);
     });
 
+    it.each([
+        ['a 308 to plain http elsewhere', { status: 308, type: 'basic', headers: new Headers({ location: 'http://evil.example/x' }) }, 308],
+        ['a 302', { status: 302, type: 'basic' }, 302],
+        // What a browser hands back for redirect: 'manual'.
+        ['an opaque redirect (browser)', { status: 0, type: 'opaqueredirect' }, undefined],
+    ] as const)('stops at %s and says it was a redirect', async (_name, response, statusCode) => {
+        const calls = answeringFetch(response as Partial<Response>);
+        const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: 'https://qwed.example.com' });
+
+        await expect(client.verifyMath('2 + 2 = 4')).rejects.toMatchObject({
+            code: 'QWED-TRANSPORT-002',
+            statusCode,
+            message: expect.stringMatching(/redirect/),
+        });
+        // One request, to the server asked; nothing sent on.
+        expect(calls.map((init) => init.redirect)).toEqual(['manual']);
+    });
+
     it('does not follow a redirect with the API key', async () => {
         // Real fetch and two real servers: the first sends every request on
         // to the second with a 307, which keeps the method and the body.
@@ -283,9 +311,10 @@ describe('the client (#829)', () => {
             reached.length = 0;
 
             const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: base });
+            const redirected = { code: 'QWED-TRANSPORT-002', statusCode: 307, message: expect.stringMatching(/redirect/) };
 
-            await expect(client.health()).rejects.toBeInstanceOf(QWEDError);
-            await expect(client.verifyMath('2 + 2 = 4')).rejects.toBeInstanceOf(QWEDError);
+            await expect(client.health()).rejects.toMatchObject(redirected);
+            await expect(client.verifyMath('2 + 2 = 4')).rejects.toMatchObject(redirected);
             expect(reached).toEqual([]);
         } finally {
             await close(redirector);
