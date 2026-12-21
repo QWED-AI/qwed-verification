@@ -318,10 +318,12 @@ the API key and every query in clear text, so the client throws
 `InsecureTransportError` when it is made, before any request (#829). The
 URL is read as `fetch` reads it, so the host checked is the host asked.
 Where the network to the server is trusted (a private or container
-network), pass `allowInsecureHttp: true`; the attestation keys are still
-never fetched over plain http from another machine, so such a client pins
-them (`jwks`). The client does not follow redirects, which could take the
-key elsewhere.
+network), pass `allowInsecureHttp: true`. It opens `http://` only; other
+schemes are still refused. The attestation keys are still never fetched
+over plain http from another machine, so to verify attestations such a
+client must be given them pinned as `jwks`: without it, `getJwks()` and
+`verifyAttestation()` reject. The client does not follow redirects, which
+could take the key elsewhere.
 
 ## Building from source
 

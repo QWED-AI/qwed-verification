@@ -4,6 +4,9 @@
  * rule as the Python SDK (#816) and as the key fetch (#735).
  */
 
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -26,6 +29,16 @@ function recordingFetch() {
 
 function isThisMachine(url: URL): boolean {
     return url.hostname === 'localhost' || url.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
+}
+
+/** Starts a server on this machine and returns its origin. */
+async function listen(server: Server): Promise<string> {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+async function close(server: Server): Promise<void> {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
 afterEach(() => {
@@ -215,17 +228,35 @@ describe('the client (#829)', () => {
     });
 
     it('does not follow a redirect with the API key', async () => {
-        const calls: RequestInit[] = [];
-        vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
-            calls.push(init ?? {});
-            // What fetch does with redirect: 'error' on a 3xx.
-            if (init?.redirect === 'error') throw new TypeError('fetch failed: unexpected redirect');
-            return new Response(JSON.stringify({ status: 'healthy' }), { status: 200 });
+        // Real fetch and two real servers: the first sends every request on
+        // to the second with a 307, which keeps the method and the body.
+        const reached: string[] = [];
+        const elsewhere = createServer((req, res) => {
+            reached.push(`${req.method} ${req.url} ${req.headers['x-api-key'] ?? '-'}`);
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ status: 'healthy' }));
         });
-        const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: 'https://qwed.example.com' });
+        const redirector = createServer((req, res) => {
+            res.writeHead(307, { location: `${elsewhereUrl}${req.url}` });
+            res.end();
+        });
+        const elsewhereUrl = await listen(elsewhere);
+        const base = await listen(redirector);
+        try {
+            // The servers redirect: fetch left to follow takes the key along.
+            const followed = await fetch(`${base}/health`, { headers: { 'X-API-Key': 'secret-key' } });
+            expect(followed.status).toBe(200);
+            expect(reached).toEqual(['GET /health secret-key']);
+            reached.length = 0;
 
-        await expect(client.health()).rejects.toBeInstanceOf(QWEDError);
-        await expect(client.verifyMath('2 + 2 = 4')).rejects.toBeInstanceOf(QWEDError);
-        expect(calls.map((init) => init.redirect)).toEqual(['error', 'error']);
+            const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: base });
+
+            await expect(client.health()).rejects.toBeInstanceOf(QWEDError);
+            await expect(client.verifyMath('2 + 2 = 4')).rejects.toBeInstanceOf(QWEDError);
+            expect(reached).toEqual([]);
+        } finally {
+            await close(redirector);
+            await close(elsewhere);
+        }
     });
 });

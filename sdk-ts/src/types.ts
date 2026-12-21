@@ -352,16 +352,19 @@ export interface QWEDClientOptions {
     apiKey: string;
     /**
      * The QWED server, by default `http://localhost:8000`. An `https://`
-     * URL, or `http://` to this machine (`localhost`, a loopback address):
-     * any other throws `InsecureTransportError` when the client is made
-     * (#829), unless `allowInsecureHttp`.
+     * URL, or `http://` to this machine (`localhost`, a loopback address).
+     * `http://` to another machine throws `InsecureTransportError` when the
+     * client is made (#829), unless `allowInsecureHttp`; any other URL, such
+     * as another scheme or one with no host, always throws.
      */
     baseUrl?: string;
     /**
      * Send the API key and every query over plain http to another machine,
      * in clear text (#829). Only where the network to the server is trusted,
-     * such as a private or container network. The attestation keys are
-     * still never fetched over it: such a client pins them (`jwks`).
+     * such as a private or container network. Only `http://` is opened:
+     * other schemes are still refused. The attestation keys are still never
+     * fetched over it, so to verify attestations pass them pinned as `jwks`;
+     * without `jwks`, `getJwks()` and `verifyAttestation()` reject.
      */
     allowInsecureHttp?: boolean;
     timeout?: number;
