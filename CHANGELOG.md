@@ -18,7 +18,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   `output_format` lists `verification-context`. The descriptions and the
   README say that the `verification_context` document is unsigned v1.0, so
   a consumer following the QWED Security integration contract treats it as
-  `DENY`, and that `admission` is the result for the workflow step. The
+  `DENY`, and what `admission` and `fail_on_findings` each decide. The
   document's `verifier_version`, which `proof_ref` commits to, and the
   SARIF tool version are now the package version rather than a fixed
   "3.1.0" and "3.0.0", so documents from two releases can be told apart;

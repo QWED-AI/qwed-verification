@@ -76,7 +76,7 @@ outputs:
   verdict:
     description: 'VERIFIED, UNVERIFIABLE or BLOCKED, for every action'
   admission:
-    description: 'ADMIT or DENY: the result for this workflow step, which fail_on_findings acts on (verified is true only with ADMIT). It is not a signed result to pass on; see verification_context'
+    description: 'ADMIT or DENY: whether the Action admits the result (verified is true only with ADMIT). fail_on_findings decides whether a result that is not admitted fails the step; verify-process always reports DENY and fails the step only on a missing IRAC step or milestone. It is not a signed result to pass on; see verification_context'
   proof_ref:
     description: 'A sha256 commitment to a VERIFIED result, empty otherwise. Anyone can compute one, so it does not show who issued the result'
   verification_context:

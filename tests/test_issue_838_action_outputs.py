@@ -38,9 +38,9 @@ def _written_outputs():
     for node in ast.walk(ast.parse(SOURCE)):
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "set_output":
             first = node.args[0]
-            assert isinstance(first, ast.Constant) and isinstance(first.value, str), (
-                f"set_output at line {node.lineno} takes a name that is not a literal"
-            )
+            literal = f"set_output at line {node.lineno} takes a name that is not a literal"
+            assert isinstance(first, ast.Constant), literal
+            assert isinstance(first.value, str), literal
             names.add(first.value)
     return names
 
@@ -99,12 +99,16 @@ def test_the_descriptions_and_the_readme_say_a_consumer_denies_it():
     assert "unsigned v1.0" in description
     assert "DENY" in description
     assert "docs/integration/qwed-security.md" in description
-    assert "workflow step" in ACTION["outputs"]["admission"]["description"]
+    admission = ACTION["outputs"]["admission"]["description"]
+    # fail_on_findings decides the exit status; verify-process is the exception.
+    assert "fail_on_findings decides" in admission
+    assert "verify-process always reports DENY" in admission
     section = README[README.index("## GitHub Action"):]
     section = section[:section.index("\n## ", 1)]
     assert "`verification_context`" in section
     assert "unsigned v1.0" in section
     assert "`DENY`" in section
+    assert "runs to the end" in section
 
 
 def test_the_verifier_version_is_the_release(clean_scan):
