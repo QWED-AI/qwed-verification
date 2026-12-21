@@ -9,6 +9,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **GitHub Action: declared outputs, and the release as the verifier
+  version (#838).** `action.yml` now declares every output the Action
+  writes: `verdict`, `admission`, `proof_ref` and `verification_context`,
+  and `irac_score`, `process_rate` and `findings` from `verify-process`.
+  `output_format` lists `verification-context`. The descriptions and the
+  README say that the `verification_context` document is unsigned v1.0, so
+  a consumer following the QWED Security integration contract treats it as
+  `DENY`, and what `admission` and `fail_on_findings` each decide. The
+  document's `verifier_version`, which `proof_ref` commits to, and the
+  SARIF tool version are now the package version rather than a fixed
+  "3.1.0" and "3.0.0", so documents from two releases can be told apart;
+  the log banners no longer say "v3.0". A clean scan's `proof_ref` changes
+  with the release. `docs/THREAT_MODEL.md` §6.2 names the risk of passing
+  the document on as an admitted result.
+
 ## [18.0.0] - 2026-12-20
 
 A major release. It fixes two advisories found in the project's own review.

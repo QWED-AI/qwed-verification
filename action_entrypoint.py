@@ -1,5 +1,5 @@
 """
-QWED Action Entrypoint v3.0
+QWED Action Entrypoint
 
 Supports:
 - verify: Single LLM output verification (math, logic, code, sql, shell)
@@ -25,6 +25,7 @@ except ImportError:
 
 # QWED SDK imports - only guards (no heavy dependencies)
 sys.path.insert(0, "/app")
+from qwed_new import __version__ as QWED_VERSION
 from qwed_sdk.guards.system_guard import SystemGuard
 from qwed_sdk.guards.config_guard import ConfigGuard
 from qwed_new.guards.process_guard import ProcessVerifier
@@ -255,7 +256,7 @@ def action_scan_secrets():
     paths = get_env("PATHS")
     output_format = get_env("OUTPUT_FORMAT", "text")
 
-    print("🔐 QWED Secret Scanner v3.0")
+    print("🔐 QWED Secret Scanner")
     print(f"   Scanning: {paths or CONFIG_FILE_PATTERNS}")
 
     guard = ConfigGuard()
@@ -320,7 +321,7 @@ def action_scan_code():
     paths = get_env("PATHS")
     output_format = get_env("OUTPUT_FORMAT", "text")
 
-    print("🛡️  QWED Code Scanner v3.0")
+    print("🛡️  QWED Code Scanner")
     print(f"   Scanning: {paths or CODE_PATTERNS}")
 
     files, errors = expand_paths(paths, CODE_PATTERNS, (".py",))
@@ -547,7 +548,7 @@ def action_verify_shell():
     paths = get_env("PATHS")
     output_format = get_env("OUTPUT_FORMAT", "text")
 
-    print("💻 QWED Shell Linter v3.0")
+    print("💻 QWED Shell Linter")
     print(f"   Scanning: {paths or SHELL_PATTERNS}")
 
     guard = SystemGuard()
@@ -604,7 +605,7 @@ def action_verify_process():
         print("❌ Error: 'llm_output' is required for verify-process mode.")
         sys.exit(1)
         
-    print("🧠 QWED Process Integrity Verifier v3.0")
+    print("🧠 QWED Process Integrity Verifier")
     verifier = ProcessVerifier()
     
     # Check IRAC Structure
@@ -758,7 +759,7 @@ def generate_sarif(findings: list, scan_type: str, warnings: list | None = None)
             "tool": {
                 "driver": {
                     "name": "QWED Protocol",
-                    "version": "3.0.0",
+                    "version": QWED_VERSION,
                     "informationUri": "https://github.com/QWED-AI/qwed-verification",
                     "rules": [
                         {
@@ -821,6 +822,9 @@ def _build_verification_context(
     if paths:
         configuration["paths"] = paths
 
+    # The Action has no issuer key, so this is an unsigned v1.0 document
+    # (spec v1.1 section 2). A consumer following the QWED Security
+    # integration contract treats it as DENY, whatever its admission (#838).
     return {
         "spec_version": "1.0",
         "object": {
@@ -833,7 +837,9 @@ def _build_verification_context(
             },
             "proof": {
                 "verifier": "QWED Action",
-                "verifier_version": "3.1.0",
+                # The release, so documents from two releases can be told
+                # apart; proof_ref commits to it.
+                "verifier_version": QWED_VERSION,
                 "configuration": configuration,
                 "theory_scope": f"QWED {scan_type} verification",
                 "trusted_dependencies": ("qwed-verification",),
@@ -890,7 +896,7 @@ def main():
     _stop_workflow_commands()
 
     print("=" * 50)
-    print("  🔬 QWED Protocol v3.0 - GitHub Action")
+    print(f"  🔬 QWED Protocol {QWED_VERSION} - GitHub Action")
     print("  https://github.com/QWED-AI/qwed-verification")
     print("=" * 50)
     
