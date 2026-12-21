@@ -23,7 +23,8 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   SARIF tool version are now the package version rather than a fixed
   "3.1.0" and "3.0.0", so documents from two releases can be told apart;
   the log banners no longer say "v3.0". A clean scan's `proof_ref` changes
-  with the release.
+  with the release. `docs/THREAT_MODEL.md` §6.2 names the risk of passing
+  the document on as an admitted result.
 
 ## [18.0.0] - 2026-12-20
 
