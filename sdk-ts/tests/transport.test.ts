@@ -275,6 +275,9 @@ describe('the client (#829)', () => {
         ['a 302', { status: 302, type: 'basic' }, 302],
         // What a browser hands back for redirect: 'manual'.
         ['an opaque redirect (browser)', { status: 0, type: 'opaqueredirect' }, undefined],
+        ['a 301', { status: 301, type: 'basic' }, 301],
+        ['a 303', { status: 303, type: 'basic' }, 303],
+        ['a 307', { status: 307, type: 'basic' }, 307],
     ] as const)('stops at %s and says it was a redirect', async (_name, response, statusCode) => {
         const calls = answeringFetch(response as Partial<Response>);
         const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: 'https://qwed.example.com' });
@@ -286,6 +289,23 @@ describe('the client (#829)', () => {
         });
         // One request, to the server asked; nothing sent on.
         expect(calls.map((init) => init.redirect)).toEqual(['manual']);
+    });
+
+    it.each([[300], [304], [305], [399]])('reports a %i, which is not a redirect, as an HTTP error', async (status) => {
+        const calls = answeringFetch({ status, type: 'basic' });
+        const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: 'https://qwed.example.com' });
+
+        await expect(client.health()).rejects.toMatchObject({ code: `HTTP-${status}`, statusCode: status });
+        expect(calls).toHaveLength(1);
+    });
+
+    it('lets go of a redirect body before it throws', async () => {
+        const cancel = vi.fn(async () => undefined);
+        answeringFetch({ status: 302, type: 'basic', body: { cancel } as unknown as ReadableStream });
+        const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: 'https://qwed.example.com' });
+
+        await expect(client.health()).rejects.toMatchObject({ code: 'QWED-TRANSPORT-002' });
+        expect(cancel).toHaveBeenCalledTimes(1);
     });
 
     it('does not follow a redirect with the API key', async () => {

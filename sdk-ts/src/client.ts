@@ -95,6 +95,9 @@ export class InsecureTransportError extends QWEDError {
     }
 }
 
+/** The statuses fetch follows as a redirect (Fetch standard, "redirect status"). */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 /** Throw unless what the client sends to `baseUrl` is protected on the way (#829). */
 function requireProtectedTransport(baseUrl: string, allowInsecureHttp: unknown): void {
     if (allowInsecureHttp !== undefined && typeof allowInsecureHttp !== 'boolean') {
@@ -360,9 +363,12 @@ export class QWEDClient {
 
             clearTimeout(timeoutId);
 
-            // A redirect is answered here, not followed: a 3xx, or in a
-            // browser an opaque redirect (status 0). Nothing was sent on.
-            if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+            // A redirect is answered here, not followed: one of the statuses
+            // fetch follows, or in a browser an opaque redirect (status 0).
+            // Nothing was sent on. Its body is let go, so the connection is
+            // not held. Any other 3xx is not a redirect: it is an error below.
+            if (response.type === 'opaqueredirect' || REDIRECT_STATUSES.has(response.status)) {
+                await response.body?.cancel().catch(() => undefined);
                 throw new QWEDError(
                     'the server answered with a redirect, which the client does not follow: '
                     + 'the API key would go wherever it points. Set baseUrl to the server itself',

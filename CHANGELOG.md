@@ -26,8 +26,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   client was made sends nothing. The error names only the URL's scheme,
   host and port. Requests no longer follow redirects, which could take the
   key and a POST body elsewhere; the Python SDK does not follow them
-  either. A redirect throws `QWEDError` with code `QWED-TRANSPORT-002`,
-  and nothing is sent on. The spaces around `baseUrl` are trimmed.
+  either. An API request answered with a redirect (301, 302, 303, 307 or
+  308) throws `QWEDError` with code `QWED-TRANSPORT-002`, and nothing is
+  sent on; a redirect on the attestation key fetch is, as before, a key
+  fetch failure (`QWED-ATTEST-001`). The spaces around `baseUrl` are
+  trimmed.
   - **Upgrading:** a client of a remote server over plain http either
     moves to https, or passes `allowInsecureHttp: true` (only `true` or
     `false`; anything else throws `TypeError`) where the network to the
