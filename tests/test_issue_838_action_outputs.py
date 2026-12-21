@@ -108,7 +108,39 @@ def test_the_descriptions_and_the_readme_say_a_consumer_denies_it():
     assert "`verification_context`" in section
     assert "unsigned v1.0" in section
     assert "`DENY`" in section
-    assert "runs to the end" in section
+    assert "reaches a result" in section
+
+
+VERDICT_OUTPUTS = {"verdict", "admission", "proof_ref"}
+
+
+@pytest.mark.parametrize("inputs", [
+    {"ACTION": "verify", "ENGINE": "math"},             # no query
+    {"ACTION": "verify", "ENGINE": "code"},             # no llm_output
+    {"ACTION": "verify-process"},                       # no llm_output
+    {"ACTION": "no-such-action"},
+])
+def test_an_action_that_stops_early_sets_no_verdict(output_file, monkeypatch, inputs):  # noqa: F811
+    for name in ("QUERY", "LLM_OUTPUT", "PATHS"):
+        monkeypatch.delenv(f"INPUT_{name}", raising=False)
+    for name, value in inputs.items():
+        monkeypatch.setenv(f"INPUT_{name}", value)
+    with pytest.raises(SystemExit):
+        entry.main()
+    assert VERDICT_OUTPUTS & set(_parse_github_output(_read(output_file))) == set()
+
+
+def test_a_result_that_fails_the_step_still_sets_the_verdict(output_file, monkeypatch):  # noqa: F811
+    (Path.cwd() / "unsafe.py").write_text("import os\nos.system('id')\n", encoding="utf-8")
+    monkeypatch.setenv("INPUT_ACTION", "scan-code")
+    monkeypatch.setenv("INPUT_PATHS", "unsafe.py")
+    monkeypatch.setenv("INPUT_OUTPUT_FORMAT", "text")
+    monkeypatch.delenv("INPUT_FAIL_ON_FINDINGS", raising=False)
+    with pytest.raises(SystemExit):
+        entry.main()
+    outputs = _parse_github_output(_read(output_file))
+    assert VERDICT_OUTPUTS <= set(outputs)
+    assert outputs["admission"] == "DENY"
 
 
 def test_the_verifier_version_is_the_release(clean_scan):
