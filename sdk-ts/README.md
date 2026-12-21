@@ -287,7 +287,7 @@ try {
 API key in clear text to another machine; see [Configuration](#configuration).
 An API request answered with a redirect throws `QWEDError` with code
 `QWED-TRANSPORT-002`: the client does not follow it. A redirect on the
-attestation key fetch is `QWED-ATTEST-001`, as any key fetch failure is.
+attestation key fetch is a key fetch failure, `QWED-ATTEST-001`.
 
 ## Types
 
