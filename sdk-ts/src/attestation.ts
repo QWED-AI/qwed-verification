@@ -98,25 +98,102 @@ function requireVersionAtLeast(signedVersion: unknown, minimum: string): void {
  * nothing, unless the server is this machine ("localhost" or a loopback
  * address). The URL is read as `fetch` reads it, so the host checked is the
  * host asked. A URL that cannot be read, or of another scheme, is refused.
+ * It takes what transportIsProtected takes: a string, or a URL of this realm.
  */
 export function keyFetchRefusal(baseUrl: unknown): string | undefined {
-    const refusal = 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';
-    let url: URL;
-    try {
-        url = new URL(String(baseUrl));
-    } catch {
-        return refusal;
-    }
-    if (url.protocol === 'https:' && url.hostname !== '') {
-        return undefined;
-    }
-    if (url.protocol === 'http:' && isThisMachine(url.hostname)) {
-        return undefined;
-    }
-    return refusal;
+    // Plain http to another machine is never allowed here, whatever the
+    // client's allowInsecureHttp says: such a client must pin its keys (jwks).
+    return transportIsProtected(baseUrl)
+        ? undefined
+        : 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';
 }
 
-/** Whether `hostname`, as URL gives it, is "localhost" or a loopback address. */
+/** The hosts of two pages transportIsProtected reads a URL against; they only need to differ. */
+const PAGE_HOSTS = ['one.invalid', 'two.invalid'];
+
+/**
+ * Whether what is sent to `baseUrl` cannot be read or changed on the way:
+ * https to a host, or plain http to this machine ("localhost" or a loopback
+ * address). The rule of the client's requests (#829) and of its key fetch
+ * (#735). The URL is read as `fetch` reads it (WHATWG URL), so the host
+ * checked is the host asked, whatever userinfo, case, tabs or numeric form
+ * the URL has. A URL that cannot be read, or of any other scheme, is not.
+ * `allowPlainHttp` (the literal `true` only) also takes plain http to any
+ * host: the caller says the network between is trusted.
+ *
+ * `baseUrl` is a string, or a `URL` made with this realm's `URL`. Any other
+ * value is refused, not turned into text: a `String` object, an object with
+ * its own `toString` (a `URL` given one, or of a subclass, included), and a
+ * `URL` made in another realm (a `node:vm` context, an iframe) too. Pass such
+ * a URL's string (`url.href`).
+ *
+ * A string that a browser would read differently on some page is refused as
+ * well: with a scheme and no `//`, `https:host` is the server `host` read
+ * alone, but a path on the page's own server read on an https page.
+ */
+export function transportIsProtected(baseUrl: unknown, allowPlainHttp = false): boolean {
+    let url: URL;
+    try {
+        const text = typeof baseUrl === 'string' ? baseUrl : hrefOf(baseUrl);
+        if (text === undefined) {
+            return false;
+        }
+        url = new URL(text);
+        // Read on pages of its own scheme, the only kind that changes it. Read
+        // against a page it keeps that page's host, and one text cannot name
+        // both hosts: with one page alone, "https:page.invalid/.." would pass.
+        if (PAGE_HOSTS.some((host) => new URL(text, `${url.protocol}//${host}/`).href !== url.href)) {
+            return false;
+        }
+    } catch {
+        return false;
+    }
+    if (url.hostname === '') {
+        return false;
+    }
+    if (url.protocol === 'https:') {
+        return true;
+    }
+    return url.protocol === 'http:' && (allowPlainHttp === true || isThisMachine(url.hostname));
+}
+
+/**
+ * What a `URL` of this realm holds, read by the platform's own getter, or
+ * undefined for any other value. One whose `href` or text can say something
+ * else (a subclass, a property of its own) is not taken: the check would read
+ * one address and the caller's request another.
+ */
+function hrefOf(value: unknown): string | undefined {
+    if (!(value instanceof URL) || Object.getPrototypeOf(value) !== URL.prototype) {
+        return undefined;
+    }
+    if (['href', 'toString', Symbol.toPrimitive].some((key) => Object.getOwnPropertyDescriptor(value, key))) {
+        return undefined;
+    }
+    // Throws for an object that only has URL's prototype, and for a Proxy.
+    return Object.getOwnPropertyDescriptor(URL.prototype, 'href')?.get?.call(value) as string | undefined;
+}
+
+/**
+ * The scheme, host and port of `baseUrl`, to name it in an error: never its
+ * userinfo, path or query, which may carry a credential and are likely to
+ * be logged. Undefined if it cannot be read.
+ */
+export function originOf(baseUrl: unknown): string | undefined {
+    try {
+        const url = new URL(String(baseUrl));
+        return `${url.protocol}//${url.host}`;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Whether `hostname`, as URL gives it, is "localhost" or a loopback address
+ * (127.0.0.0/8, ::1). The IPv4-mapped form ([::ffff:127.0.0.1]) and
+ * "localhost." with a trailing dot are refused on purpose: they add nothing a
+ * caller cannot write as "localhost", and are left out so the list stays short.
+ */
 function isThisMachine(hostname: string): boolean {
     return hostname === 'localhost' || hostname === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
 }

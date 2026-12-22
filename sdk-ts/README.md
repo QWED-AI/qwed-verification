@@ -282,6 +282,13 @@ try {
 }
 ```
 
+`new QWEDClient(...)` itself throws `InsecureTransportError` (a
+`QWEDError`, code `QWED-TRANSPORT-001`) for a `baseUrl` that would send the
+API key in clear text to another machine; see [Configuration](#configuration).
+An API request answered with a redirect throws `QWEDError` with code
+`QWED-TRANSPORT-002`: the client does not follow it. A redirect on the
+attestation key fetch is a key fetch failure, `QWED-ATTEST-001`.
+
 ## Types
 
 All types are exported and fully documented:
@@ -311,6 +318,26 @@ const client = new QWEDClient({
   },
 });
 ```
+
+`baseUrl` is an `https://` URL, or `http://` to this machine (`localhost`, a
+loopback address). Any other, such as `http://qwed.example.com`, would send
+the API key and every query in clear text, so the client throws
+`InsecureTransportError` when it is made, before any request (#829). The
+URL is read as `fetch` reads it, so the host checked is the host asked, and
+each request is sent to the URL checked. Write it in full, with `//`: a
+browser reads `/qwed` against the page it is on, and `https:host` too when
+that page is https, so both are refused. For a path on the page's own
+server, pass `new URL('/qwed', location.href).href`.
+Where the network to the server is trusted (a private or container
+network), pass `allowInsecureHttp: true`. It opens `http://` only; other
+schemes are still refused. The attestation keys are still never fetched
+over plain http from another machine, so to verify attestations such a
+client must be given them pinned as `jwks`: without it, `getJwks()` and
+`verifyAttestation()` reject. The client does not follow redirects, which
+could take the key elsewhere, and nothing is sent on: an API request
+answered with a redirect throws `QWEDError` with code `QWED-TRANSPORT-002`,
+and a redirect on the attestation key fetch is a key fetch failure
+(`QWED-ATTEST-001`).
 
 ## Building from source
 

@@ -22,6 +22,8 @@ import {
     DEFAULT_ISSUER,
     JWKS_PATH,
     keyFetchRefusal,
+    originOf,
+    transportIsProtected,
     Jwks,
     KeyMismatchError,
     checkAdmission,
@@ -80,6 +82,51 @@ export class QWEDRateLimitError extends QWEDError {
     }
 }
 
+/**
+ * `baseUrl` would carry the API key, and every query, in clear text to
+ * another machine: plain http to a host that is not this one (#829). Thrown
+ * when the client is made, before any request. Use https, or pass
+ * `allowInsecureHttp: true` where the network between is trusted.
+ */
+export class InsecureTransportError extends QWEDError {
+    constructor(message: string) {
+        super(message, 'QWED-TRANSPORT-001');
+        this.name = 'InsecureTransportError';
+    }
+}
+
+/** The statuses fetch follows as a redirect (Fetch standard, "redirect status"). */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * `baseUrl` written out in full (`URL.href`), the URL to send; throw unless
+ * what the client sends to it is protected on the way (#829). A URL that a
+ * browser's fetch can read against the page (`https:host`, `/path`) is
+ * refused, and the URL checked is the one sent.
+ */
+function protectedHref(baseUrl: string, allowInsecureHttp: unknown): string {
+    if (allowInsecureHttp !== undefined && typeof allowInsecureHttp !== 'boolean') {
+        // A truthy "false" must not turn the check off.
+        throw new TypeError(`allowInsecureHttp must be true or false, not ${typeof allowInsecureHttp}`);
+    }
+    if (transportIsProtected(baseUrl, allowInsecureHttp === true)) {
+        return new URL(baseUrl).href;
+    }
+    const origin = originOf(baseUrl);
+    if (!transportIsProtected(baseUrl, true) || origin === undefined) {
+        // Not plain http either: the opt-in would not help, so it is not named.
+        throw new InsecureTransportError(
+            'baseUrl must be an https:// URL, or http:// to this machine, written in full with // and a host; '
+            + 'got one that is not',
+        );
+    }
+    throw new InsecureTransportError(
+        `baseUrl ${JSON.stringify(origin)} would send the API key and every query in clear text: `
+        + 'plain http is used only to this machine (localhost, a loopback address). Use https, or '
+        + 'pass allowInsecureHttp: true if the network to the server is trusted',
+    );
+}
+
 // ============================================================================
 // Client Implementation
 // ============================================================================
@@ -96,6 +143,8 @@ export class QWEDClient {
     private jwksFetch?: Promise<Jwks>;
     /** Keys the caller pinned (#735): used in place of fetched ones, always. */
     private pinnedJwks?: Jwks;
+    /** The caller's word that plain http to the server is safe (#829). */
+    private allowInsecureHttp: boolean;
 
     constructor(options: QWEDClientOptions) {
         if (options.jwks !== undefined) {
@@ -109,7 +158,11 @@ export class QWEDClient {
             this.pinnedJwks = JSON.parse(JSON.stringify(options.jwks)) as Jwks;
         }
         this.apiKey = options.apiKey;
-        this.baseUrl = (options.baseUrl || 'http://localhost:8000').replace(/\/$/, '');
+        this.baseUrl = (options.baseUrl || 'http://localhost:8000').trim().replace(/\/$/, '');
+        // The URL every request is made from (#829): checked as it is kept,
+        // before any request, and each request's URL again (request()).
+        protectedHref(this.baseUrl, options.allowInsecureHttp);
+        this.allowInsecureHttp = options.allowInsecureHttp === true;
         this.timeout = options.timeout || 30000;
         this.headers = {
             'Content-Type': 'application/json',
@@ -160,8 +213,9 @@ export class QWEDClient {
 
     private async fetchJwks(): Promise<Jwks> {
         // Not over plain http from another machine (#735): no request is
-        // made, and no option turns this off. Such a client pins its keys.
-        const refusal = keyFetchRefusal(this.baseUrl);
+        // made, and no option turns this off. Such a client must pin its keys (jwks).
+        const jwksUrl = `${this.baseUrl}${JWKS_PATH}`;
+        const refusal = keyFetchRefusal(jwksUrl);
         if (refusal !== undefined) {
             throw new QWEDError(refusal, 'QWED-ATTEST-002');
         }
@@ -170,7 +224,8 @@ export class QWEDClient {
         try {
             // No redirects: one from an allowed server could lead to plain
             // http on another machine.
-            const response = await fetch(`${this.baseUrl}${JWKS_PATH}`, { signal: controller.signal, redirect: 'error' });
+            // The URL checked, written out in full, as request() sends it.
+            const response = await fetch(new URL(jwksUrl).href, { signal: controller.signal, redirect: 'error' });
             if (!response.ok) {
                 throw new QWEDError('Attestation keys unavailable', 'QWED-ATTEST-001', response.status);
             }
@@ -288,7 +343,11 @@ export class QWEDClient {
         body?: unknown,
         extraHeaders?: Record<string, string>
     ): Promise<T> {
-        const url = `${this.baseUrl}${endpoint}`;
+        // The URL asked, checked, and sent as the absolute URL checked
+        // (#829): the API key goes nowhere that was not checked, even if
+        // baseUrl was changed after the client was made (JavaScript does not
+        // keep it private).
+        const url = protectedHref(`${this.baseUrl}${endpoint}`, this.allowInsecureHttp);
 
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), this.timeout);
@@ -302,9 +361,29 @@ export class QWEDClient {
                 },
                 body: body ? JSON.stringify(body) : undefined,
                 signal: controller.signal,
+                // No redirects (#829): fetch would send the API key, and a
+                // POST body, on to wherever one points, plain http to
+                // another machine included. 'manual' hands back the redirect
+                // itself, so the error below can say what happened. The
+                // Python SDK does not follow them either.
+                redirect: 'manual',
             });
 
             clearTimeout(timeoutId);
+
+            // A redirect is answered here, not followed: one of the statuses
+            // fetch follows, or in a browser an opaque redirect (status 0).
+            // Nothing was sent on. Its body is let go, so the connection is
+            // not held. Any other 3xx is not a redirect: it is an error below.
+            if (response.type === 'opaqueredirect' || REDIRECT_STATUSES.has(response.status)) {
+                await response.body?.cancel().catch(() => undefined);
+                throw new QWEDError(
+                    'the server answered with a redirect, which the client does not follow: '
+                    + 'the API key would go wherever it points. Set baseUrl to the server itself',
+                    'QWED-TRANSPORT-002',
+                    response.status || undefined,
+                );
+            }
 
             if (!response.ok) {
                 const errorData = await response.json().catch(() => ({})) as {
