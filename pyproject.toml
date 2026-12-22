@@ -106,7 +106,6 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "freezegun>=1.4.0",
     "hypothesis>=6.100,<7",
-    "matplotlib>=3.7.0",
     "docker>=7.0.0",
     "jsonschema>=4.20.0",
     # The LangChain integration's tests build real LangChain classes (#795).

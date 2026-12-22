@@ -7,6 +7,8 @@ Creates a professional enterprise-grade visualization showing:
 - Critical gap annotation on Finance domain
 
 For README and marketing materials.
+
+Needs matplotlib, which no extra installs: pip install matplotlib
 """
 
 import matplotlib
