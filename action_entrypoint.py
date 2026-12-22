@@ -16,6 +16,7 @@ import sys
 import json
 import hashlib
 import secrets
+from collections import Counter
 from pathlib import Path
 
 try:
@@ -155,12 +156,61 @@ def expand_paths(
     return files, errors
 
 
+# The evidence lists at most this many findings, so that a large scan's
+# document still fits in a step output. findings_sha256 covers all of them.
+MAX_LISTED_FINDINGS = 100
+
+
+def _located_findings(findings: list) -> list[dict]:
+    """The findings as evidence: file, line (where the scan has one) and type,
+    in an order that does not depend on the file system's.
+
+    A finding's message is left out: it can quote the file, and what the scan
+    found may be a secret.
+    """
+    located = []
+    for finding in findings:
+        # A name that is not UTF-8 has no canonical JSON; its bytes are escaped.
+        name = Path(finding["file"]).as_posix().encode("utf-8", "backslashreplace").decode("utf-8")
+        line = finding.get("line")
+        located.append({
+            "file": name,
+            **({"line": line} if isinstance(line, int) else {}),
+            "type": str(finding["type"]),
+        })
+    return sorted(located, key=lambda f: (f["file"], f.get("line", 0), f["type"]))
+
+
+def _scan_evidence(findings: list, files_scanned: int) -> dict:
+    """What a completed scan shows: is_valid is whether nothing was found."""
+    evidence = {"is_valid": not findings, "findings_count": len(findings), "files_scanned": files_scanned}
+    if findings:
+        located = _located_findings(findings)
+        evidence["findings"] = located[:MAX_LISTED_FINDINGS]
+        evidence["findings_sha256"] = hashlib.sha256(_canonical_json(located).encode("utf-8")).hexdigest()
+    return evidence
+
+
+def _scan_statement(scan_type: str, findings: list, files_scanned: int) -> str:
+    """What a completed scan shows, in words: which rules matched, not that
+    the files are safe or can be exploited. File names stay in the evidence:
+    whoever wrote the files chose them."""
+    scanned = f"QWED {scan_type} scan of {files_scanned} file(s)"
+    if not findings:
+        return f"{scanned}: no rule of the scan matched"
+    counts = Counter(str(finding["type"]) for finding in findings)
+    by_type = ", ".join(f"{name} {count}" for name, count in sorted(counts.items()))
+    return f"{scanned}: the rules of the scan matched {len(findings)} time(s) ({by_type})"
+
+
 def _finish_scan(scan_type: str, findings: list, files_scanned: int, errors: list[str]):
     """Set the outputs for a file scan and exit non-zero if it is not admitted.
 
-    A scan is admitted only if it covered at least one file, every pattern
-    expanded cleanly, every matched file was scanned and nothing was found.
-    An empty or partial scan proves nothing.
+    A scan is complete only if it covered at least one file, every pattern
+    expanded cleanly and every matched file was scanned. A complete scan is
+    VERIFIED whatever it found, and admitted only if it found nothing
+    (ADR-003, #841). An empty or partial scan proves nothing: it is
+    UNVERIFIABLE, even with findings.
     """
     reason = None
     if errors:
@@ -170,23 +220,27 @@ def _finish_scan(scan_type: str, findings: list, files_scanned: int, errors: lis
     elif files_scanned == 0:
         reason = "no files matched the paths input, so nothing was scanned"
 
-    verified = reason is None and not findings
+    admitted = reason is None and not findings
     if reason:
         print(f"\n❌ Not admitted: {reason}.")
 
-    set_output("verified", "true" if verified else "false")
+    set_output("verified", "true" if admitted else "false")
     set_output("findings_count", str(len(findings)))
     set_output("files_scanned", str(files_scanned))
-    set_output("badge_url", generate_badge_url(verified))
+    set_output("badge_url", generate_badge_url(admitted))
 
-    evidence = {"findings_count": len(findings), "files_scanned": files_scanned}
     if reason:
-        evidence["reason"] = reason
-    verdict = "VERIFIED" if verified else "UNVERIFIABLE"
-    admission = "ADMIT" if verified else "DENY"
-    _set_vc_outputs(verdict, admission, evidence, scan_type, reason=reason)
+        evidence = {"findings_count": len(findings), "files_scanned": files_scanned, "reason": reason}
+        statement = f"QWED {scan_type} scan was not completed: {reason}"
+        _set_vc_outputs("UNVERIFIABLE", "DENY", evidence, scan_type, statement)
+    else:
+        _set_vc_outputs(
+            "VERIFIED", "ADMIT" if admitted else "DENY",
+            _scan_evidence(findings, files_scanned), scan_type,
+            _scan_statement(scan_type, findings, files_scanned),
+        )
 
-    if not verified and fail_on_findings():
+    if not admitted and fail_on_findings():
         sys.exit(1)
 
 
@@ -240,7 +294,9 @@ def action_verify():
         set_output("badge_url", generate_badge_url(admitted))
         
         admission = "ADMIT" if admitted else "DENY"
-        _set_vc_outputs(verdict, admission, {"explanation": explanation}, engine)
+        _set_vc_outputs(
+            verdict, admission, {"explanation": explanation}, engine, _verify_statement(engine, verdict, admitted),
+        )
         
         if not admitted and fail_on_findings():
             sys.exit(1)
@@ -668,7 +724,8 @@ def action_verify_process():
         "markers_found": markers_found,
         "findings_count": len(findings),
     }
-    _set_vc_outputs("UNVERIFIABLE", "DENY", evidence, "process", reason=PROCESS_NOT_VERIFIED)
+    statement = f"QWED process verification was not admitted: {PROCESS_NOT_VERIFIED}"
+    _set_vc_outputs("UNVERIFIABLE", "DENY", evidence, "process", statement)
 
     # The lint gate: a missing step or milestone fails the step, as before.
     if findings and fail_on_findings():
@@ -798,15 +855,16 @@ def generate_badge_url(passed: bool) -> str:
 
 
 # ============== VERIFICATION CONTEXT v1.0 ==============
-def _formal_statement_for(scan_type: str, verdict: str, reason: str | None = None) -> str:
+def _verify_statement(engine: str, verdict: str, admitted: bool) -> str:
+    """What the server's result shows. VERIFIED is not admitted for a claim
+    proven false or code proven unsafe, so the two are said apart (#841)."""
     if verdict == "VERIFIED":
-        return f"QWED {scan_type} verification passed with no findings"
-    elif reason:
-        return f"QWED {scan_type} verification was not admitted: {reason}"
+        outcome = "verified a result and admitted it" if admitted else "verified a result and did not admit it"
     elif verdict == "UNVERIFIABLE":
-        return f"QWED {scan_type} verification detected findings and was not admitted"
+        outcome = "could not verify the claim"
     else:
-        return f"QWED {scan_type} verification was blocked"
+        outcome = "was blocked"
+    return f"QWED {engine} verification {outcome}"
 
 
 def _build_verification_context(
@@ -815,7 +873,7 @@ def _build_verification_context(
     proof_ref,
     evidence: dict,
     scan_type: str,
-    reason: str | None = None,
+    statement: str,
 ) -> dict:
     configuration: dict = {"action": get_env("ACTION", "verify")}
     paths = get_env("PATHS", "")
@@ -828,7 +886,7 @@ def _build_verification_context(
     return {
         "spec_version": "1.0",
         "object": {
-            "formal_statement": _formal_statement_for(scan_type, verdict, reason),
+            "formal_statement": statement,
         },
         "context": {
             "interpretation": {
@@ -871,13 +929,12 @@ def _compute_vc_proof_ref(formal_statement: str, context: dict) -> str:
     return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
 
 
-def _set_vc_outputs(verdict: str, admission: str, evidence: dict, scan_type: str, reason: str | None = None):
+def _set_vc_outputs(verdict: str, admission: str, evidence: dict, scan_type: str, statement: str):
     output_format = get_env("OUTPUT_FORMAT", "text")
-    formal_statement = _formal_statement_for(scan_type, verdict, reason)
 
     if verdict == "VERIFIED":
-        vc_for_hash = _build_verification_context(verdict, admission, None, evidence, scan_type, reason)
-        proof_ref = _compute_vc_proof_ref(formal_statement, vc_for_hash["context"])
+        vc_for_hash = _build_verification_context(verdict, admission, None, evidence, scan_type, statement)
+        proof_ref = _compute_vc_proof_ref(statement, vc_for_hash["context"])
     else:
         proof_ref = None
 
@@ -886,7 +943,7 @@ def _set_vc_outputs(verdict: str, admission: str, evidence: dict, scan_type: str
     set_output("proof_ref", proof_ref if proof_ref is not None else "")
 
     if output_format in ("verification-context", "json"):
-        vc = _build_verification_context(verdict, admission, proof_ref, evidence, scan_type, reason)
+        vc = _build_verification_context(verdict, admission, proof_ref, evidence, scan_type, statement)
         set_output("verification_context", json.dumps(vc, separators=(",", ":")))
 
 

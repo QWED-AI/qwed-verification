@@ -74,11 +74,11 @@ outputs:
   sarif_file:
     description: 'Path to SARIF output file (if output_format=sarif)'
   verdict:
-    description: 'VERIFIED, UNVERIFIABLE or BLOCKED. Set by every action that reaches a result, even when the result then fails the step; not by one that stops on a missing input or an error'
+    description: 'VERIFIED, UNVERIFIABLE or BLOCKED. VERIFIED does not mean safe: a scan that completed and found something is VERIFIED with admission DENY, so gate on admission, never on this. A scan that could not complete is UNVERIFIABLE. Set by every action that reaches a result, even when the result then fails the step; not by one that stops on a missing input or an error'
   admission:
     description: 'ADMIT or DENY: whether the Action admits the result (verified is true only with ADMIT). fail_on_findings decides whether a result that is not admitted fails the step; verify-process always reports DENY and fails the step only on a missing IRAC step or milestone. It is not a signed result to pass on; see verification_context'
   proof_ref:
-    description: 'A sha256 commitment to a VERIFIED result, empty otherwise. Anyone can compute one, so it does not show who issued the result'
+    description: 'A sha256 commitment to a VERIFIED result, a scan with findings included, empty otherwise. It is not a sign that the result was admitted. Anyone can compute one, so it does not show who issued the result'
   verification_context:
     description: 'The result as a Verification Context document (JSON), written when output_format is json or verification-context. It is an unsigned v1.0 document: the Action has no issuer key, so a consumer following the QWED Security integration contract (docs/integration/qwed-security.md) treats it as DENY, whatever its admission. A signed Action result would be a separate feature'
   irac_score:
