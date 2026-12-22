@@ -230,7 +230,7 @@ The Stats engine executes statistical code in a sandbox and returns `UNVERIFIABL
 
 A passing scan means no known dangerous pattern was found, not that the code is safe. `scan-code` also reports attribute access by a computed name (`getattr(obj, name)`) as a warning: it cannot be checked, and it does not fail the scan.
 
-A scan that completes is `VERIFIED` whether or not it found something: with a finding its `admission` is `DENY` and its `proof_ref` commits to what was found and where. A scan that could not complete is `UNVERIFIABLE`. Gate on `admission` (or `verified`), never on `verdict` ([ADR-003](docs/adr/ADR-003-truth-vs-admission.md)).
+A scan that completes is `VERIFIED` whether or not it found something: with a finding its `admission` is `DENY` and its `proof_ref` commits to what was found and where. A scan that could not complete is `UNVERIFIABLE`. Gate on `admission == 'ADMIT'` or `verified == 'true'`, never on `verdict`, and always compare: every output is text, so `DENY` and `false` count as true in a bare `if:` ([ADR-003](docs/adr/ADR-003-truth-vs-admission.md)).
 
 With `output_format: sarif` the action writes `qwed-results.sarif`; add [`github/codeql-action/upload-sarif`](https://github.com/github/codeql-action) to show the findings in the Security tab. The `verify` action calls a QWED API and needs `api_key` and a reachable server.
 

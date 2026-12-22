@@ -138,7 +138,9 @@ def test_a_scan_that_did_not_complete_is_unverifiable_even_with_findings(scan, m
     assert code == 1
     assert (out["verdict"], out["admission"], out["proof_ref"]) == ("UNVERIFIABLE", "DENY", "")
     assert out["findings_count"] != "0"
-    assert "not completed" in _document(out)["object"]["formal_statement"]
+    # The file is named in the evidence only.
+    assert _document(out)["object"]["formal_statement"].endswith("scan was not completed: 1 error(s)")
+    assert "locked" in _evidence(out)["reason"]
 
 
 @modes
@@ -220,10 +222,25 @@ def test_no_output_holds_a_secret_or_its_hash(scan, capsys):
     for output_format in ("text", "json", "sarif", "verification-context"):
         _, out = scan("scan-secrets", {"a.env": f"KEY={SECRET}\n"}, output_format=output_format)
         everything = json.dumps(out) + capsys.readouterr().out
+        if output_format == "sarif":
+            artifact = Path(out["sarif_file"])
+            everything += artifact.read_text(encoding="utf-8")
+            artifact.unlink()
         for text in (SECRET, f"KEY={SECRET}", f"KEY={SECRET}\n"):
             assert text not in everything
             assert hashlib.sha256(text.encode()).hexdigest() not in everything
     assert set(_evidence(out)["findings"][0]) == {"file", "type"}
+
+
+def test_the_statement_counts_findings_and_not_matches(scan):
+    # ConfigGuard gives one finding for a kind of secret, however many there are.
+    other = SECRET[:4] + SECRET[:3:-1]
+    _, out = scan("scan-secrets", {"a.env": f"A={SECRET}\nB={other}\n"})
+
+    assert out["findings_count"] == "1"
+    statement = _document(out)["object"]["formal_statement"]
+    assert statement.startswith("QWED secrets scan of 1 file(s): reported 1 finding(s) (")
+    assert "time(s)" not in statement
 
 
 def test_a_command_is_not_quoted_in_the_document(scan):
@@ -278,8 +295,16 @@ def test_a_file_name_is_evidence_and_never_part_of_the_statement(name):
 
     assert entry._canonical_json(evidence).encode("utf-8")
     assert entry._scan_statement("code", findings, 1) == (
-        "QWED code scan of 1 file(s): the rules of the scan matched 1 time(s) (DANGEROUS_CALL 1)"
+        "QWED code scan of 1 file(s): reported 1 finding(s) (DANGEROUS_CALL 1)"
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows a backslash separates folders")
+def test_two_file_names_are_never_written_as_one():
+    names = ["\udcff.py", "\\udcff.py", "\\\\udcff.py", "a\\b.py", "a/b.py"]
+    findings = [{"file": name, "line": 1, "type": "DANGEROUS_CALL"} for name in names]
+
+    assert len({f["file"] for f in entry._located_findings(findings)}) == len(names)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no such file names")
@@ -344,5 +369,7 @@ def test_the_rule_is_written_down():
         assert f"`{mode}`" in adr
     verdict = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))["outputs"]["verdict"]["description"]
     assert "VERIFIED does not mean safe" in verdict
-    assert "gate on admission" in verdict
-    assert "never on `verdict`" in (ROOT / "README.md").read_text(encoding="utf-8")
+    # A bare `if:` takes the text "DENY" or "false" for true.
+    assert "gate on admission == 'ADMIT'" in verdict
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "Gate on `admission == 'ADMIT'` or `verified == 'true'`, never on `verdict`" in readme

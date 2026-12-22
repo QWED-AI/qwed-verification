@@ -170,8 +170,10 @@ def _located_findings(findings: list) -> list[dict]:
     """
     located = []
     for finding in findings:
-        # A name that is not UTF-8 has no canonical JSON; its bytes are escaped.
-        name = Path(finding["file"]).as_posix().encode("utf-8", "backslashreplace").decode("utf-8")
+        # A name that is not UTF-8 has no canonical JSON, so its bytes are
+        # escaped, and a backslash too: two files never get one name here.
+        name = Path(finding["file"]).as_posix().replace("\\", "\\\\")
+        name = name.encode("utf-8", "backslashreplace").decode("utf-8")
         line = finding.get("line")
         located.append({
             "file": name,
@@ -193,14 +195,16 @@ def _scan_evidence(findings: list, files_scanned: int) -> dict:
 
 def _scan_statement(scan_type: str, findings: list, files_scanned: int) -> str:
     """What a completed scan shows, in words: which rules matched, not that
-    the files are safe or can be exploited. File names stay in the evidence:
-    whoever wrote the files chose them."""
+    the files are safe or can be exploited. It counts findings, not matches:
+    scan-secrets reports a kind of secret once a file, verify-shell one
+    finding a line. File names stay in the evidence: whoever wrote the files
+    chose them."""
     scanned = f"QWED {scan_type} scan of {files_scanned} file(s)"
     if not findings:
         return f"{scanned}: no rule of the scan matched"
     counts = Counter(str(finding["type"]) for finding in findings)
     by_type = ", ".join(f"{name} {count}" for name, count in sorted(counts.items()))
-    return f"{scanned}: the rules of the scan matched {len(findings)} time(s) ({by_type})"
+    return f"{scanned}: reported {len(findings)} finding(s) ({by_type})"
 
 
 def _finish_scan(scan_type: str, findings: list, files_scanned: int, errors: list[str]):
@@ -231,7 +235,9 @@ def _finish_scan(scan_type: str, findings: list, files_scanned: int, errors: lis
 
     if reason:
         evidence = {"findings_count": len(findings), "files_scanned": files_scanned, "reason": reason}
-        statement = f"QWED {scan_type} scan was not completed: {reason}"
+        # The reason can name files, so it stays in the evidence, as above.
+        cause = f"{len(errors)} error(s)" if errors else "nothing was scanned"
+        statement = f"QWED {scan_type} scan was not completed: {cause}"
         _set_vc_outputs("UNVERIFIABLE", "DENY", evidence, scan_type, statement)
     else:
         _set_vc_outputs(
