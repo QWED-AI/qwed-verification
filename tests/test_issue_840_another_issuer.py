@@ -402,6 +402,17 @@ def test_a_document_too_deep_for_the_schema_is_not_valid(monkeypatch):
     assert resolve_verification_context(payload, tenant=tenant, session=None) == {"resolved": False}
 
 
+def test_a_clients_issuer_argument_does_not_change_its_keys():
+    # The contract says so: a client holds one set of keys.
+    document = _document(BY_NAME[FIRST])
+    own = QWEDClient(api_key="k", base_url="https://qwed.test", jwks=NOT_PINNED)
+    pinned = QWEDClient(api_key="k", base_url="https://qwed.test", jwks=JWKS, issuer=ISSUER)
+
+    with pytest.raises(KeyMismatchError):
+        own.verify_document_attestation(document, issuer=ISSUER)
+    assert pinned.verify_document_attestation(document)["iss"] == ISSUER
+
+
 def test_a_client_made_with_no_issuer_expects_the_default_one():
     client = QWEDClient(api_key="k", base_url="https://qwed.test", jwks=JWKS, issuer=None)
     document = _document(BY_NAME[FIRST])

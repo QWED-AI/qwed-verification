@@ -172,9 +172,8 @@ clock.
 
 Do not edit `signed-by-another-issuer.json` by hand: a signature cannot be
 written by hand. Add the vector to `scripts/make_signed_document_vectors.py`
-and run it. It uses no QWED code and
-no JWT library, keeps no private key, and so replaces every key and signature
-each time.
+and run it. It uses no QWED code and no JWT library, keeps no private key, and
+so replaces every key and signature each time.
 
 Every `VERIFIED` answer carries `attestation`, its signed token (an ES256
 JWT, #319). Here it is a placeholder string, not a token: the fixtures pin

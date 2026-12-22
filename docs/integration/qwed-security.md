@@ -135,7 +135,10 @@ These do not: a QWED server's `POST /verification-context/validate` and
 `/resolve` check the attestation with that server's own key, so they answer
 `attestation_invalid` for another issuer's document. So do
 `QWEDClient.validate_verification_context` and `resolve_verification_context`,
-which ask the server.
+which ask the server. `QWEDClient.verify_document_attestation` checks with the
+client's own keys, the server's unless you gave it others as `jwks`: its
+`issuer` changes the `iss` it expects, not the keys, so another issuer's
+document is refused. Use the function above instead.
 
 A verified attestation says who issued the document. It does not admit it.
 In this order, and refusing at the first failure:
