@@ -58,8 +58,9 @@ a matched string is a live secret.
 - A scan that did not complete (nothing to scan, a file that could not be read or
   parsed) is `UNVERIFIABLE` or `BLOCKED`, with no `proof_ref`, even if it found
   something before it stopped.
-- The formal statement says how much input was read and what was reported. It does
-  not say "safe", "unsafe" or "exploitable".
+- The formal statement of a completed scan says how much input was read and what was
+  reported. One of a scan that did not complete says only that, and why in general
+  terms. Neither says "safe", "unsafe" or "exploitable".
 
 An engine that matches keywords to judge something else, such as `verify-process`
 looking for the steps of an argument, proves nothing about what it judges and stays
