@@ -156,7 +156,12 @@ export function originOf(baseUrl: unknown): string | undefined {
     }
 }
 
-/** Whether `hostname`, as URL gives it, is "localhost" or a loopback address. */
+/**
+ * Whether `hostname`, as URL gives it, is "localhost" or a loopback address
+ * (127.0.0.0/8, ::1). The IPv4-mapped form ([::ffff:127.0.0.1]) and
+ * "localhost." with a trailing dot are refused on purpose: they add nothing a
+ * caller cannot write as "localhost", and are left out so the list stays short.
+ */
 function isThisMachine(hostname: string): boolean {
     return hostname === 'localhost' || hostname === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
 }

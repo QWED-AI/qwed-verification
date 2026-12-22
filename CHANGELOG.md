@@ -58,7 +58,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     attestation keys in the clear: to verify attestations it must be given
     them pinned (`jwks`), and without them `getJwks()` and
     `verifyAttestation()` reject, as before. A server that answers with a
-    redirect is now an error. `keyFetchRefusal` read any value as text;
+    redirect is now an error. In a browser, a `baseUrl` with a scheme and
+    no `//` (`https:host`, `https:/host`) now goes to the host it names;
+    on a page of the same scheme it was a path on the page's own server.
+    Write the origin in full (`https://host`), and check it is the server
+    you mean. `keyFetchRefusal` read any value as text;
     it now takes, as `transportIsProtected` does, only a string or a `URL`
     of the SDK's own realm, and refuses any other value, such as a `URL`
     made in another realm: pass its `href`.
