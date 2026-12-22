@@ -41,10 +41,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   tabs, Unicode or numeric form it has (`127.1` is `127.0.0.1` to both),
   and the request is sent to the URL checked, written out in full: a
   browser's `fetch` reads a URL against the page, and on an http page
-  would send `http:localhost:8000` to the page's own host. Each request's URL is
-  checked again, so a `baseUrl` changed after the
-  client was made sends nothing. The error names only the URL's scheme,
-  host and port. Requests no longer follow redirects, which could take the
+  would send `http:localhost:8000` to the page's own host. Each request's
+  URL is checked again, so a `baseUrl` changed after the client was made
+  sends nothing. The error names only the URL's scheme, host and port.
+  Requests no longer follow redirects, which could take the
   key and a POST body elsewhere; the Python SDK does not follow them
   either. An API request answered with a redirect (301, 302, 303, 307 or
   308) throws `QWEDError` with code `QWED-TRANSPORT-002`, and nothing is
@@ -63,7 +63,6 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     of the SDK's own realm, and refuses any other value, such as a `URL`
     made in another realm: pass its `href`.
   - Regression tests: `sdk-ts/tests/transport.test.ts`.
-
 
 ## [18.0.0] - 2026-12-20
 
