@@ -342,8 +342,9 @@ def test_no_part_of_the_expected_issuer_is_taken_for_it(signer):
 
     assert verify_document_attestation(sign(document), jwks, issuer=ISSUER)["iss"] == ISSUER
     for part in parts:
+        signed = sign(document, iss=part)
         with pytest.raises(AttestationError, match="issuer differs"):
-            verify_document_attestation(sign(document, iss=part), jwks, issuer=ISSUER)
+            verify_document_attestation(signed, jwks, issuer=ISSUER)
 
 
 # ---------------------------------------------------------------------------
@@ -368,17 +369,22 @@ def test_a_signed_document_of_any_depth_is_admitted_or_refused_never_an_error(si
         except (RecursionError, VerificationContextValidationError):
             break  # too deep to sign
         valid = is_valid_document(signed)
+        admitted = contract_example.admitted(json.dumps(signed), jwks, ISSUER)
         assert isinstance(valid, bool)
+        assert isinstance(admitted, bool)
         assert isinstance(resolve_document_proof_ref(signed), bool)
-        outcomes.append(contract_example.admitted(json.dumps(signed), jwks, ISSUER))
+        assert valid or not admitted, f"not valid and admitted at depth {depth}"
+        outcomes.append(admitted)
 
+    assert outcomes, "a document nested 10 deep can be signed"
     assert outcomes[0] is True, "one nested a little is an ordinary document"
 
 
 def test_a_document_too_deep_for_the_schema_is_not_valid(monkeypatch):
     # The same on every Python version: the schema check runs out of stack.
     document = _document(BY_NAME[FIRST])
-    assert is_valid_document(document) and resolve_document_proof_ref(document)
+    assert is_valid_document(document) is True
+    assert resolve_document_proof_ref(document) is True
 
     def too_deep(*_args, **_kwargs):
         raise RecursionError("maximum recursion depth exceeded")
@@ -398,9 +404,10 @@ def test_a_document_too_deep_for_the_schema_is_not_valid(monkeypatch):
 
 def test_a_client_made_with_no_issuer_expects_the_default_one():
     client = QWEDClient(api_key="k", base_url="https://qwed.test", jwks=JWKS, issuer=None)
+    document = _document(BY_NAME[FIRST])
 
-    with pytest.raises(AttestationError):
-        client.verify_document_attestation(_document(BY_NAME[FIRST]))
+    with pytest.raises(AttestationError, match="issuer differs"):
+        client.verify_document_attestation(document)
 
 
 # ---------------------------------------------------------------------------
@@ -481,10 +488,12 @@ def test_the_contract_admits_a_signed_v1_1_document_only():
     contract = (ROOT / "docs" / "integration" / "qwed-security.md").read_text(encoding="utf-8")
     title, envelope = contract.splitlines()[0], contract.split("## Fail-closed rules")[0]
 
-    assert "v1.1" in title and "v1.0" not in title
+    assert "v1.1" in title
+    assert "v1.0" not in title
     assert "never admitted" in " ".join(envelope.split())
     assert "always `DENY`" in " ".join(envelope.split())
-    assert "--issuer" in contract and "SHOULD" in contract
+    assert "--issuer" in contract
+    assert "SHOULD" in contract
 
 
 def test_a_server_verifies_only_its_own_documents(monkeypatch):
