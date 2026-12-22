@@ -40,7 +40,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   it, so the host checked is the host asked, whatever userinfo, case,
   tabs, Unicode or numeric form it has (`127.1` is `127.0.0.1` to both),
   and the request is sent to the URL checked. A `baseUrl` that a browser's
-  `fetch` would read against the page it is on is refused: with a scheme
+  `fetch` can read against the page it is on is refused: with a scheme
   and no `//`, `https:host` is a path on the page's own server to an https
   page and the server `host` to any other reader. Each request's
   URL is checked again, so a `baseUrl` changed after the client was made

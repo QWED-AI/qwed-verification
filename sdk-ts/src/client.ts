@@ -101,7 +101,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /**
  * `baseUrl` written out in full (`URL.href`), the URL to send; throw unless
  * what the client sends to it is protected on the way (#829). A URL that a
- * browser's fetch would read against the page (`https:host`, `/path`) is
+ * browser's fetch can read against the page (`https:host`, `/path`) is
  * refused, and the URL checked is the one sent.
  */
 function protectedHref(baseUrl: string, allowInsecureHttp: unknown): string {

@@ -108,6 +108,9 @@ export function keyFetchRefusal(baseUrl: unknown): string | undefined {
         : 'attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https';
 }
 
+/** The hosts of two pages transportIsProtected reads a URL against; they only need to differ. */
+const PAGE_HOSTS = ['one.invalid', 'two.invalid'];
+
 /**
  * Whether what is sent to `baseUrl` cannot be read or changed on the way:
  * https to a host, or plain http to this machine ("localhost" or a loopback
@@ -136,8 +139,10 @@ export function transportIsProtected(baseUrl: unknown, allowPlainHttp = false): 
             return false;
         }
         url = new URL(text);
-        // Read on a page of its own scheme, the only kind that changes it.
-        if (new URL(text, `${url.protocol}//page.invalid/`).href !== url.href) {
+        // Read on pages of its own scheme, the only kind that changes it. Read
+        // against a page it keeps that page's host, and one text cannot name
+        // both hosts: with one page alone, "https:page.invalid/.." would pass.
+        if (PAGE_HOSTS.some((host) => new URL(text, `${url.protocol}//${host}/`).href !== url.href)) {
             return false;
         }
     } catch {

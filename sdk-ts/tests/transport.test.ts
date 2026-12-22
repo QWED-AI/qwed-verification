@@ -113,7 +113,9 @@ const READ_AGAINST_THE_PAGE = [
     'https:qwed.example.com', 'http:localhost:8000', 'http:127.0.0.1', 'HTTP:localhost:8000', 'http:/localhost:8000',
     'https:/qwed.example.com', 'http:qwed.example.com', 'http:/qwed.example.com', 'http:localhost%2Eevil',
     'https:\\qwed.example.com', ' https:qwed.example.com ', 'ht\ttps:qwed.example.com', 'https:\t/qwed.example.com',
-    'https:page.invalid', 'http:/page.invalid', `https:user${'@'}qwed.example.com`, 'https:[::1]', '/qwed', 'qwed/api',
+    // A host the check itself might read it against, with a path that comes to nothing.
+    'https:page.invalid', 'http:/page.invalid', 'https:page.invalid/..', 'https:/page.invalid/.', 'http:page.invalid/%2e%2e',
+    'https:one.invalid/..', 'https:two.invalid/..', 'http:/one.invalid/../', 'http:two.invalid/x/../..', `https:user${'@'}qwed.example.com`, 'https:[::1]', '/qwed', 'qwed/api',
     './qwed', '?a=b', '#a', '\\qwed', '\\\\qwed.example.com', '//qwed.example.com',
 ];
 
@@ -132,7 +134,7 @@ describe('transportIsProtected (#829)', () => {
         let taken = 0;
         for (const scheme of ['http:', 'https:', 'HTTPS:', ' https:', 'ht\ttp:']) {
             for (const between of ['', '/', '\\', '//', '\\\\', '/\\', '\\/', '///', '/\t/', '\t', '/ /', '\n//']) {
-                for (const host of ['localhost', '127.0.0.1:8000', '[::1]', 'qwed.example.com/base', `a${'@'}page.invalid`]) {
+                for (const host of ['localhost', '127.0.0.1:8000', '[::1]', 'one.invalid/..', `a${'@'}two.invalid`]) {
                     const baseUrl = `${scheme}${between}${host}`;
                     if (!transportIsProtected(baseUrl, true)) continue;
                     taken += 1;
