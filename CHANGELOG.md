@@ -33,6 +33,17 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   other collection of issuers, which accepted any one of them, is refused, as
   is any other value that is not text: verify with one issuer and its keys at
   a time.
+- **The Python SDK compares the issuer itself (#840).** It left that to PyJWT,
+  and PyJWT 2.10.0, which the SDK's requirements allow, takes any part of the
+  expected issuer for it (CVE-2024-53861): with `did:web:issuer.example`
+  expected, a token signed by a pinned key passed with `did:web:issuer` or an
+  empty `iss`. The two must now be equal, whatever the PyJWT version.
+- **A Verification Context document nested too deeply is refused, not an error
+  (#840).** The schema check needs more of the stack than signing does, so a
+  document of some depths could be signed and then raise `RecursionError` in
+  `validate_document`, `is_valid_document` and `resolve_document_proof_ref`: a
+  500 from `/verification-context/validate` and `/resolve`, and a traceback
+  from `qwed context`. It is now not valid, and does not resolve.
 - **The QWED Security integration contract says what it admits (#839).** It
   was titled v1.0 and accepted "v1.0, or v1.1 with its `attestation`", while
   its rules admit only a signed v1.1 document. It now says so throughout, and
@@ -46,7 +57,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   such a document. `sdk-fixtures/documents/signed-by-another-issuer.json` holds
   signed documents to test with: 4 that verify and 40 that must be refused,
   each with its reason. The Python tests run them; the other SDKs are to use
-  them when they check a document's attestation (#781).
+  them when they check a document's attestation.
 
 ### Changed
 

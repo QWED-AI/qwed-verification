@@ -309,6 +309,8 @@ def _decode(
     and nbf are checked at that time by the caller, not at the current one."""
     times = {} if at is None else {"verify_exp": False, "verify_nbf": False}
     try:
+        # The issuer is compared here, not by PyJWT: 2.10.0, which the floor
+        # allows, takes any part of the expected text for it (#847 review).
         # algorithms=["ES256"] refuses a token naming any other algorithm,
         # "none" or an HMAC one keyed with the public key included, before
         # the key is used. iat is required but not compared with the clock:
@@ -316,13 +318,14 @@ def _decode(
         # the server's would otherwise refuse a token just issued.
         # jwt.decode_complete is exported only from PyJWT 2.10; the PyJWT
         # class has it from 2.0, and the floor is 2.8 (#517 review).
-        return jwt.PyJWT().decode_complete(
+        decoded = jwt.PyJWT().decode_complete(
             token,
             key,
             algorithms=["ES256"],
-            issuer=issuer,
             leeway=leeway,
-            options={"require": ["iss", "sub", "iat", "exp", "jti"], "verify_iat": False, **times},
+            options={
+                "require": ["iss", "sub", "iat", "exp", "jti"], "verify_iat": False, "verify_iss": False, **times,
+            },
         )
     except jwt.InvalidSignatureError:
         return None
@@ -339,6 +342,9 @@ def _decode(
     except RecursionError as exc:
         # A header or payload nested too deeply for the JSON parser.
         raise AttestationError(_NOT_A_JWT) from exc
+    if decoded["payload"]["iss"] != issuer:
+        raise AttestationError("attestation claims do not verify (issuer differs)")
+    return decoded
 
 
 def check_admission(claims: Mapping[str, Any], admission: str | None) -> None:
@@ -358,9 +364,9 @@ _UNCHECKED: Any = object()
 
 def _expected_issuer(issuer: Any) -> str:
     """The one issuer a token must name: ``issuer``, or DEFAULT_ISSUER for
-    None, as in the other SDKs (#840). PyJWT checks no issuer at all for
-    None, and takes a token of any one in a list; neither is one issuer
-    pinned, so anything but text is refused."""
+    None, as in the other SDKs (#840). None used to check no issuer at all,
+    and a list took a token of any issuer in it; neither is one issuer
+    pinned, so anything else that is not text is refused."""
     if issuer is None:
         return DEFAULT_ISSUER
     if not isinstance(issuer, str) or not issuer:
@@ -492,7 +498,7 @@ def verify_attestation(
     *,
     proof_ref: str,
     query: str | None = None,
-    issuer: str = DEFAULT_ISSUER,
+    issuer: str | None = DEFAULT_ISSUER,
     leeway: int = 0,
     admission: str | None = _UNCHECKED,
     min_verifier_version: str | None = None,
@@ -550,7 +556,7 @@ def verify_document_attestation(
     document: Mapping[str, Any],
     jwks: Mapping[str, Any],
     *,
-    issuer: str = DEFAULT_ISSUER,
+    issuer: str | None = DEFAULT_ISSUER,
     leeway: int = 0,
     at: Any = None,
 ) -> dict[str, Any]:
@@ -604,7 +610,7 @@ def verify_checkpoint(
     token: str,
     jwks: Mapping[str, Any],
     *,
-    issuer: str = DEFAULT_ISSUER,
+    issuer: str | None = DEFAULT_ISSUER,
     leeway: float = 0,
     at: Any = None,
     audience: str | None = None,

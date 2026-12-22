@@ -17,6 +17,7 @@ import json
 import re
 from pathlib import Path
 
+import jsonschema
 import jwt
 import pytest
 from click.testing import CliRunner
@@ -26,12 +27,22 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from jwt.utils import base64url_decode, base64url_encode
 
+from qwed_new.api.verification_context_routes import (
+    VerificationContextDocumentRequest,
+    resolve_verification_context,
+    validate_verification_context,
+)
 from qwed_new.core import attestation as server_attestation
 from qwed_new.core.attestation import SIGNING_KEY_ENV, SIGNING_KEY_FILE_ENV
 from qwed_new.core.json_text import unique_keys
+from qwed_new.core.tenant_context import TenantContext
 from qwed_new.core.verification_context import (
+    VerificationContextValidationError,
+    compute_document_hash,
+    compute_document_proof_ref,
     is_valid_document,
     resolve_document_proof_ref,
+    validate_document,
 )
 from qwed_new.core.verification_context_attestation import (
     ATTESTATION_INVALID,
@@ -58,8 +69,8 @@ KEYS = {key["kid"]: key for key in JWKS["keys"] + NOT_PINNED["keys"]}
 SIGNED = [vector for vector in VECTORS if vector["attestation"]]
 FIRST = "the issuer's document"
 
-# How the SDK says each reason: part of its message or of the PyJWT error
-# behind it, or that error's type. PyJWT refuses crit itself from 2.12.
+# How the SDK says each reason: part of its message, or of the PyJWT error
+# behind it. PyJWT refuses crit itself from 2.12, and a missing claim.
 REASONS = {
     "no_attestation": "no attestation",
     "algorithm": "not signed with es256",
@@ -67,7 +78,7 @@ REASONS = {
     "kid": "kid",
     "type": "not a qwed attestation of type",
     "critical_extension": "critical",
-    "issuer": (jwt.InvalidIssuerError, jwt.MissingRequiredClaimError),
+    "issuer": "iss",
     "expired": "has expired",
     "not_yet_valid": "not yet valid",
     "format": "format this client does not know",
@@ -204,12 +215,7 @@ def test_the_sdk_verifies_what_the_pinned_issuer_signed_and_nothing_else(vector)
 
     with pytest.raises(AttestationError) as refusal:
         _verify(vector)
-    expected = REASONS[vector["refused"]]
-    if isinstance(expected, str):
-        assert expected in f"{refusal.value} {refusal.value.__cause__}".lower()
-    else:
-        assert isinstance(refusal.value.__cause__, expected)
-        assert "iss" in str(refusal.value.__cause__).lower()
+    assert REASONS[vector["refused"]] in f"{refusal.value} {refusal.value.__cause__}".lower()
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=_ids(VECTORS))
@@ -293,12 +299,101 @@ def test_an_expected_issuer_that_is_not_one_issuer_is_refused(check, issuer):
 @pytest.mark.parametrize("check", CHECKS)
 def test_no_expected_issuer_is_the_default_one_not_any(check):
     # PyJWT checks no issuer for None, so a token of any issuer passed.
-    with pytest.raises(AttestationError) as refusal:
+    with pytest.raises(AttestationError, match="issuer differs"):
         CHECKS[check](None)
 
-    assert isinstance(refusal.value.__cause__, jwt.InvalidIssuerError)
     qwed_servers = _document(BY_NAME["the issuer is a QWED server's"])
     assert verify_document_attestation(qwed_servers, JWKS, issuer=None)["iss"] == DEFAULT_ISSUER
+
+
+@pytest.fixture(scope="module")
+def signer():
+    """Sign with a key made for this run: its JWKS, and a function that puts
+    an attestation on a document."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    numbers = key.public_key().public_numbers()
+    jwk = {
+        "kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "k",
+        "x": _b64url(numbers.x.to_bytes(32, "big")), "y": _b64url(numbers.y.to_bytes(32, "big")),
+    }
+
+    def sign(document, iss=ISSUER):
+        digest = compute_document_hash(document)
+        claims = {
+            "iss": iss, "sub": digest, "iat": 1796083200, "exp": 4102444800, "jti": "j",
+            "qwed": {
+                "version": "1.1", "document_hash": digest, "verdict": document["verdict"],
+                "admission": document["context"]["decision"]["admission"],
+                "proof_ref": document["context"]["evidence"]["proof_ref"],
+            },
+        }
+        header = {"kid": "k", "typ": "qwed-context+jwt"}
+        return {**document, "attestation": jwt.encode(claims, key, algorithm="ES256", headers=header)}
+
+    return {"keys": [jwk]}, sign
+
+
+def test_no_part_of_the_expected_issuer_is_taken_for_it(signer):
+    # PyJWT 2.10.0 looks for iss in the expected text (CVE-2024-53861).
+    jwks, sign = signer
+    document = json.loads(BY_NAME[FIRST]["json"])
+    parts = {ISSUER[i:j] for i in range(len(ISSUER)) for j in range(i, len(ISSUER) + 1)} - {ISSUER}
+    assert len(parts) > 200
+
+    assert verify_document_attestation(sign(document), jwks, issuer=ISSUER)["iss"] == ISSUER
+    for part in parts:
+        with pytest.raises(AttestationError, match="issuer differs"):
+            verify_document_attestation(sign(document, iss=part), jwks, issuer=ISSUER)
+
+
+# ---------------------------------------------------------------------------
+# A document nested too deeply
+# ---------------------------------------------------------------------------
+
+def test_a_signed_document_of_any_depth_is_admitted_or_refused_never_an_error(signer, contract_example):
+    # The schema check runs out of stack before the encoding does, so there
+    # are depths that can be signed and not checked. Which ones they are
+    # depends on the Python version, so every tenth is tried.
+    jwks, sign = signer
+    outcomes = []
+    for depth in range(10, 1000, 10):
+        document = json.loads(BY_NAME[FIRST]["json"])
+        nested = 1
+        for _ in range(depth):
+            nested = [nested]
+        document["context"]["evidence"]["evidence"]["nested"] = nested
+        try:
+            document["context"]["evidence"]["proof_ref"] = compute_document_proof_ref(document)
+            signed = sign(document)
+        except (RecursionError, VerificationContextValidationError):
+            break  # too deep to sign
+        valid = is_valid_document(signed)
+        assert isinstance(valid, bool)
+        assert isinstance(resolve_document_proof_ref(signed), bool)
+        outcomes.append(contract_example.admitted(json.dumps(signed), jwks, ISSUER))
+
+    assert outcomes[0] is True, "one nested a little is an ordinary document"
+
+
+def test_a_document_too_deep_for_the_schema_is_not_valid(monkeypatch):
+    # The same on every Python version: the schema check runs out of stack.
+    document = _document(BY_NAME[FIRST])
+    assert is_valid_document(document) and resolve_document_proof_ref(document)
+
+    def too_deep(*_args, **_kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(jsonschema.Draft202012Validator, "iter_errors", too_deep)
+    with pytest.raises(VerificationContextValidationError, match="nested too deeply"):
+        validate_document(document)
+    assert is_valid_document(document) is False
+    assert resolve_document_proof_ref(document) is False
+    tenant = TenantContext(organization_id=1, organization_name="Org", tier="free", api_key="k")
+    payload = VerificationContextDocumentRequest(document=document, require_attestation=False)
+    assert validate_verification_context(payload, tenant=tenant, session=None) == {
+        "valid": False, "error": "validation_failed",
+    }
+    assert resolve_verification_context(payload, tenant=tenant, session=None) == {"resolved": False}
 
 
 def test_a_client_made_with_no_issuer_expects_the_default_one():

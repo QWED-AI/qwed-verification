@@ -153,14 +153,14 @@ def admitted(text: str, jwks: dict, issuer: str) -> bool:
     try:
         document = json.loads(text, object_pairs_hook=unique_keys)
         verify_document_attestation(document, jwks, issuer=issuer)
+        return (
+            is_valid_document(document)
+            and resolve_document_proof_ref(document)
+            and document["verdict"] == "VERIFIED"
+            and document["context"]["decision"]["admission"] == "ADMIT"
+        )
     except (AttestationError, ValueError, RecursionError):
         return False
-    return (
-        is_valid_document(document)
-        and resolve_document_proof_ref(document)
-        and document["verdict"] == "VERIFIED"
-        and document["context"]["decision"]["admission"] == "ADMIT"
-    )
 ```
 
 Then check that `object.formal_statement` is about what you are deciding, for
