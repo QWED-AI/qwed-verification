@@ -25,6 +25,28 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   the log banners no longer say "v3.0". A clean scan's `proof_ref` changes
   with the release. `docs/THREAT_MODEL.md` §6.2 names the risk of passing
   the document on as an admitted result.
+- **The Python SDK always checks the issuer (#840).** `verify_attestation`,
+  `verify_document_attestation` and `verify_checkpoint` given `issuer=None`,
+  and a client made with it, checked no issuer at all: a token of any issuer
+  passed, if a key in the JWKS signed it. `None` is now the default issuer
+  (`did:qwed:node:local`), as in the TypeScript, Go and Rust SDKs. A list or
+  other collection of issuers, which accepted any one of them, is refused, as
+  is any other value that is not text: verify with one issuer and its keys at
+  a time.
+- **The QWED Security integration contract says what it admits (#839).** It
+  was titled v1.0 and accepted "v1.0, or v1.1 with its `attestation`", while
+  its rules admit only a signed v1.1 document. It now says so throughout, and
+  that it is stricter than spec v1.1 §4 on purpose.
+
+### Added
+
+- **How to verify a document from an issuer that is not a QWED server
+  (#840).** The integration contract has a section on it: pin the issuer's
+  JWKS and its `iss`, hold each issuer's keys apart, and the calls that verify
+  such a document. `sdk-fixtures/documents/signed-by-another-issuer.json` holds
+  signed documents to test with: 4 that verify and 40 that must be refused,
+  each with its reason. The Python tests run them; the other SDKs are to use
+  them when they check a document's attestation (#781).
 
 ### Changed
 

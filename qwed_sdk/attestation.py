@@ -356,12 +356,25 @@ def check_admission(claims: Mapping[str, Any], admission: str | None) -> None:
 _UNCHECKED: Any = object()
 
 
+def _expected_issuer(issuer: Any) -> str:
+    """The one issuer a token must name: ``issuer``, or DEFAULT_ISSUER for
+    None, as in the other SDKs (#840). PyJWT checks no issuer at all for
+    None, and takes a token of any one in a list; neither is one issuer
+    pinned, so anything but text is refused."""
+    if issuer is None:
+        return DEFAULT_ISSUER
+    if not isinstance(issuer, str) or not issuer:
+        raise AttestationError("the issuer to expect must be one issuer, as text")
+    return issuer
+
+
 def _verified_claims(
-    token: str, jwks: Mapping[str, Any], *, issuer: str, leeway: int, token_type: str, at: Any = None,
+    token: str, jwks: Mapping[str, Any], *, issuer: str | None, leeway: int, token_type: str, at: Any = None,
 ) -> dict[str, Any]:
     """The claims of ``token``, verified with a key in ``jwks`` and of type
     ``token_type``, valid now or, given ``at``, at that time; raise
     AttestationError otherwise."""
+    issuer = _expected_issuer(issuer)
     check_leeway(leeway)
     at_seconds = None if at is None else archive_time(at)
     # A compact JWT is base64url, so ASCII. PyJWT encodes the token as UTF-8
@@ -553,6 +566,11 @@ def verify_document_attestation(
     verdict or the admission, and does not check the schema or that
     ``proof_ref`` resolves (the server's validate and resolve, and the
     ``qwed context`` commands, do).
+
+    For a document another issuer signed, give that issuer's own ``jwks``
+    and its ``issuer``, both obtained from it beforehand and never read from
+    the document (#840). ``jwks`` must hold one issuer's keys only: with two
+    issuers' keys in it, either could sign in the other's name.
     """
     # Imported here: qwed_new is the same distribution, but loading it is
     # needed only for a document.
