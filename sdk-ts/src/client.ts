@@ -100,10 +100,9 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
  * `baseUrl` written out in full (`URL.href`), the URL to send; throw unless
- * what the client sends to it is protected on the way (#829). The check reads
- * the URL with no base, so it is sent as that absolute URL: a browser's fetch
- * reads a string against the page, and on an http page would take
- * `http:localhost:8000` as a path on the page's own host.
+ * what the client sends to it is protected on the way (#829). A URL that a
+ * browser's fetch would read against the page (`https:host`, `/path`) is
+ * refused, and the URL checked is the one sent.
  */
 function protectedHref(baseUrl: string, allowInsecureHttp: unknown): string {
     if (allowInsecureHttp !== undefined && typeof allowInsecureHttp !== 'boolean') {
@@ -117,7 +116,8 @@ function protectedHref(baseUrl: string, allowInsecureHttp: unknown): string {
     if (!transportIsProtected(baseUrl, true) || origin === undefined) {
         // Not plain http either: the opt-in would not help, so it is not named.
         throw new InsecureTransportError(
-            'baseUrl must be an https:// URL, or http:// to this machine, with a host; got one that is not',
+            'baseUrl must be an https:// URL, or http:// to this machine, written in full with // and a host; '
+            + 'got one that is not',
         );
     }
     throw new InsecureTransportError(
@@ -346,7 +346,7 @@ export class QWEDClient {
         // The URL asked, checked, and sent as the absolute URL checked
         // (#829): the API key goes nowhere that was not checked, even if
         // baseUrl was changed after the client was made (JavaScript does not
-        // keep it private), and a browser does not read it against the page.
+        // keep it private).
         const url = protectedHref(`${this.baseUrl}${endpoint}`, this.allowInsecureHttp);
 
         const controller = new AbortController();

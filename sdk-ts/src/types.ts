@@ -355,7 +355,8 @@ export interface QWEDClientOptions {
      * URL, or `http://` to this machine (`localhost`, a loopback address).
      * `http://` to another machine throws `InsecureTransportError` when the
      * client is made (#829), unless `allowInsecureHttp`; any other URL, such
-     * as another scheme or one with no host, always throws.
+     * as another scheme, one with no host, or one a browser would read
+     * against the page (`https:host`, `/path`), always throws.
      */
     baseUrl?: string;
     /**

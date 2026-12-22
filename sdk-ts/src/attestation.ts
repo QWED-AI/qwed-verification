@@ -120,16 +120,26 @@ export function keyFetchRefusal(baseUrl: unknown): string | undefined {
  *
  * `baseUrl` is a string, or a `URL` made with this realm's `URL`. Any other
  * value is refused, not turned into text: a `String` object, an object with
- * its own `toString`, and a `URL` made in another realm (a `node:vm`
- * context, an iframe) too. Pass such a URL's string (`url.href`).
+ * its own `toString` (a `URL` given one, or of a subclass, included), and a
+ * `URL` made in another realm (a `node:vm` context, an iframe) too. Pass such
+ * a URL's string (`url.href`).
+ *
+ * A string that a browser would read differently on some page is refused as
+ * well: with a scheme and no `//`, `https:host` is the server `host` read
+ * alone, but a path on the page's own server read on an https page.
  */
 export function transportIsProtected(baseUrl: unknown, allowPlainHttp = false): boolean {
-    if (typeof baseUrl !== 'string' && !(baseUrl instanceof URL)) {
-        return false;
-    }
     let url: URL;
     try {
-        url = new URL(String(baseUrl));
+        const text = typeof baseUrl === 'string' ? baseUrl : hrefOf(baseUrl);
+        if (text === undefined) {
+            return false;
+        }
+        url = new URL(text);
+        // Read on a page of its own scheme, the only kind that changes it.
+        if (new URL(text, `${url.protocol}//page.invalid/`).href !== url.href) {
+            return false;
+        }
     } catch {
         return false;
     }
@@ -140,6 +150,23 @@ export function transportIsProtected(baseUrl: unknown, allowPlainHttp = false): 
         return true;
     }
     return url.protocol === 'http:' && (allowPlainHttp === true || isThisMachine(url.hostname));
+}
+
+/**
+ * What a `URL` of this realm holds, read by the platform's own getter, or
+ * undefined for any other value. One whose `href` or text can say something
+ * else (a subclass, a property of its own) is not taken: the check would read
+ * one address and the caller's request another.
+ */
+function hrefOf(value: unknown): string | undefined {
+    if (!(value instanceof URL) || Object.getPrototypeOf(value) !== URL.prototype) {
+        return undefined;
+    }
+    if (['href', 'toString', Symbol.toPrimitive].some((key) => Object.getOwnPropertyDescriptor(value, key))) {
+        return undefined;
+    }
+    // Throws for an object that only has URL's prototype, and for a Proxy.
+    return Object.getOwnPropertyDescriptor(URL.prototype, 'href')?.get?.call(value) as string | undefined;
 }
 
 /**

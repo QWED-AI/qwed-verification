@@ -39,9 +39,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   the client is made, before any request. The URL is read as `fetch` reads
   it, so the host checked is the host asked, whatever userinfo, case,
   tabs, Unicode or numeric form it has (`127.1` is `127.0.0.1` to both),
-  and the request is sent to the URL checked, written out in full: a
-  browser's `fetch` reads a URL against the page, and on an http page
-  would send `http:localhost:8000` to the page's own host. Each request's
+  and the request is sent to the URL checked. A `baseUrl` that a browser's
+  `fetch` would read against the page it is on is refused: with a scheme
+  and no `//`, `https:host` is a path on the page's own server to an https
+  page and the server `host` to any other reader. Each request's
   URL is checked again, so a `baseUrl` changed after the client was made
   sends nothing. The error names only the URL's scheme, host and port.
   Requests no longer follow redirects, which could take the
@@ -58,14 +59,15 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     attestation keys in the clear: to verify attestations it must be given
     them pinned (`jwks`), and without them `getJwks()` and
     `verifyAttestation()` reject, as before. A server that answers with a
-    redirect is now an error. In a browser, a `baseUrl` with a scheme and
-    no `//` (`https:host`, `https:/host`) now goes to the host it names;
-    on a page of the same scheme it was a path on the page's own server.
-    Write the origin in full (`https://host`), and check it is the server
-    you mean. `keyFetchRefusal` read any value as text;
-    it now takes, as `transportIsProtected` does, only a string or a `URL`
-    of the SDK's own realm, and refuses any other value, such as a `URL`
-    made in another realm: pass its `href`.
+    redirect is now an error. A `baseUrl` with a scheme and no
+    `//` (`https:host`, `https:/host`) or with no scheme (`/qwed`) throws,
+    with or without the opt-in: write it in full (`https://host`), or, for
+    a path on the page's own server, pass
+    `new URL('/qwed', location.href).href`. `keyFetchRefusal` read any
+    value as text; it now takes, as `transportIsProtected` does, only a
+    string or a `URL` of the SDK's own realm, and refuses any other value,
+    such as a `URL` made in another realm, one of a subclass or one with
+    its own `toString`: pass its `href`.
   - Regression tests: `sdk-ts/tests/transport.test.ts`.
 
 ## [18.0.0] - 2026-12-20

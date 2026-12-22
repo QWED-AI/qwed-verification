@@ -24,9 +24,9 @@ import {
  * fetch has no page, so only an absolute URL reaches it).
  */
 function recordingFetch(page = 'http://app.example/page/') {
-    const requests: { url: URL; init?: RequestInit }[] = [];
+    const requests: { sent: string; url: URL; init?: RequestInit }[] = [];
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-        requests.push({ url: new URL(url, page), init });
+        requests.push({ sent: url, url: new URL(url, page), init });
         return new Response(JSON.stringify({ status: 'healthy' }), { status: 200 });
     });
     return requests;
@@ -68,10 +68,9 @@ afterEach(() => {
 // needed here.
 const PROTECTED = [
     'https://qwed.example.com', 'https://qwed.example.com:8443/base/', 'https://10.0.0.5', 'HTTPS://QWED.EXAMPLE.COM',
-    `https://user:pass${'@'}qwed.example.com`, 'https:qwed.example.com', 'http:localhost:8000', 'http:127.0.0.1',
-    // A scheme with no //, or one /, or backslashes: an absolute URL with no
-    // base, a path on the page's host to a browser's fetch if sent as it is.
-    'HTTP:localhost:8000', 'http:/localhost:8000', 'https:/qwed.example.com', 'http:\\\\localhost:8000',
+    `https://user:pass${'@'}qwed.example.com`,
+    // Two backslashes are read as //, on any page.
+    'http:\\\\localhost:8000', 'https:\\/qwed.example.com',
     'http://localhost:8000', 'http://localhost', 'http://localhost/', 'http://LOCALHOST:8000', 'HTTP://localhost:8000',
     'http://LocalHost:8000/api', 'http://127.0.0.1:8000', 'http://127.5.5.5:9000', 'http://127.255.255.255',
     'http://[::1]:8000', 'http://[0:0:0:0:0:0:0:1]:8000', 'http://127.1:8000', 'http://2130706433', 'http://0x7f.1',
@@ -88,7 +87,6 @@ const PROTECTED = [
 // Refused: plain http to any host that is not this machine, however it is
 // written, and any URL that is not https or http with a host.
 const PLAIN_HTTP_ELSEWHERE = [
-    'http:qwed.example.com', 'http:/qwed.example.com', 'http:localhost%2Eevil',
     'http://qwed.example.com', 'http://qwed:8000', 'http://10.0.0.5:8000', 'http://192.168.1.10', `http://${'0.0.0'}.0:8000`,
     'http://[fe80::1]:8000', 'http://[::ffff:127.0.0.1]:8000', 'http://[::]:8000', 'http://localhost.evil.example',
     'http://evil-localhost', 'http://localhost-evil', 'http://localhostevil.example', 'http://127.0.0.1.evil.example',
@@ -108,7 +106,73 @@ const NOT_HTTP_WITH_A_HOST = [
     'http://127.0.0.1%00.evil',
 ];
 
+// Refused, opt-in or not: a browser reads these against the page it is on. A
+// scheme with no //, or one slash, names a host read alone and a path on the
+// page's own server read on a page of the same scheme.
+const READ_AGAINST_THE_PAGE = [
+    'https:qwed.example.com', 'http:localhost:8000', 'http:127.0.0.1', 'HTTP:localhost:8000', 'http:/localhost:8000',
+    'https:/qwed.example.com', 'http:qwed.example.com', 'http:/qwed.example.com', 'http:localhost%2Eevil',
+    'https:\\qwed.example.com', ' https:qwed.example.com ', 'ht\ttps:qwed.example.com', 'https:\t/qwed.example.com',
+    'https:page.invalid', 'http:/page.invalid', `https:user${'@'}qwed.example.com`, 'https:[::1]', '/qwed', 'qwed/api',
+    './qwed', '?a=b', '#a', '\\qwed', '\\\\qwed.example.com', '//qwed.example.com',
+];
+
+const PAGES = ['http://app.example/page/', 'https://app.example/page/', 'https://localhost/', 'http://page.invalid/'];
+
 describe('transportIsProtected (#829)', () => {
+    it.each(READ_AGAINST_THE_PAGE)('refuses what a browser reads against the page, opt-in or not: %j', (baseUrl) => {
+        expect(transportIsProtected(baseUrl)).toBe(false);
+        expect(transportIsProtected(baseUrl, true)).toBe(false);
+        expect(keyFetchRefusal(baseUrl)).toMatch(/plain http/);
+    });
+
+    it('takes only URLs that every page reads as the same address', () => {
+        // Every separator between the scheme and the host, by every scheme
+        // spelling and host, on every page.
+        let taken = 0;
+        for (const scheme of ['http:', 'https:', 'HTTPS:', ' https:', 'ht\ttp:']) {
+            for (const between of ['', '/', '\\', '//', '\\\\', '/\\', '\\/', '///', '/\t/', '\t', '/ /', '\n//']) {
+                for (const host of ['localhost', '127.0.0.1:8000', '[::1]', 'qwed.example.com/base', `a${'@'}page.invalid`]) {
+                    const baseUrl = `${scheme}${between}${host}`;
+                    if (!transportIsProtected(baseUrl, true)) continue;
+                    taken += 1;
+                    for (const page of PAGES) {
+                        expect(new URL(baseUrl, page).href, `${JSON.stringify(baseUrl)} on ${page}`).toBe(new URL(baseUrl).href);
+                    }
+                }
+            }
+        }
+        // Not vacuous: 5 schemes by 5 hosts by the 7 that read as // or more.
+        expect(taken).toBe(175);
+    });
+
+    it('refuses a URL changed to read as another, and one that only has its prototype', () => {
+        const good = 'https://good.example/';
+        class Sub extends URL {
+            toString() { return good; }
+        }
+        class PlainSub extends URL {}
+        const changed = (key: PropertyKey, value: unknown) =>
+            Object.defineProperty(new URL('http://evil.example'), key, { value, configurable: true });
+        const values: [string, unknown][] = [
+            ['its own toString', changed('toString', () => good)],
+            ['its own href', changed('href', good)],
+            ['its own Symbol.toPrimitive', changed(Symbol.toPrimitive, () => good)],
+            ['a subclass with a toString', new Sub('http://evil.example')],
+            ['a subclass', new PlainSub(good)],
+            ['the prototype only', Object.create(URL.prototype)],
+            ['a Proxy', new Proxy(new URL(good), {})],
+        ];
+        for (const [name, value] of values) {
+            expect(transportIsProtected(value), name).toBe(false);
+            expect(transportIsProtected(value, true), name).toBe(false);
+            expect(keyFetchRefusal(value), name).toMatch(/plain http/);
+        }
+        // One that was not changed is read as it is.
+        expect(transportIsProtected(new URL('http://evil.example'))).toBe(false);
+        expect(transportIsProtected(new URL('http://localhost:8000'))).toBe(true);
+    });
+
     it.each(PROTECTED)('takes %j', (baseUrl) => {
         expect(transportIsProtected(baseUrl)).toBe(true);
         expect(keyFetchRefusal(baseUrl)).toBeUndefined();
@@ -172,7 +236,7 @@ describe('transportIsProtected (#829)', () => {
 describe('the client (#829)', () => {
     it.each(PROTECTED)('is made for %j, and its requests go where was checked, on any page', async (baseUrl) => {
         // The host the check reads; the request must go there, whatever page
-        // a browser reads the URL against (http:x is a path on an http page).
+        // a browser reads the URL against.
         const checked = new URL(baseUrl.trim()).host;
         for (const page of ['http://app.example/page/', 'https://app.example/page/']) {
             const requests = recordingFetch(page);
@@ -181,7 +245,9 @@ describe('the client (#829)', () => {
             await client.health();
 
             expect(requests).toHaveLength(1);
-            const { url, init } = requests[0];
+            const { sent, url, init } = requests[0];
+            // The URL checked is the one sent, not the string it was read from.
+            expect(sent).toBe(new URL(sent).href);
             expect(url.host).toBe(checked);
             expect(url.protocol === 'https:' || (url.protocol === 'http:' && isThisMachine(url))).toBe(true);
             expect(init?.redirect).toBe('manual');
@@ -190,14 +256,14 @@ describe('the client (#829)', () => {
 
     it('fetches the keys from the URL it checked, on any page', async () => {
         for (const page of ['http://app.example/page/', 'https://app.example/page/']) {
-            for (const baseUrl of ['http:localhost:8000', 'https:qwed.example.com']) {
+            for (const baseUrl of ['http:\\\\LOCALHOST:8000', 'https://QWED.example.com']) {
                 const requests = recordingFetch(page);
                 const client = new QWEDClient({ apiKey: 'secret-key', baseUrl });
 
                 await client.getJwks(true).catch(() => undefined);
 
                 expect(requests.map(({ url }) => url.host)).toEqual([new URL(baseUrl).host]);
-                expect(requests[0].url.pathname).toBe('/.well-known/jwks.json');
+                expect(requests[0].sent).toBe(`${new URL(baseUrl).origin}/.well-known/jwks.json`);
             }
         }
     });
@@ -239,7 +305,7 @@ describe('the client (#829)', () => {
         expect(requests).toHaveLength(1);
     });
 
-    it.each(NOT_HTTP_WITH_A_HOST)('is not made for %j, opt-in or not, and the opt-in is not named', (baseUrl) => {
+    it.each([...NOT_HTTP_WITH_A_HOST, ...READ_AGAINST_THE_PAGE])('is not made for %j, opt-in or not, and the opt-in is not named', (baseUrl) => {
         const requests = recordingFetch();
         for (const allowInsecureHttp of [undefined, false, true]) {
             let thrown: unknown;
