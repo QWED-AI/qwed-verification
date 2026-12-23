@@ -172,7 +172,8 @@ def test_every_model_gets_its_turn_before_the_job_ends():
     models = 1 + len(json.loads(env["CONFIG__FALLBACK_MODELS"]))
     assert env["CONFIG__RETRY_SAME_MODEL_ON_TIMEOUT"] == "false"
     assert env["CONFIG__NUM_RETRIES"] == "0"
-    assert models * int(env["CONFIG__AI_TIMEOUT"]) < JOB["timeout-minutes"] * 60
+    tries = 2  # PR-Agent's own limit when an answer cannot be read
+    assert models * tries * int(env["CONFIG__AI_TIMEOUT"]) < JOB["timeout-minutes"] * 60
 
 
 def test_it_reviews_and_changes_nothing_else():
@@ -197,6 +198,11 @@ def test_it_reviews_and_changes_nothing_else():
     ("https://.", None),
     ("https://gw", None),
     ("https://gw..example.test", None),
+    ("https://-.test", None),
+    ("https://-gw.example.test", None),
+    ("https://gw-.example.test", None),
+    ("https://gw.example.-test", None),
+    ("https://gw.example.test-", None),
     ("https://gw.example.test.", None),
     ("https://gw.example.test/other", None),
     ("https://user@gw.example.test", None),

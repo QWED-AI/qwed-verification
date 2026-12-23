@@ -49,7 +49,7 @@ jobs:
         )
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     # A new push stops the review of the one before it. A comment gets a group
     # of its own, so it never stops a review.
     concurrency:
@@ -71,7 +71,7 @@ jobs:
             echo "::error::The secret NEON_AI_GATEWAY_TOKEN is not set."
             exit 1
           fi
-          if ! [[ "$base" =~ ^https://([A-Za-z0-9-]+\.)+[A-Za-z0-9-]+$ ]]; then
+          if ! [[ "$base" =~ ^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]]; then
             echo "::error::The secret NEON_AI_GATEWAY_BASE_URL must be https:// and a host."
             exit 1
           fi
@@ -91,8 +91,9 @@ jobs:
           # Below the gateway's limit of 200,000 input tokens a minute. A
           # larger diff is cut, and the review says which files it left out.
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: '150000'
-          # One try of at most five minutes on each model, so both fit in the
-          # job's limit. /review runs it again.
+          # At most five minutes a try. A model gets one try, or two when its
+          # answer cannot be read, which no setting changes; the job's limit
+          # leaves room for two on each. /review runs it again.
           CONFIG__AI_TIMEOUT: '300'
           CONFIG__RETRY_SAME_MODEL_ON_TIMEOUT: 'false'
           CONFIG__NUM_RETRIES: '0'  # after a 429, a 5xx or a lost connection
@@ -105,7 +106,9 @@ jobs:
           GITHUB_ACTION_CONFIG__AUTO_DESCRIBE: 'false'
           GITHUB_ACTION_CONFIG__AUTO_IMPROVE: 'false'
           # One comment, updated on each push, and inline findings: no labels,
-          # and no second comment to say that the first was updated.
+          # and no second comment to say that the first was updated. A member's
+          # /review can change such settings for its own run with --arguments;
+          # PR-Agent refuses those for auto-approval, keys and addresses.
           PR_REVIEWER__ENABLE_REVIEW_LABELS_SECURITY: 'false'
           PR_REVIEWER__ENABLE_REVIEW_LABELS_EFFORT: 'false'
           PR_REVIEWER__FINAL_UPDATE_MESSAGE: 'false'
