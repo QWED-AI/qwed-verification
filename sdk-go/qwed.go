@@ -407,6 +407,9 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 
+	// Plain http to another machine is allowed (WithAllowInsecureHTTP).
+	allowInsecureHTTP bool
+
 	// The server's attestation keys (#319). jwksMu guards the fields after
 	// it and is held only briefly; jwksSlot lets one caller fetch at a time,
 	// and waiting for it ends with the waiter's context.
@@ -426,7 +429,11 @@ type Client struct {
 // ClientOption configures the client.
 type ClientOption func(*Client)
 
-// WithBaseURL sets a custom base URL.
+// WithBaseURL sets the server's URL: https, or http to this machine
+// ("localhost" or a loopback address). A request to any other is refused
+// before it is sent, with an error that wraps ErrInsecureTransport, since it
+// would carry the API key and the query in clear text (#828); see
+// WithAllowInsecureHTTP.
 func WithBaseURL(url string) ClientOption {
 	return func(c *Client) {
 		c.baseURL = url
@@ -440,7 +447,9 @@ func WithTimeout(timeout time.Duration) ClientOption {
 	}
 }
 
-// WithHTTPClient sets a custom HTTP client.
+// WithHTTPClient sets a custom HTTP client. Its CheckRedirect is not used:
+// the client never follows a redirect (#828). Its Transport is used as it is,
+// so a proxy set there gets plain http requests to this machine as well.
 func WithHTTPClient(client *http.Client) ClientOption {
 	return func(c *Client) {
 		c.httpClient = client
@@ -453,8 +462,8 @@ func WithHTTPClient(client *http.Client) ClientOption {
 // against keys the connection cannot replace. Without it the keys come from
 // the base URL, and are as good as that connection: they are fetched over
 // https, or from this machine, and never over plain http from another
-// (ErrInsecureKeyFetch). A client of a server reached over plain http pins
-// its keys. A nil or empty JWKS pins no key: every token is then refused.
+// (ErrInsecureKeyFetch). A client of a server reached over plain http
+// (WithAllowInsecureHTTP) pins its keys. A nil or empty JWKS pins no key: every token is then refused.
 func WithJWKS(jwks *JWKS) ClientOption {
 	return func(c *Client) {
 		pinned := &JWKS{}
@@ -597,19 +606,28 @@ func (c *Client) request(ctx context.Context, method, path string, body, result 
 		bodyReader = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+	req, err := c.newRequest(ctx, method, path, bodyReader)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-API-Key", c.apiKey)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if isRedirect(resp.StatusCode) {
+		return &QWEDError{
+			Code: codeRedirect,
+			Message: "the server answered with a redirect, which the client does not follow: " +
+				"the API key would go wherever it points. Set the base URL to the server itself",
+			StatusCode: resp.StatusCode,
+		}
+	}
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {

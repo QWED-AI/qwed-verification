@@ -132,6 +132,31 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     such as a `URL` made in another realm, one of a subclass or one with
     its own `toString`: pass its `href`.
   - Regression tests: `sdk-ts/tests/transport.test.ts`.
+- **The Go SDK no longer sends the API key over plain http to another
+  machine (#828).** The client took any base URL and sent the key, and every
+  query, to it. A request is now sent only over `https://`, or `http://` to
+  this machine (`localhost`, a loopback address), the rule its key fetch
+  already used (#735), now shared. Any other returns an error that wraps the
+  new `ErrInsecureTransport`, before anything is sent; it names only the URL's
+  scheme, host and port. `NewClient` is unchanged and returns no error.
+  - **Redirects are not followed.** `net/http` sent the key, and with a 307 or
+    308 the query too, on to any host a redirect named. A request answered with
+    a redirect (301, 302, 303, 307 or 308) now returns a `*QWEDError` with code
+    `QWED-TRANSPORT-002`, whatever the `CheckRedirect` of a client given with
+    `WithHTTPClient`.
+  - **`http://LOCALHOST` no longer goes to the proxy.** With `HTTP_PROXY` set,
+    `net/http` keeps requests to `localhost` from the proxy, but only when the
+    name is in lower case. In capitals the key, and the fetch of the
+    attestation keys, went to the proxy in clear text. The name is now sent in
+    lower case.
+  - `KeyFetchRefusal` no longer takes `localhost` spelt with a long s (U+017F)
+    for `localhost`.
+  - **Upgrading:** a client of a remote server over plain http either moves to
+    https, or adds `WithAllowInsecureHTTP()` where the network to the server is
+    trusted. That client still does not fetch the server's attestation keys in
+    the clear: give it them with `WithJWKS`. A server that answers with a
+    redirect is now an error: set the base URL to the server itself.
+  - Regression tests: `sdk-go/transport_test.go`.
 
 ## [18.0.0] - 2026-12-20
 

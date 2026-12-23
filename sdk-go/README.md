@@ -171,6 +171,24 @@ client := qwed.NewClient("api-key",
 )
 ```
 
+The base URL is an `https://` URL, or `http://` to this machine (`localhost`,
+a loopback address). Any other, such as `http://qwed.example.com`, would send
+the API key and every query in clear text, so each request returns an error
+that wraps `ErrInsecureTransport` and nothing is sent (#828). `NewClient`
+itself returns no error. The URL is read as `net/http` reads it, so the host
+checked is the host asked.
+
+Where the network to the server is trusted (a private or container network),
+add `qwed.WithAllowInsecureHTTP()`. It opens `http://` only; other schemes are
+still refused. The attestation keys are still never fetched over plain http
+from another machine, so to verify attestations such a client must be given
+them with `WithJWKS`.
+
+The client does not follow redirects, which could take the key elsewhere,
+whatever the `CheckRedirect` of a client given with `WithHTTPClient`. Its
+`Transport` is used as it is: a proxy you set there also gets plain http
+requests to this machine. The proxy named by `HTTP_PROXY` does not.
+
 ## Testing with Mocks
 
 The SDK provides a `Verifier` interface for easy mocking:
@@ -212,6 +230,12 @@ if err != nil {
     }
 }
 ```
+
+A base URL that would send the API key in clear text to another machine gives
+an error for which `errors.Is(err, qwed.ErrInsecureTransport)` is true; see
+[Client Options](#client-options). A request answered with a redirect gives a
+`*QWEDError` with code `QWED-TRANSPORT-002`, and nothing is sent on. A redirect
+on the attestation key fetch is `ErrKeysUnavailable`.
 
 ## Response Types
 
