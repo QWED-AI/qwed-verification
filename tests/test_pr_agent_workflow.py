@@ -171,6 +171,7 @@ def test_every_model_gets_its_turn_before_the_job_ends():
     env = REVIEW["env"]
     models = 1 + len(json.loads(env["CONFIG__FALLBACK_MODELS"]))
     assert env["CONFIG__RETRY_SAME_MODEL_ON_TIMEOUT"] == "false"
+    assert env["CONFIG__NUM_RETRIES"] == "0"
     assert models * int(env["CONFIG__AI_TIMEOUT"]) < JOB["timeout-minutes"] * 60
 
 

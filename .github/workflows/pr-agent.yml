@@ -91,9 +91,11 @@ jobs:
           # Below the gateway's limit of 200,000 input tokens a minute. A
           # larger diff is cut, and the review says which files it left out.
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: '150000'
-          # At most five minutes on each model, so both fit in the job's limit.
+          # One try of at most five minutes on each model, so both fit in the
+          # job's limit. /review runs it again.
           CONFIG__AI_TIMEOUT: '300'
           CONFIG__RETRY_SAME_MODEL_ON_TIMEOUT: 'false'
+          CONFIG__NUM_RETRIES: '0'  # after a 429, a 5xx or a lost connection
           CONFIG__ENABLE_AUTO_APPROVAL: 'false'
           # Read from the default branch.
           CONFIG__REPO_CONTEXT_FILES: '["QWED_RULES.md"]'
