@@ -201,6 +201,23 @@ let client = QWEDClient::with_options(
 );
 ```
 
+By default the base URL is an `https://` URL, or `http://` to this machine
+(`localhost`, a loopback address). Any other, such as
+`http://qwed.example.com`, would send the API key and every query in clear
+text, so each request returns `Error::InsecureTransport` and nothing is sent
+(#830). The URL is read as `reqwest` reads it, so the host checked is the host
+asked.
+
+Where the network to the server is trusted (a private or container network),
+add `.with_allow_insecure_http()`. It opens `http://` only; other schemes are
+still refused. The attestation keys are still never fetched over plain http
+from another machine, so to verify attestations such a client must be given
+them with `.with_jwks(jwks)`.
+
+The client does not follow redirects, which could take the key elsewhere.
+Plain http to this machine does not go through the proxy that `HTTP_PROXY` or
+`ALL_PROXY` names; other requests do.
+
 ## Error Handling
 
 ```rust
@@ -208,12 +225,20 @@ use qwed::{QWEDClient, Error};
 
 match client.verify("test").await {
     Ok(result) => println!("Admitted: {}", result.is_admitted()),
-Err(Error::Auth) => eprintln!("Invalid API key"),
+    Err(Error::Auth) => eprintln!("Invalid API key"),
     Err(Error::RateLimit) => eprintln!("Rate limit exceeded"),
     Err(Error::Api { code, message }) => eprintln!("Error {}: {}", code, message),
     Err(e) => eprintln!("Error: {}", e),
 }
 ```
+
+Unless the client was made with `with_allow_insecure_http()`, an API request to
+a base URL that would send the key in clear text to another machine gives
+`Error::InsecureTransport`; the attestation key fetch from such a URL gives
+`AttestationError::KeysUnavailable`, with or without it. An API request
+answered with a redirect gives `Error::Api` with code `QWED-TRANSPORT-002`, and
+nothing is sent on. A redirect on the attestation key fetch is
+`AttestationError::KeysUnavailable`.
 
 ## Types
 
@@ -224,7 +249,7 @@ Err(Error::Auth) => eprintln!("Invalid API key"),
 | `Admission` | Enum: Admit, Blocked, Unknown |
 | `VerificationResponse` | The DiagnosticResult envelope, with `is_admitted()` |
 | `BatchResponse`, `BatchResult` | A batch job and its items; each item (`BatchResult`) has `is_admitted()` |
-| `Error` | Error enum with Http, Auth, RateLimit, Api and Serialization variants |
+| `Error` | Error enum with Http, Auth, RateLimit, Api, Serialization and InsecureTransport variants |
 | `AttestationOptions` | How to verify an attestation: `AttestationOptions::new()`, then `.query(...)`, `.issuer(...)`, `.leeway(...)` |
 | `AttestationClaims` | A verified token's claims: `iss`, `sub`, `iat`, `exp`, `nbf`, `jti` and `qwed` (`QwedClaims`, with the attested `AttestedResult`) |
 | `AttestationError` | Why an attestation was not accepted: `Rejected`, `KeyMismatch` (fetching the keys again may help) or `KeysUnavailable` |

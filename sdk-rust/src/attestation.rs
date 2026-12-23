@@ -605,32 +605,7 @@ impl KeyCache {
 /// refused.
 pub fn key_fetch_refusal(base_url: &str) -> Option<&'static str> {
     const REFUSAL: &str = "attestation keys are not fetched over plain http from a host that is not this machine: whoever controls the connection could serve their own. Pin the keys, or use https";
-    let Ok(url) = reqwest::Url::parse(base_url) else {
-        return Some(REFUSAL);
-    };
-    let host = url.host_str().unwrap_or_default();
-    let allowed = match url.scheme() {
-        "https" => !host.is_empty(),
-        "http" => is_this_machine(host),
-        _ => false,
-    };
-    if allowed {
-        None
-    } else {
-        Some(REFUSAL)
-    }
-}
-
-/// Whether `host`, as the URL gives it, is `localhost` or a loopback address.
-fn is_this_machine(host: &str) -> bool {
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(host);
-    bare == "localhost"
-        || bare
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+    (!crate::transport::keys_may_be_fetched(base_url)).then_some(REFUSAL)
 }
 
 impl QWEDClient {
@@ -643,10 +618,10 @@ impl QWEDClient {
         if let Some(refusal) = key_fetch_refusal(&self.base_url) {
             return Err(unavailable(refusal));
         }
-        // The key client follows no redirects: one from an allowed server
-        // could lead to plain http on another machine.
+        // The client follows no redirects: one from an allowed server could
+        // lead to plain http on another machine.
         let response = self
-            .key_client
+            .client
             .get(format!("{}{}", self.base_url, JWKS_PATH))
             .send()
             .await
