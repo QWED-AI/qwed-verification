@@ -47,6 +47,7 @@ def test_the_languages_are_the_patterns_the_scans_use():
 
 @pytest.mark.parametrize("mode, other", [("scan-code", "bad.js"), ("verify-shell", "bad.bash")])
 def test_a_scan_reads_only_its_own_language(scan, mode, other):  # noqa: F811
+    assert "of a kind the mode scans" in _rows()["What it reads"][0]
     _, content, _ = FOUND[mode]
     _, out = scan(mode, {other: content})
     assert (str(out["files_scanned"]), out["admission"]) == ("0", "DENY")
@@ -65,7 +66,7 @@ def test_a_policy_file_changes_nothing(scan, mode):  # noqa: F811
     name, content, _ = FOUND[mode]
     code, plain = scan(mode, {name: content})
     policy = f"suppressions:\n  - pattern=* reason=reviewed path=**\n  - path={name}\n"
-    code_with, with_policy = scan(mode, {".qwed.yml": policy})
+    code_with, with_policy = scan(mode, {name: content, ".qwed.yml": policy})
     assert code == code_with == 1
     assert with_policy["findings_count"] == plain["findings_count"]
     assert with_policy["admission"] == plain["admission"] == "DENY"
