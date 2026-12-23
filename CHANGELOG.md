@@ -186,6 +186,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     arm for `InsecureTransport`.
   - Regression tests: `sdk-rust/tests/transport.rs`,
     `sdk-rust/src/transport.rs`.
+- **The Python SDK and the CLI no longer send requests for this machine to a
+  proxy (#852).** With `HTTP_PROXY` or `ALL_PROXY` set, or a proxy in the
+  system settings of Windows or macOS, `httpx` sent a request for
+  `http://localhost:8000`, the default `base_url`, to that proxy in clear
+  text, API key and query included. The proxy could also answer it, and serve
+  its own attestation keys. Plain http to this machine (`localhost`, a
+  loopback address) now goes straight there, from `QWEDClient`,
+  `QWEDAsyncClient` and the integrations that use them, and from `qwed init`
+  (the signup password), `qwed doctor`, `qwed context` and `qwed audit` (the
+  access token). `https://` requests still use the proxy, which sees only the
+  tunnel, and so does plain http to another machine with
+  `allow_insecure_http=True`.
+  - **`base_url` cannot be changed on a client.** Code that set
+    `client.base_url` got past the check of #816, and would get past this one:
+    the API key went in clear text to the new URL. It also kept the first
+    server's attestation keys. It now raises `AttributeError`.
+  - **Upgrading:** make another client for another server, where code changed
+    `client.base_url`. A server at `http://localhost` that was reached only
+    through a proxy no longer is: give its own URL, over https.
+  - Regression tests: `tests/test_issue_852_local_proxy.py`.
 
 ## [18.0.0] - 2026-12-20
 

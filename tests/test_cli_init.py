@@ -472,7 +472,7 @@ def test_bootstrap_api_key_success(monkeypatch):
             return self._payload
 
     class _Client:
-        def __init__(self, timeout):
+        def __init__(self, timeout, **_options):
             self.timeout = timeout
             self.calls = []
 
@@ -511,7 +511,7 @@ def test_bootstrap_api_key_retries_with_alias_when_org_taken(monkeypatch):
             return self._payload
 
     class _Client:
-        def __init__(self, timeout):
+        def __init__(self, timeout, **_options):
             self.timeout = timeout
             self.signup_calls = 0
 
@@ -551,7 +551,7 @@ def test_bootstrap_api_key_fails_when_signup_returns_no_token(monkeypatch):
             return self._payload
 
     class _Client:
-        def __init__(self, timeout):
+        def __init__(self, timeout, **_options):
             self.timeout = timeout
 
         def __enter__(self):
@@ -584,7 +584,7 @@ def test_bootstrap_api_key_fails_when_api_key_endpoint_errors(monkeypatch):
             return self._payload
 
     class _Client:
-        def __init__(self, timeout):
+        def __init__(self, timeout, **_options):
             self.timeout = timeout
 
         def __enter__(self):
@@ -619,7 +619,7 @@ def test_bootstrap_api_key_fails_when_key_missing(monkeypatch):
             return self._payload
 
     class _Client:
-        def __init__(self, timeout):
+        def __init__(self, timeout, **_options):
             self.timeout = timeout
 
         def __enter__(self):
@@ -654,7 +654,7 @@ def test_bootstrap_api_key_fails_when_alias_signup_still_fails(monkeypatch):
             return self._payload
 
     class _Client:
-        def __init__(self, timeout):
+        def __init__(self, timeout, **_options):
             self.timeout = timeout
             self.signup_calls = 0
 
@@ -689,7 +689,7 @@ def test_bootstrap_api_key_fails_on_non_retryable_signup_error(monkeypatch):
             return self._payload
 
     class _Client:
-        def __init__(self, timeout):
+        def __init__(self, timeout, **_options):
             self.timeout = timeout
 
         def __enter__(self):

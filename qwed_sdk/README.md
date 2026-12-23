@@ -329,6 +329,14 @@ That client still fetches no keys in the clear: to verify attestations, pin
 them (`jwks=`, above). The LangChain, LlamaIndex and CrewAI integrations
 take `https://` or this machine only.
 
+Plain http to this machine does not go through a proxy: the clients and the
+CLI ignore `HTTP_PROXY`, `ALL_PROXY` and the system's proxy settings for it
+(#852). Requests over `https://` use the proxy as before.
+
+A client keeps the `base_url` it was made with: `client.base_url` can be read,
+not changed, since these checks were made for that URL. Make another client for
+another server.
+
 ### Verification Context documents
 
 A document's `proof_ref` is a commitment anyone can compute, so it does not
