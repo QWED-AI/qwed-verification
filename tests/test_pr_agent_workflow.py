@@ -176,6 +176,14 @@ def test_every_model_gets_its_turn_before_the_job_ends():
     assert models * tries * int(env["CONFIG__AI_TIMEOUT"]) < JOB["timeout-minutes"] * 60
 
 
+def test_every_model_is_told_how_long_to_think_and_answer():
+    env = REVIEW["env"]
+    models = [env["CONFIG__MODEL"], *json.loads(env["CONFIG__FALLBACK_MODELS"])]
+    assert json.loads(env["CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS"]) == models
+    assert env["CONFIG__REASONING_EFFORT"] == "low"  # "medium" means the most to GLM 5.4
+    assert 32_000 <= int(env["CONFIG__MAX_OUTPUT_TOKENS"]) <= 262_144  # GLM 5.4's limit
+
+
 def test_it_reviews_and_changes_nothing_else():
     env = REVIEW["env"]
     assert env["GITHUB_ACTION_CONFIG__AUTO_REVIEW"] == "true"

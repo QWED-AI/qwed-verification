@@ -91,6 +91,12 @@ jobs:
           # Below the gateway's limit of 200,000 input tokens a minute. A
           # larger diff is cut, and the review says which files it left out.
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: '150000'
+          # Left to themselves both models think at length: one took over five
+          # minutes, the other used up its output before it answered. PR-Agent
+          # sends the effort only to models that it knows or that are named here.
+          CONFIG__REASONING_EFFORT: low
+          CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS: '["openai/glm-5-4", "openai/deepseek-v4-1-flash-1214-fast"]'
+          CONFIG__MAX_OUTPUT_TOKENS: '64000'
           # At most five minutes a try. A model gets one try, or two when its
           # answer cannot be read, which no setting changes; the job's limit
           # leaves room for two on each. /review runs it again.
