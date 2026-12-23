@@ -77,6 +77,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Added
 
+- **README: when to use the Action's scan modes and when QWED Security
+  (#842).** A table sets the two side by side: where each runs, what it reads
+  and refuses, languages, repository policy, whether the result is signed, and
+  cost.
 - **How to verify a document from an issuer that is not a QWED server
   (#840).** The integration contract has a section on it: pin the issuer's
   JWKS and its `iss`, hold each issuer's keys apart, and the calls that verify
