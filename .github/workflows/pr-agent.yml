@@ -9,11 +9,11 @@ name: PR-Agent review
 # - a pull request from a branch of this repository. One from a fork gets no
 #   secrets from GitHub, so it is skipped;
 # - an organisation member's comment on a pull request, a fork's included,
-#   that starts with /review or /ask.
+#   that is /review, or starts with "/review " or "/ask ".
 #
-# pull_request, never pull_request_target, and no checkout: PR-Agent reads the
-# diff through the API, and its settings only from here and from the default
-# branch, so a pull request cannot change how it is reviewed.
+# No step checks out the pull request's code: PR-Agent reads the diff through
+# the API, and its settings only from here and from the default branch, so a
+# pull request cannot change how it is reviewed.
 on:
   pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
@@ -39,7 +39,11 @@ jobs:
           github.event_name == 'issue_comment' &&
           github.event.issue.pull_request &&
           (github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'OWNER') &&
-          (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/ask '))
+          (
+            github.event.comment.body == '/review' ||
+            startsWith(github.event.comment.body, '/review ') ||
+            startsWith(github.event.comment.body, '/ask ')
+          )
         )
       )
     runs-on: ubuntu-latest
@@ -53,10 +57,12 @@ jobs:
       # The secret is the gateway's host, with or without a trailing /v1.
       - name: Check the gateway settings
         env:
+          LC_ALL: C  # so that A-Z below is ASCII only
           BASE_URL: ${{ secrets.NEON_AI_GATEWAY_BASE_URL }}
           TOKEN: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
         run: |
-          base="$(printf '%s' "$BASE_URL" | tr -d '[:space:]')"
+          base="${BASE_URL#"${BASE_URL%%[![:space:]]*}"}"
+          base="${base%"${base##*[![:space:]]}"}"
           base="${base%/}"
           base="${base%/v1}"
           if [ -z "$TOKEN" ]; then

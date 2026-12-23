@@ -135,6 +135,7 @@ def test_no_one_outside_the_organisation_can_spend_the_credits(association):
 
 @pytest.mark.parametrize("body", [
     "/describe", "/improve", "/config", "/help", "/ask", "/asks x", "review", "", None,
+    "/reviewer", "/reviews", "/reviewed", "/reviewing", "/review-now", "/review_now", "/review\u200b", "/review\u00a0x",
     " /review", "\n/review", "\u200b/review", "\uff0freview", "please /review", "> /review",
 ])
 def test_only_the_two_commands_start_it(body):
@@ -185,12 +186,16 @@ def test_it_reviews_and_changes_nothing_else():
     ("https://user@gw.example.test", None),
     ("https://gw.example.test?x=1", None),
     ("https://gw.example.test;id", None),
+    ("https://gw.example.test foo", None),
+    ("https://gw.example .test", None),
+    ("https://gw.example.test\t/v1", None),
+    (" \n\t ", None),
     ("https://gw.ex\u0430mple.test", None),  # Cyrillic a
     ("https://gw.example.test\nOPENAI__KEY=x", None),
 ])
 def test_the_gateway_address_is_https_and_a_host(tmp_path, url, base):
     out = tmp_path / "github_env"
-    env = {"PATH": os.environ["PATH"], "LC_ALL": "C", "BASE_URL": url, "TOKEN": "t", "GITHUB_ENV": str(out)}
+    env = {"PATH": os.environ["PATH"], "LC_ALL": CHECK["env"]["LC_ALL"], "BASE_URL": url, "TOKEN": "t", "GITHUB_ENV": str(out)}
     done = subprocess.run(["bash", "-e", "-c", CHECK["run"]], env=env, capture_output=True, text=True, check=False)
     assert (done.returncode == 0) is (base is not None)
     assert (out.read_text() if out.exists() else None) == (f"GATEWAY_API_BASE={base}\n" if base else None)
