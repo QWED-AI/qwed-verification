@@ -14,7 +14,7 @@ go get github.com/QWED-AI/qwed-verification/sdk-go/v18
 
 The module lives in the `sdk-go/` subdirectory and tracks the main QWED version
 line, so it carries the `/v18` major-version suffix and is released under
-`sdk-go/vX.Y.Z` tags, such as `go get github.com/QWED-AI/qwed-verification/sdk-go/v18@v18.0.0`.
+`sdk-go/vX.Y.Z` tags, such as `go get github.com/QWED-AI/qwed-verification/sdk-go/v18@v18.0.1`.
 
 ## Quick Start
 

@@ -1,6 +1,6 @@
 {
     "name": "@qwed-ai/sdk",
-    "version": "18.0.0",
+    "version": "18.0.1",
     "description": "TypeScript SDK for QWED: open-source verification for LLM and AI-agent output.",
     "main": "dist/index.js",
     "module": "dist/index.mjs",
