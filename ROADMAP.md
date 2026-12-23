@@ -42,7 +42,7 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - The statement a route verifies must be text, and an audit row is checked as the database stored it before it is committed (v17.0.2)
 - Slow requests no longer stop the server: no database connection is held while an engine or a model runs, and nothing waits for the database on the event loop (v17.0.3)
 - Integration gates that block: the LangChain and CrewAI `block_on_failure` options stop an output QWED refused; claimed amounts are never rounded in `SchemaVerifier`; by default the Python SDK sends its API key over https or to this machine only, and `allow_insecure_http=True` turns that off (v18.0.0)
-- `ExfiltrationGuard` finds card numbers, SSNs, IBANs, AWS keys and JWTs next to ordinary text, not only on their own (v18.0.1)
+- `ExfiltrationGuard` finds card numbers, SSNs, IBANs, AWS keys and JWTs in ordinary text, not only on their own; the CHANGELOG lists the forms still missed (v18.0.1)
 - Security and soundness fixes (v7.2.0 to v18.0.1)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust
