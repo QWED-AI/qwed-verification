@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -104,13 +103,20 @@ func TestAProtectedRequestIsSentToTheHostGiven(t *testing.T) {
 		"HTTPS://qwed.example.com:8443/base":  "qwed.example.com:8443",
 		"https://10.0.0.5":                    "10.0.0.5",
 		"https://u" + at + "qwed.example.com": "qwed.example.com",
-		"http://localhost:8000":               "localhost:8000",
-		"http://localhost":                    "localhost",
-		"http://127.0.0.1:8000":               "127.0.0.1:8000",
-		"http://127.5.5.5:9000":               "127.5.5.5:9000",
-		"http://[::1]:8000":                   "[::1]:8000",
-		"http://[0:0:0:0:0:0:0:1]:8000":       "[0:0:0:0:0:0:0:1]:8000",
-		"http://[::ffff:127.0.0.1]:8000":      "[::ffff:127.0.0.1]:8000",
+		// An empty port is the scheme's own. net/http drops the colon.
+		"https://qwed.example.com:":      "qwed.example.com",
+		"https://qwed.example.com:/v1/":  "qwed.example.com",
+		"http://localhost:":              "localhost",
+		"http://[::1]:":                  "[::1]",
+		"https://QWED.example.com/?a=b":  "QWED.example.com",
+		"https://b\u00fccher.example":    "b\u00fccher.example",
+		"http://localhost:8000":          "localhost:8000",
+		"http://localhost":               "localhost",
+		"http://127.0.0.1:8000":          "127.0.0.1:8000",
+		"http://127.5.5.5:9000":          "127.5.5.5:9000",
+		"http://[::1]:8000":              "[::1]:8000",
+		"http://[0:0:0:0:0:0:0:1]:8000":  "[0:0:0:0:0:0:0:1]:8000",
+		"http://[::ffff:127.0.0.1]:8000": "[::ffff:127.0.0.1]:8000",
 		// net/http would hand these two to the proxy HTTP_PROXY names, which
 		// "localhost" in lower case is kept from.
 		"http://LOCALHOST:8000": "localhost:8000",
@@ -312,22 +318,26 @@ func TestTheClientsTimeoutStillEndsARequest(t *testing.T) {
 }
 
 // Whatever the base URL, a plain http request leaves only for this machine,
-// read here by another parser than the client's. Run it on with
+// read here by another parser than the client's, and https is not refused. Run it on with
 // go test -fuzz FuzzPlainHTTPStaysOnThisMachine.
 func FuzzPlainHTTPStaysOnThisMachine(f *testing.F) {
-	for _, baseURL := range append(append([]string{"http://localhost:8000", "http://[::1]", "https://qwed.example.com"}, plainHTTPElsewhere...), neverSent...) {
+	for _, baseURL := range append(append([]string{"http://localhost:8000", "http://[::1]", "https://qwed.example.com", "https://qwed.example.com:"}, plainHTTPElsewhere...), neverSent...) {
 		f.Add(baseURL)
 	}
 	f.Fuzz(func(t *testing.T, baseURL string) {
 		client, sent := recorded(baseURL)
 		_, err := client.VerifyMath(context.Background(), "1")
+		// The host net/http reads in the base URL alone, with no path added.
+		given, givenErr := http.NewRequest(http.MethodGet, baseURL, nil)
+		if givenErr == nil && given.URL.Scheme == "https" && given.URL.Hostname() != "" && errors.Is(err, ErrInsecureTransport) {
+			t.Fatalf("%q: https to a host was refused: %v", baseURL, err)
+		}
 		if (err == nil) != (len(sent.requests) == 1) {
 			t.Fatalf("%q: %v, %d requests", baseURL, err, len(sent.requests))
 		}
 		for _, req := range sent.requests {
 			host := req.URL.Hostname()
-			given, _ := url.Parse(baseURL)
-			if !strings.EqualFold(req.URL.Host, given.Host) {
+			if givenErr != nil || !strings.EqualFold(req.URL.Host, given.URL.Host) {
 				t.Fatalf("%q: sent to %s", baseURL, req.URL)
 			}
 			address, notAddress := netip.ParseAddr(host)

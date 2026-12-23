@@ -143,8 +143,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     308 the query too, on to any host a redirect named. An API request answered
     with a redirect (301, 302, 303, 307 or 308) now returns a `*QWEDError` with
     code `QWED-TRANSPORT-002`, whatever the `CheckRedirect` of a client given
-    with `WithHTTPClient`. A redirect on the attestation key fetch is still
-    `ErrKeysUnavailable`.
+    with `WithHTTPClient`. One whose `Location` is not a URL is `net/http`'s
+    own error, without that code. A redirect on the attestation key fetch is
+    still `ErrKeysUnavailable`.
   - **`http://LOCALHOST` no longer goes to the proxy.** With `HTTP_PROXY` set,
     `net/http` keeps requests to `localhost` from the proxy, but only when the
     name is in lower case. In capitals the key, and the fetch of the

@@ -11,11 +11,12 @@ import (
 	"strings"
 )
 
-// ErrInsecureTransport is wrapped by the error of every request to a base URL
-// that would not protect the API key on the way (#828): plain http to another
-// machine, or a URL that is not http or https with a host. The request is not
-// sent. Use https, or WithAllowInsecureHTTP where the network to the server
-// is trusted. Test with errors.Is.
+// ErrInsecureTransport is wrapped by the error of every API request to a base
+// URL that would not protect the API key on the way (#828): plain http to
+// another machine, or a URL that is not http or https with a host. The request
+// is not sent. Use https, or WithAllowInsecureHTTP where the network to the
+// server is trusted. Test with errors.Is. The key fetch has an error of its
+// own, ErrInsecureKeyFetch.
 var ErrInsecureTransport = errors.New("qwed: insecure transport")
 
 // codeRedirect is the QWEDError code of a request the server answered with a
@@ -73,12 +74,13 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 		}
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	// The host must be the base URL's own: "https:/" has none, and with a path
-	// it would be "https://verify/math", a request to the host "verify".
+	// The base URL must have a host of its own, which a path then cannot
+	// change: "https:/" has none, and with a path it would be
+	// "https://verify/math", a request to the host "verify".
 	base, err := url.Parse(c.baseURL)
-	sameHost := err == nil && base.Host == req.URL.Host
-	if !sameHost || !transportIsProtected(req.URL, c.allowInsecureHTTP) {
-		if !sameHost || !transportIsProtected(req.URL, true) {
+	hasHost := err == nil && base.Hostname() != ""
+	if !hasHost || !transportIsProtected(req.URL, c.allowInsecureHTTP) {
+		if !hasHost || !transportIsProtected(req.URL, true) {
 			// Not plain http either: the option would not help, so it is not named.
 			return nil, fmt.Errorf("%w: the base URL must be an https:// URL, or http:// to this machine, with a host", ErrInsecureTransport)
 		}
