@@ -42,7 +42,7 @@ def _through_the_route(client, monkeypatch, owner):  # noqa: F811
 
     monkeypatch.setattr(client, "request", request)
     owner._client._client = client
-    owner._client.base_url = ""
+    owner._client._base_url = ""  # the test client asks the app by path
     return sent
 
 

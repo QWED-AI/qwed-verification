@@ -198,9 +198,13 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   access token). `https://` requests still use the proxy, which sees only the
   tunnel, and so does plain http to another machine with
   `allow_insecure_http=True`.
-  - **Upgrading:** nothing to do, unless a server at `http://localhost` was
-    reached only through a proxy: it no longer is. Give its own URL, over
-    https, as `base_url`.
+  - **`base_url` cannot be changed on a client.** Code that set
+    `client.base_url` got past the check of #816, and would get past this one:
+    the API key went in clear text to the new URL. It also kept the first
+    server's attestation keys. It now raises `AttributeError`.
+  - **Upgrading:** make another client for another server, where code changed
+    `client.base_url`. A server at `http://localhost` that was reached only
+    through a proxy no longer is: give its own URL, over https.
   - Regression tests: `tests/test_issue_852_local_proxy.py`.
 
 ## [18.0.0] - 2026-12-20

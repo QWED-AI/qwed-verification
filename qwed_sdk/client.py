@@ -204,7 +204,7 @@ class QWEDClient:
         self.api_key = api_key
         self.issuer = issuer
         self._pinned_jwks = None if jwks is None else pinned_keys(jwks)
-        self.base_url = base_url.rstrip("/")
+        self._base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._client = httpx.Client(timeout=timeout, **direct_if_local(self.base_url))
         self._jwks: Optional[Dict[str, Any]] = None
@@ -213,6 +213,14 @@ class QWEDClient:
         self._jwks_error: Exception | None = None
         # One fetch at a time: callers that wait reuse what it fetched.
         self._jwks_lock = threading.Lock()
+
+    @property
+    def base_url(self) -> str:
+        """The server's URL. It cannot be changed: the check that it does
+        not send the API key in clear text (#816), the choice to use no
+        proxy for this machine (#852) and the server's attestation keys all
+        belong to it. Make another client for another server."""
+        return self._base_url
 
     def _jwks_fresh(self) -> bool:
         return self._jwks is not None and time.monotonic() - self._jwks_fetched_at <= _JWKS_MAX_AGE_SECONDS
@@ -809,7 +817,7 @@ class QWEDAsyncClient:
         self.issuer = issuer
         # Pinned keys (#735); see QWEDClient.
         self._pinned_jwks = None if jwks is None else pinned_keys(jwks)
-        self.base_url = base_url.rstrip("/")
+        self._base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._client: Optional[httpx.AsyncClient] = None
         self._jwks: Optional[Dict[str, Any]] = None
@@ -818,6 +826,11 @@ class QWEDAsyncClient:
         self._jwks_error: Exception | None = None
         # One fetch at a time: callers that wait reuse what it fetched.
         self._jwks_lock = asyncio.Lock()
+
+    @property
+    def base_url(self) -> str:
+        """The server's URL, which cannot be changed; see QWEDClient.base_url."""
+        return self._base_url
 
     def _jwks_fresh(self) -> bool:
         return self._jwks is not None and time.monotonic() - self._jwks_fetched_at <= _JWKS_MAX_AGE_SECONDS

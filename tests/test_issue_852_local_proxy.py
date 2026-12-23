@@ -6,6 +6,7 @@ straight to this machine, from the clients and from the CLI."""
 import asyncio
 import ipaddress
 import json
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -18,7 +19,7 @@ from hypothesis import strategies as st
 from qwed_sdk import QWEDAsyncClient, QWEDClient, cli, cli_audit
 from qwed_sdk.attestation import direct_if_local
 
-KEY = "the-api-key"
+KEY = secrets.token_hex(8)
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 
 
@@ -102,12 +103,9 @@ CALLS = {
 
 def _call(client_class, calls, base_url, **options):
     if client_class is QWEDClient:
-        client = QWEDClient(api_key=KEY, base_url=base_url, timeout=10, **options)
-        try:
+        with QWEDClient(api_key=KEY, base_url=base_url, timeout=10, **options) as client:
             for call in calls:
                 call(client)
-        finally:
-            client.close()
         return
 
     async def run():
@@ -167,6 +165,17 @@ def test_plain_http_to_another_machine_still_uses_the_proxy_where_it_is_allowed(
     monkeypatch.setenv("HTTP_PROXY", proxy.url)
     _call(client_class, [CALLS["health"]], "http://qwed.example.com", allow_insecure_http=True)
     assert [line for line, _request in proxy.seen] == ["GET http://qwed.example.com/health"]
+
+
+@pytest.mark.parametrize("client_class", [QWEDClient, QWEDAsyncClient])
+@pytest.mark.parametrize("url", ["http://localhost:8000", "https://qwed.example.com", "http://qwed.example.com"])
+def test_the_base_url_of_a_client_cannot_be_changed(client_class, url):
+    # The check of the URL, the proxy choice and the cached keys were made
+    # for the first one: a request to another would go out without them.
+    client = client_class(api_key=KEY, base_url="https://first.example.com/")
+    with pytest.raises(AttributeError):
+        client.base_url = url
+    assert client.base_url == "https://first.example.com"
 
 
 def _checkpoint(server, tmp_path):
