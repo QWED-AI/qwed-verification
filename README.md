@@ -236,7 +236,21 @@ With `output_format: sarif` the action writes `qwed-results.sarif`; add [`github
 
 Every action that reaches a result sets the `verdict`, `admission` and `proof_ref` outputs, even when the result then fails the step; one that stops on a missing input or an error does not set them. `action.yml` lists every output. `admission` is whether the action admits the result; `fail_on_findings` decides whether a result that is not admitted fails the step (`verify-process` always reports `DENY` and fails the step only on a missing IRAC step or milestone). With `output_format: json` or `verification-context` the action also writes a `verification_context` output. That document is unsigned v1.0: the action has no issuer key, so a consumer following the [QWED Security integration contract](docs/integration/qwed-security.md) treats it as `DENY`, whatever its admission. Do not pass it on as an admitted result. A signed Action result would be a separate feature.
 
-[QWED Security](https://github.com/marketplace/qwed-security) is a separate GitHub App built on QWED that checks pull requests.
+### Action or QWED Security?
+
+[QWED Security](https://github.com/marketplace/qwed-security) is a separate GitHub App built on QWED that checks pull requests. Use it to gate a pull request on what that pull request adds. Use the Action's scan modes to check files you choose, whether or not they changed: on a push, on a schedule or before a release. You can run both. With either, only `admission` `ADMIT` is a pass.
+
+| | The Action's scan modes | QWED Security |
+|---|---|---|
+| Where it runs | A step in your workflow, on your Linux runner | A GitHub App you install; it scans pull requests without a workflow |
+| What it reads | Every file in the checked-out workspace that matches `paths`; it does not look at the diff | Every file the pull request changes; 300 or more files get `UNVERIFIABLE` |
+| What it refuses | Any finding in those files, old or new | What the pull request adds; findings that were there before are advisory |
+| Languages | `scan-code`: Python (`.py`). `verify-shell`: shell scripts (`.sh`). `scan-secrets`: any text file you name, and by default `.env`, JSON, YAML, TOML and INI | JavaScript, TypeScript, Python, Go, Rust and Dockerfile |
+| Repository policy | None: it reads no policy file | `.qwed.yml`, which can suppress a reviewed warning |
+| Signed result | No: the document is unsigned, so it does not show who issued it | Yes, for `VERIFIED` results: an RS256 signature that anyone can check against its public key |
+| Cost and account | Free; the scan modes need no API key or QWED account | Free for public and private repositories; you install it from the Marketplace |
+
+The QWED Security column is from its [Marketplace listing](https://github.com/marketplace/qwed-security), which is the place to check for changes.
 
 ## Dashboard
 
