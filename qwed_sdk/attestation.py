@@ -134,6 +134,18 @@ def transport_is_protected(base_url: Any, allow_plain_http: bool = False) -> boo
     return url.scheme == "http" and (allow_plain_http is True or _is_this_machine(url.host))
 
 
+def direct_if_local(url: Any) -> dict[str, Any]:
+    """The httpx options a request to ``url`` needs so that plain http to
+    this machine stays on it (#852). httpx would hand it to the proxy that
+    HTTP_PROXY, ALL_PROXY or the system settings name, where it is read and
+    may be answered. Every other URL gets no option, so https still goes
+    through a proxy, which sees only the tunnel. What else ``trust_env``
+    turns off (SSL_CERT_FILE) is of no use to plain http."""
+    if transport_is_protected(url) and httpx.URL(url).scheme == "http":
+        return {"trust_env": False}
+    return {}
+
+
 def _is_this_machine(host: str) -> bool:
     """Whether ``host``, as httpx read it from a URL, is "localhost" or a
     loopback address written out in full. A name that only resolves to one,

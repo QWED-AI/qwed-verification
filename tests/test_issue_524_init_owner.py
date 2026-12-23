@@ -58,7 +58,7 @@ class _Client:
     signups: ClassVar[list] = []
     signup_reply: ClassVar[tuple] = (200, {"access_token": "token-123"})
 
-    def __init__(self, timeout):
+    def __init__(self, timeout, **_options):
         pass
 
     def __enter__(self):

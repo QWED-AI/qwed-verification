@@ -37,13 +37,14 @@ def fetch_checkpoint(server: str, token: str, output_file: str):
     """
     import httpx
 
-    from qwed_sdk.attestation import key_fetch_refusal
+    from qwed_sdk.attestation import direct_if_local, key_fetch_refusal
 
     if key_fetch_refusal(server) is not None:
         _fail("server_not_https")
     try:
         response = httpx.get(
             f"{server.rstrip('/')}/audit/checkpoint", headers={"Authorization": f"Bearer {token}"}, timeout=30.0,
+            **direct_if_local(server),
         )
     except (httpx.HTTPError, httpx.InvalidURL):
         _fail("server_unavailable")
@@ -154,7 +155,7 @@ def _read_checkpoint(path: str) -> tuple[Optional[str], Any]:
 def _keys(jwks_file: Optional[str], server: Optional[str]) -> Any:
     import httpx
 
-    from qwed_sdk.attestation import JWKS_PATH, key_fetch_refusal
+    from qwed_sdk.attestation import JWKS_PATH, direct_if_local, key_fetch_refusal
 
     try:
         if jwks_file:
@@ -162,7 +163,7 @@ def _keys(jwks_file: Optional[str], server: Optional[str]) -> Any:
                 return json.load(handle)
         if key_fetch_refusal(server) is not None:
             return None
-        response = httpx.get(f"{server.rstrip('/')}{JWKS_PATH}", timeout=10.0)
+        response = httpx.get(f"{server.rstrip('/')}{JWKS_PATH}", timeout=10.0, **direct_if_local(server))
         response.raise_for_status()
         return response.json()
     except (OSError, ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL):

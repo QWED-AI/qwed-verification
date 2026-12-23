@@ -23,6 +23,7 @@ from qwed_sdk.attestation import (
     KeysUnavailableError,
     archive_time,
     check_admission,
+    direct_if_local,
     document_attestation,
     key_fetch_refusal,
     pinned_keys,
@@ -205,7 +206,7 @@ class QWEDClient:
         self._pinned_jwks = None if jwks is None else pinned_keys(jwks)
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
-        self._client = httpx.Client(timeout=timeout)
+        self._client = httpx.Client(timeout=timeout, **direct_if_local(self.base_url))
         self._jwks: Optional[Dict[str, Any]] = None
         self._jwks_fetched_at = 0.0
         self._jwks_attempted_at = 0.0
@@ -902,7 +903,7 @@ class QWEDAsyncClient:
         return claims
 
     async def __aenter__(self):
-        self._client = httpx.AsyncClient(timeout=self.timeout)
+        self._client = httpx.AsyncClient(timeout=self.timeout, **direct_if_local(self.base_url))
         return self
     
     async def __aexit__(self, *args):
