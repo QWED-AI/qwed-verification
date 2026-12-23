@@ -140,10 +140,11 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   new `ErrInsecureTransport`, before anything is sent; it names only the URL's
   scheme, host and port. `NewClient` is unchanged and returns no error.
   - **Redirects are not followed.** `net/http` sent the key, and with a 307 or
-    308 the query too, on to any host a redirect named. A request answered with
-    a redirect (301, 302, 303, 307 or 308) now returns a `*QWEDError` with code
-    `QWED-TRANSPORT-002`, whatever the `CheckRedirect` of a client given with
-    `WithHTTPClient`.
+    308 the query too, on to any host a redirect named. An API request answered
+    with a redirect (301, 302, 303, 307 or 308) now returns a `*QWEDError` with
+    code `QWED-TRANSPORT-002`, whatever the `CheckRedirect` of a client given
+    with `WithHTTPClient`. A redirect on the attestation key fetch is still
+    `ErrKeysUnavailable`.
   - **`http://LOCALHOST` no longer goes to the proxy.** With `HTTP_PROXY` set,
     `net/http` keeps requests to `localhost` from the proxy, but only when the
     name is in lower case. In capitals the key, and the fetch of the

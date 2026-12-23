@@ -171,8 +171,8 @@ client := qwed.NewClient("api-key",
 )
 ```
 
-The base URL is an `https://` URL, or `http://` to this machine (`localhost`,
-a loopback address). Any other, such as `http://qwed.example.com`, would send
+By default the base URL is an `https://` URL, or `http://` to this machine
+(`localhost`, a loopback address). Any other, such as `http://qwed.example.com`, would send
 the API key and every query in clear text, so each request returns an error
 that wraps `ErrInsecureTransport` and nothing is sent (#828). `NewClient`
 itself returns no error. The URL is read as `net/http` reads it, so the host
@@ -233,7 +233,7 @@ if err != nil {
 
 A base URL that would send the API key in clear text to another machine gives
 an error for which `errors.Is(err, qwed.ErrInsecureTransport)` is true; see
-[Client Options](#client-options). A request answered with a redirect gives a
+[Client Options](#client-options). An API request answered with a redirect gives a
 `*QWEDError` with code `QWED-TRANSPORT-002`, and nothing is sent on. A redirect
 on the attestation key fetch is `ErrKeysUnavailable`.
 

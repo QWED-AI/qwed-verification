@@ -99,8 +99,28 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 // points, plain http on another machine included.
 func (c *Client) send(req *http.Request) (*http.Response, error) {
 	noRedirects := *c.httpClient
-	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	noRedirects.Transport = withoutLocation{c.httpClient.Transport}
 	return noRedirects.Do(req)
+}
+
+// withoutLocation drops the Location of a redirect, and with none http.Client
+// hands back the redirect itself. A CheckRedirect would come too late:
+// http.Client reads Location first, and one that is not a URL ends in an error
+// with no status.
+type withoutLocation struct {
+	next http.RoundTripper // nil is http.DefaultTransport, as in http.Client
+}
+
+func (t withoutLocation) RoundTrip(req *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	resp, err := next.RoundTrip(req)
+	if resp != nil && isRedirect(resp.StatusCode) {
+		resp.Header.Del("Location")
+	}
+	return resp, err
 }
 
 // isRedirect reports whether status is one net/http follows.
