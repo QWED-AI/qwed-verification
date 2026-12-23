@@ -463,7 +463,8 @@ func WithHTTPClient(client *http.Client) ClientOption {
 // the base URL, and are as good as that connection: they are fetched over
 // https, or from this machine, and never over plain http from another
 // (ErrInsecureKeyFetch). A client of a server reached over plain http
-// (WithAllowInsecureHTTP) pins its keys. A nil or empty JWKS pins no key: every token is then refused.
+// (WithAllowInsecureHTTP) pins its keys. A nil or empty JWKS pins no key:
+// every token is then refused.
 func WithJWKS(jwks *JWKS) ClientOption {
 	return func(c *Client) {
 		pinned := &JWKS{}

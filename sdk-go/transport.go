@@ -73,8 +73,12 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 		}
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	if !transportIsProtected(req.URL, c.allowInsecureHTTP) {
-		if !transportIsProtected(req.URL, true) {
+	// The host must be the base URL's own: "https:/" has none, and with a path
+	// it would be "https://verify/math", a request to the host "verify".
+	base, err := url.Parse(c.baseURL)
+	sameHost := err == nil && base.Host == req.URL.Host
+	if !sameHost || !transportIsProtected(req.URL, c.allowInsecureHTTP) {
+		if !sameHost || !transportIsProtected(req.URL, true) {
 			// Not plain http either: the option would not help, so it is not named.
 			return nil, fmt.Errorf("%w: the base URL must be an https:// URL, or http:// to this machine, with a host", ErrInsecureTransport)
 		}

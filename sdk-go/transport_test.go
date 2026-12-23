@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -73,6 +74,8 @@ var plainHTTPElsewhere = []string{
 // Not http or https with a host, or not a URL: refused, whatever the option.
 var neverSent = []string{
 	"", " ", "http://", "https://", "https:///path", "http:///localhost", "https://:443", "http://:8000", "https://u" + at,
+	// No host, until the path is added: "https:/" + "/verify/math".
+	"https:/", "http:/", "HTTPS:/", "https:", "http:", "https:/?", "https:/#", "https://?", "https://#", "https:///",
 	"http:localhost:8000", "http:/localhost:8000", "https:qwed.example.com", "https:/qwed.example.com",
 	"localhost:8000", "//localhost:8000", "/qwed", "qwed.example.com",
 	"ftp://localhost", "ws://localhost:8000", "wss://qwed.example.com", "file:///etc/passwd", "httpss://qwed.example.com",
@@ -323,6 +326,10 @@ func FuzzPlainHTTPStaysOnThisMachine(f *testing.F) {
 		}
 		for _, req := range sent.requests {
 			host := req.URL.Hostname()
+			given, _ := url.Parse(baseURL)
+			if !strings.EqualFold(req.URL.Host, given.Host) {
+				t.Fatalf("%q: sent to %s", baseURL, req.URL)
+			}
 			address, notAddress := netip.ParseAddr(host)
 			here := host == "localhost" || (notAddress == nil && address.Unmap().IsLoopback())
 			if host == "" || (req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && here)) {
