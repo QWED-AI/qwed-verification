@@ -9,11 +9,13 @@ name: PR-Agent review
 # - a pull request from a branch of this repository. One from a fork gets no
 #   secrets from GitHub, so it is skipped;
 # - an organisation member's comment on a pull request, a fork's included,
-#   that is /review, or starts with "/review " or "/ask ".
+#   that is /review, or starts with "/review " or "/ask ", in any case.
 #
 # No step checks out the pull request's code: PR-Agent reads the diff through
-# the API, and its settings only from here and from the default branch, so a
-# pull request cannot change how it is reviewed.
+# the API, and its settings from this file and the default branch. A branch of
+# this repository can change this file, and so what its own review holds; only
+# someone with write access can push one, and they can read a repository secret
+# from any workflow they add.
 on:
   pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
@@ -69,7 +71,7 @@ jobs:
             echo "::error::The secret NEON_AI_GATEWAY_TOKEN is not set."
             exit 1
           fi
-          if ! [[ "$base" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+          if ! [[ "$base" =~ ^https://([A-Za-z0-9-]+\.)+[A-Za-z0-9-]+$ ]]; then
             echo "::error::The secret NEON_AI_GATEWAY_BASE_URL must be https:// and a host."
             exit 1
           fi
@@ -89,7 +91,10 @@ jobs:
           # Below the gateway's limit of 200,000 input tokens a minute. A
           # larger diff is cut, and the review says which files it left out.
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: '150000'
+          # At most five minutes on each model, so both fit in the job's limit.
           CONFIG__AI_TIMEOUT: '300'
+          CONFIG__RETRY_SAME_MODEL_ON_TIMEOUT: 'false'
+          CONFIG__ENABLE_AUTO_APPROVAL: 'false'
           # Read from the default branch.
           CONFIG__REPO_CONTEXT_FILES: '["QWED_RULES.md"]'
           GITHUB_ACTION_CONFIG__PR_ACTIONS: '["opened", "reopened", "ready_for_review", "synchronize"]'

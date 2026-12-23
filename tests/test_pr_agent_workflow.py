@@ -4,6 +4,7 @@ Each run holds the gateway token and a token that can write to pull requests,
 so its condition is a guard. It is evaluated here, not only read.
 """
 
+import json
 import os
 import re
 import shutil
@@ -105,7 +106,7 @@ def _comment(body="/review", association="MEMBER", sender="User", on_pull_reques
 
 def test_it_runs_for_a_branch_of_this_repository_and_a_members_command():
     assert _allowed("pull_request", _pull_request())
-    for body in ("/review", "/review -i", "/ask why is this safe?"):
+    for body in ("/review", "/review -i", "/ask why is this safe?", "/REVIEW", "/Ask why?"):
         assert _allowed("issue_comment", _comment(body))
     assert _allowed("issue_comment", _comment(association="OWNER"))
 
@@ -155,7 +156,10 @@ def test_a_bots_command_an_issue_and_another_repository_do_not_start_it():
 
 def test_what_it_holds_is_what_it_needs():
     triggers = SPEC[True]  # YAML reads the key `on` as true
-    assert set(triggers) == {"pull_request", "issue_comment"}
+    assert triggers == {
+        "pull_request": {"types": ["opened", "reopened", "ready_for_review", "synchronize"]},
+        "issue_comment": {"types": ["created"]},  # an edited comment starts nothing
+    }
     assert SPEC["permissions"] == {"contents": "read", "pull-requests": "write"}
     assert "permissions" not in JOB
     assert re.fullmatch(r"docker://pragent/pr-agent@sha256:[0-9a-f]{64}", REVIEW["uses"])
@@ -163,12 +167,19 @@ def test_what_it_holds_is_what_it_needs():
     assert "${{" not in CHECK["run"]  # nothing from the event reaches the shell
 
 
+def test_every_model_gets_its_turn_before_the_job_ends():
+    env = REVIEW["env"]
+    models = 1 + len(json.loads(env["CONFIG__FALLBACK_MODELS"]))
+    assert env["CONFIG__RETRY_SAME_MODEL_ON_TIMEOUT"] == "false"
+    assert models * int(env["CONFIG__AI_TIMEOUT"]) < JOB["timeout-minutes"] * 60
+
+
 def test_it_reviews_and_changes_nothing_else():
     env = REVIEW["env"]
     assert env["GITHUB_ACTION_CONFIG__AUTO_REVIEW"] == "true"
     assert env["GITHUB_ACTION_CONFIG__AUTO_DESCRIBE"] == "false"
     assert env["GITHUB_ACTION_CONFIG__AUTO_IMPROVE"] == "false"
-    assert "AUTO_APPROVAL" not in TEXT.upper()
+    assert env["CONFIG__ENABLE_AUTO_APPROVAL"] == "false"
     assert int(env["CONFIG__CUSTOM_MODEL_MAX_TOKENS"]) < 200_000
 
 
@@ -182,6 +193,10 @@ def test_it_reviews_and_changes_nothing_else():
     ("http://gw.example.test", None),
     ("HTTPS://gw.example.test", None),
     ("https://", None),
+    ("https://.", None),
+    ("https://gw", None),
+    ("https://gw..example.test", None),
+    ("https://gw.example.test.", None),
     ("https://gw.example.test/other", None),
     ("https://user@gw.example.test", None),
     ("https://gw.example.test?x=1", None),
