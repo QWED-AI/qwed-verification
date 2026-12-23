@@ -16,7 +16,8 @@ A patch release. It fixes one advisory found in the project's own review:
 data next to a letter or `_`. It has the code of 18.0.0 and this fix, and
 nothing else: the other changes merged since 18.0.0 are not in it. Read
 "Upgrading to 18.0.1" below. No verdict of a verification engine changes, and
-no `proof_ref` changes.
+none of their `proof_ref`s does. A Verification Context document made by the
+API names the QWED version, so its `proof_ref` differs, as after every release.
 
 ### Upgrading to 18.0.1
 
@@ -27,8 +28,9 @@ no `proof_ref` changes.
   the data the guard looks for. Some does not: a list of four-digit numbers
   with only spaces between them is refused when four in a row read as a valid
   card number. Commas between the numbers avoid it.
-- **`SovereigntyGuard`** keeps text with an SSN next to a letter or `_` with
-  a local provider. It could go to an external one before.
+- **`SovereigntyGuard`** keeps text with an SSN written with hyphens or spaces
+  next to a letter or `_` with a local provider. It could go to an external
+  one before.
 - **From 17.0.3 or earlier:** "Upgrading to 18.0.0", below, applies as it is
   written. Install 18.0.1 where it says 18.0.0.
 - **Go:** `go get github.com/QWED-AI/qwed-verification/sdk-go/v18@v18.0.1`.
@@ -45,15 +47,22 @@ It affects versions 4.0.0 to 18.0.0; upgrading is recommended.
   text ([GHSA-gx5x-fj2c-cg2h](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-gx5x-fj2c-cg2h),
   medium).** A card number was found only alone or after
   punctuation: "charge my card 4111 1111 1111 1111 today" passed. So did a US
-  SSN, an AWS access key, an IBAN or a JWT next to a letter or `_`, and an
-  IBAN in its printed groups of four. `verify_outbound_call`,
-  `scan_payload` and the API's agent routes now refuse them. Card numbers and
+  SSN with hyphens, an AWS access key, an IBAN or a JWT next to a letter or
+  `_`, and an IBAN in its printed groups of four. `verify_outbound_call`,
+  `scan_payload` and the API's agent routes now refuse them, but for the cases
+  under "Still missed". Card numbers and
   IBANs found this way must have valid check digits. MasterCard's 2221 to 2720
-  range is new. `SovereigntyGuard` also keeps an SSN next to a letter or `_`
-  with a local provider.
+  range is new. `SovereigntyGuard` also keeps an SSN written with hyphens or
+  spaces next to a letter or `_` with a local provider.
   - **Upgrading:** some payloads that passed are now refused. One is a list of
     four-digit numbers with only spaces between them, when four in a row read
     as a valid card number.
+  - **Still missed:** an IBAN right after a capital letter; an AWS access key
+    right before a capital letter or a digit; a card number or an SSN with a
+    digit right next to it, and an IBAN right after one. `ExfiltrationGuard`
+    looks for an SSN only with hyphens, not with spaces or as nine digits
+    together; `SovereigntyGuard` finds the nine digits only with no letter,
+    digit or `_` next to them.
   - Encoded data and data in the destination URL are still not read.
   - Regression tests: `tests/test_exfiltration_guard_data_in_text.py`.
 
