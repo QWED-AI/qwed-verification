@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -151,7 +152,7 @@ func TestMain(m *testing.M) {
 	}))
 	for name, value := range map[string]string{
 		"HTTP_PROXY": proxy.URL, "http_proxy": proxy.URL, "NO_PROXY": "", "no_proxy": "",
-		"REQUEST_METHOD": "", // set, it makes net/http refuse HTTP_PROXY
+		"REQUEST_METHOD": "", // any other value reads as CGI, where net/http refuses HTTP_PROXY
 	} {
 		if err := os.Setenv(name, value); err != nil {
 			panic(err)
@@ -165,17 +166,13 @@ func TestMain(m *testing.M) {
 func TestRequestsToThisMachineDoNotGoToTheEnvironmentProxy(t *testing.T) {
 	ctx := context.Background()
 	for _, baseURL := range []string{"http://localhost:1", "http://LOCALHOST:1", "http://LocalHost:1", "http://127.0.0.1:1", "http://[::1]:1"} {
-		// Nothing listens on port 1: only the proxy would answer.
+		// Most likely nothing listens there. What counts is what the proxy got.
 		client := NewClient("the-key", WithBaseURL(baseURL))
-		if _, err := client.VerifyMath(ctx, "1"); err == nil {
-			t.Errorf("%s: VerifyMath was answered", baseURL)
-		}
-		if _, err := client.GetJWKS(ctx, true); err == nil {
-			t.Errorf("%s: GetJWKS was answered", baseURL)
-		}
+		_, _ = client.VerifyMath(ctx, "1")
+		_, _ = client.GetJWKS(ctx, true)
 	}
 	if len(proxied) != 0 {
-		t.Fatalf("the proxy got %s", <-proxied)
+		t.Fatalf("the proxy got %d requests, the first %s", len(proxied), <-proxied)
 	}
 	// The proxy is in use: a request to another machine goes to it.
 	remote := NewClient("the-key", WithBaseURL("http://qwed.example.com"), WithAllowInsecureHTTP())
@@ -272,8 +269,9 @@ func TestARedirectIsAnErrorAndNothingIsSentOn(t *testing.T) {
 	}
 }
 
-// The code and the status do not depend on a Location that can be read.
-func TestARedirectWithAnyLocationHasTheSameError(t *testing.T) {
+// net/http reads Location before it asks CheckRedirect. One that is not a URL
+// is its error, with no code: an error all the same.
+func TestARedirectWithNoReadableLocationIsAnError(t *testing.T) {
 	for _, location := range []string{"", "http://[::1", "http://bad host/", "%zz", ":", "//"} {
 		redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if location != "" {
@@ -283,9 +281,12 @@ func TestARedirectWithAnyLocationHasTheSameError(t *testing.T) {
 		}))
 		client := NewClient("the-key", WithBaseURL(redirecting.URL))
 		_, err := client.VerifyMath(context.Background(), "1")
+		if err == nil {
+			t.Errorf("%q: no error", location)
+		}
 		var refused *QWEDError
-		if !errors.As(err, &refused) || refused.Code != "QWED-TRANSPORT-002" || refused.StatusCode != http.StatusFound {
-			t.Errorf("%q: %v", location, err)
+		if location == "" && (!errors.As(err, &refused) || refused.Code != "QWED-TRANSPORT-002") {
+			t.Errorf("no Location: %v", err)
 		}
 		if _, err := client.GetJWKS(context.Background(), true); !errors.Is(err, ErrKeysUnavailable) {
 			t.Errorf("%q: GetJWKS: %v", location, err)
@@ -301,7 +302,8 @@ func TestTheClientsTimeoutStillEndsARequest(t *testing.T) {
 	defer close(release)
 	started := time.Now()
 	_, err := NewClient("the-key", WithBaseURL(slow.URL), WithTimeout(50*time.Millisecond)).Health(context.Background())
-	if err == nil || time.Since(started) > 5*time.Second {
+	var timeout net.Error
+	if !errors.As(err, &timeout) || !timeout.Timeout() || time.Since(started) > 5*time.Second {
 		t.Fatalf("%v after %s", err, time.Since(started))
 	}
 }

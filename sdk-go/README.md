@@ -234,7 +234,8 @@ if err != nil {
 A base URL that would send the API key in clear text to another machine gives
 an error for which `errors.Is(err, qwed.ErrInsecureTransport)` is true; see
 [Client Options](#client-options). An API request answered with a redirect gives a
-`*QWEDError` with code `QWED-TRANSPORT-002`, and nothing is sent on. A redirect
+`*QWEDError` with code `QWED-TRANSPORT-002`, and nothing is sent on. (If its
+`Location` is not a URL, the error is `net/http`'s own, without that code.) A redirect
 on the attestation key fetch is `ErrKeysUnavailable`.
 
 ## Response Types
