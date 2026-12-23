@@ -311,9 +311,10 @@ impl QWEDClient {
     /// loopback address). A request to any other is refused before it is sent
     /// ([`Error::InsecureTransport`]), since it would carry the API key and
     /// the query in clear text (#830); see [`Self::with_allow_insecure_http`].
-    /// The client follows no redirect: one is an [`Error::Api`] with the code
-    /// `QWED-TRANSPORT-002`. Plain http to this machine does not go through a
-    /// proxy set in the environment.
+    /// The client follows no redirect: an API request answered with one gives
+    /// [`Error::Api`] with the code `QWED-TRANSPORT-002`, and the attestation
+    /// key fetch [`AttestationError::KeysUnavailable`]. Plain http to this
+    /// machine does not go through a proxy set in the environment.
     pub fn with_options(
         api_key: impl Into<String>,
         base_url: impl Into<String>,
