@@ -159,6 +159,33 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     the clear: give it them with `WithJWKS`. A server that answers with a
     redirect is now an error: set the base URL to the server itself.
   - Regression tests: `sdk-go/transport_test.go`.
+- **The Rust SDK no longer sends the API key over plain http to another
+  machine (#830).** The client took any base URL and sent the key, and every
+  query, to it. A request is now sent only over `https://`, or `http://` to
+  this machine (`localhost`, a loopback address), the rule its key fetch
+  already used (#735), now shared. Any other returns the new
+  `Error::InsecureTransport`, before anything is sent; it names only the URL's
+  scheme, host and port. `new` and `with_options` still return `Self`.
+  - **Redirects are not followed.** `reqwest` sent the key, and with a 307 or
+    308 the query too, on to any host a redirect named. An API request answered
+    with a redirect (301, 302, 303, 307 or 308) now returns `Error::Api` with
+    code `QWED-TRANSPORT-002`. A redirect on the attestation key fetch is still
+    `AttestationError::KeysUnavailable`.
+  - **`http://localhost` no longer goes to the proxy.** With `HTTP_PROXY` or
+    `ALL_PROXY` set, `reqwest` sent requests to this machine, and the fetch of
+    the attestation keys, to that proxy in clear text. They now go straight to
+    this machine. Other requests still use the proxy.
+  - **A base URL with no host is refused.** `https://` or `https:/` took a host
+    from the path: the key went to a host named `verify`.
+  - **Upgrading:** a client of a remote server over plain http either moves to
+    https, or adds `.with_allow_insecure_http()` where the network to the
+    server is trusted. That client still does not fetch the server's
+    attestation keys in the clear: give it them with `.with_jwks(...)`. A
+    server that answers with a redirect is now an error: set the base URL to
+    the server itself. A `match` on `Error` that names every variant needs an
+    arm for `InsecureTransport`.
+  - Regression tests: `sdk-rust/tests/transport.rs`,
+    `sdk-rust/src/transport.rs`.
 
 ## [18.0.0] - 2026-12-20
 
