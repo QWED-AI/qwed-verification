@@ -9,6 +9,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security
+
+- **`ExfiltrationGuard` finds card numbers and other data next to ordinary
+  text (GHSA-gx5x-fj2c-cg2h).** A card number was found only alone or after
+  punctuation: "charge my card 4111 1111 1111 1111 today" passed. So did a US
+  SSN, an AWS access key, an IBAN or a JWT next to a letter or `_`, and an
+  IBAN in its printed groups of four. `verify_outbound_call`,
+  `scan_payload` and the API's agent routes now refuse them. Card numbers and
+  IBANs found this way must have valid check digits. MasterCard's 2221 to 2720
+  range is new. `SovereigntyGuard` also keeps an SSN next to a letter or `_`
+  with a local provider.
+  - **Upgrading:** some payloads that passed are now refused. One is a list of
+    four-digit numbers with only spaces between them, when four in a row read
+    as a valid card number.
+  - Encoded data and data in the destination URL are still not read.
+  - Regression tests: `tests/test_exfiltration_guard_data_in_text.py`.
+
 ### Changed
 
 - **GitHub Action: a completed scan with findings is `VERIFIED` and `DENY`,

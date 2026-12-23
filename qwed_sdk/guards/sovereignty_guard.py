@@ -16,8 +16,10 @@ class SovereigntyGuard:
         
         # Regex for SSN variants and Confidentiality markers
         self.sensitive_patterns = [
-            re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),      # SSN: dash-separated
-            re.compile(r"\b\d{3}\s\d{2}\s\d{4}\b"),     # SSN: space-separated
+            # Only another digit next to it makes it something else: "\b"
+            # missed one next to a letter or "_" ("ssn_123-45-6789").
+            re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),  # SSN: dash-separated
+            re.compile(r"(?<!\d)\d{3}\s\d{2}\s\d{4}(?!\d)"),  # SSN: space-separated
             re.compile(r"\b\d{9}\b"),                    # SSN: contiguous (use with care — broad)
             re.compile(r"CONFIDENTIAL", re.IGNORECASE),
         ]
