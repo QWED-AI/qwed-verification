@@ -195,7 +195,7 @@ def test_findings_are_still_denied(monkeypatch, workspace):
     exit_code, out = _run(monkeypatch, workspace, "scan-code")
 
     assert exit_code == 1
-    assert out["verdict"] == "UNVERIFIABLE"
+    assert out["verdict"] == "VERIFIED"  # what was found is proven (#841)
     assert out["admission"] == "DENY"
     assert out["findings_count"] == "1"
 

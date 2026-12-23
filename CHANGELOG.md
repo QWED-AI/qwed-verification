@@ -9,7 +9,33 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **GitHub Action: a completed scan with findings is `VERIFIED` and `DENY`,
+  not `UNVERIFIABLE` (#841).** `scan-code`, `scan-secrets` and `verify-shell`
+  now follow ADR-003 as `/verify/code` does: what the rules matched is proven,
+  and it is not admitted. The result has a `proof_ref` over the findings, and
+  the `verification_context` document lists each one's file, type and, where the
+  scan has one, line (`scan-secrets` never does): the first 100, with
+  `findings_sha256` over all of them. It never holds the matched text. `admission`, `verified`,
+  `findings_count`, the badge and the exit status do not change. A scan that
+  could not complete is `UNVERIFIABLE`, as before, even with findings.
+  **A workflow that reads `verdict` must change:** one that treats `VERIFIED`
+  as a pass would now pass a scan with findings when `fail_on_findings` is
+  `false`, and one that looks for `UNVERIFIABLE` would miss them. Use
+  `admission == 'ADMIT'` or `verified == 'true'`.
+- **ADR-003 says what `VERIFIED` means for engines that match patterns
+  (#841).** A rule matched, or none did, in the input that was read; not that
+  code can be exploited, or is safe.
+
 ### Fixed
+
+- **GitHub Action: the `verification_context` document says what was checked
+  (#841).** Its formal statement read "passed with no findings" for every
+  `VERIFIED` result of the `verify` action, a claim proven false included.
+  It now says whether the result was admitted, and a scan's says how many
+  files were scanned and how many findings of each type were reported. The `proof_ref` of a
+  clean scan changes with it.
 
 - **GitHub Action: declared outputs, and the release as the verifier
   version (#838).** `action.yml` now declares every output the Action
