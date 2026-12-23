@@ -9,6 +9,204 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **GitHub Action: a completed scan with findings is `VERIFIED` and `DENY`,
+  not `UNVERIFIABLE` (#841).** `scan-code`, `scan-secrets` and `verify-shell`
+  now follow ADR-003 as `/verify/code` does: what the rules matched is proven,
+  and it is not admitted. The result has a `proof_ref` over the findings, and
+  the `verification_context` document lists each one's file, type and, where the
+  scan has one, line (`scan-secrets` never does): the first 100, with
+  `findings_sha256` over all of them. It never holds the matched text. `admission`, `verified`,
+  `findings_count`, the badge and the exit status do not change. A scan that
+  could not complete is `UNVERIFIABLE`, as before, even with findings.
+  **A workflow that reads `verdict` must change:** one that treats `VERIFIED`
+  as a pass would now pass a scan with findings when `fail_on_findings` is
+  `false`, and one that looks for `UNVERIFIABLE` would miss them. Use
+  `admission == 'ADMIT'` or `verified == 'true'`.
+- **ADR-003 says what `VERIFIED` means for engines that match patterns
+  (#841).** A rule matched, or none did, in the input that was read; not that
+  code can be exploited, or is safe.
+
+### Fixed
+
+- **GitHub Action: the `verification_context` document says what was checked
+  (#841).** Its formal statement read "passed with no findings" for every
+  `VERIFIED` result of the `verify` action, a claim proven false included.
+  It now says whether the result was admitted, and a scan's says how many
+  files were scanned and how many findings of each type were reported. The `proof_ref` of a
+  clean scan changes with it.
+
+- **GitHub Action: declared outputs, and the release as the verifier
+  version (#838).** `action.yml` now declares every output the Action
+  writes: `verdict`, `admission`, `proof_ref` and `verification_context`,
+  and `irac_score`, `process_rate` and `findings` from `verify-process`.
+  `output_format` lists `verification-context`. The descriptions and the
+  README say that the `verification_context` document is unsigned v1.0, so
+  a consumer following the QWED Security integration contract treats it as
+  `DENY`, and what `admission` and `fail_on_findings` each decide. The
+  document's `verifier_version`, which `proof_ref` commits to, and the
+  SARIF tool version are now the package version rather than a fixed
+  "3.1.0" and "3.0.0", so documents from two releases can be told apart;
+  the log banners no longer say "v3.0". A clean scan's `proof_ref` changes
+  with the release. `docs/THREAT_MODEL.md` §6.2 names the risk of passing
+  the document on as an admitted result.
+- **The Python SDK always checks the issuer (#840).** `verify_attestation`,
+  `verify_document_attestation` and `verify_checkpoint` given `issuer=None`,
+  and a client made with it, checked no issuer at all: a token of any issuer
+  passed, if a key in the JWKS signed it. `None` is now the default issuer
+  (`did:qwed:node:local`), as in the TypeScript, Go and Rust SDKs. A list or
+  other collection of issuers, which accepted any one of them, is refused, as
+  is any other value that is not text: verify with one issuer and its keys at
+  a time.
+- **The Python SDK compares the issuer itself (#840).** It left that to PyJWT,
+  and PyJWT 2.10.0, which the SDK's requirements allow, takes any part of the
+  expected issuer for it (CVE-2024-53861): with `did:web:issuer.example`
+  expected, a token signed by a pinned key passed with `did:web:issuer` or an
+  empty `iss`. The two must now be equal, whatever the PyJWT version.
+- **A Verification Context document nested too deeply is refused, not an error
+  (#840).** The schema check needs more of the stack than signing does, so a
+  document of some depths could be signed and then raise `RecursionError` in
+  `validate_document`, `is_valid_document` and `resolve_document_proof_ref`: a
+  500 from `/verification-context/validate` and `/resolve`, and a traceback
+  from `qwed context`. It is now not valid, and does not resolve.
+- **The QWED Security integration contract says what it admits (#839).** It
+  was titled v1.0 and accepted "v1.0, or v1.1 with its `attestation`", while
+  its rules admit only a signed v1.1 document. It now says so throughout, and
+  that it is stricter than spec v1.1 §4 on purpose.
+
+### Added
+
+- **README: when to use the Action's scan modes and when QWED Security
+  (#842).** A table sets the two side by side: where each runs, what it reads
+  and refuses, languages, repository policy, whether the result is signed, and
+  cost.
+- **How to verify a document from an issuer that is not a QWED server
+  (#840).** The integration contract has a section on it: pin the issuer's
+  JWKS and its `iss`, hold each issuer's keys apart, and the calls that verify
+  such a document. `sdk-fixtures/documents/signed-by-another-issuer.json` holds
+  signed documents to test with: 4 that verify and 40 that must be refused,
+  each with its reason. The Python tests run them; the other SDKs are to use
+  them when they check a document's attestation.
+
+### Changed
+
+- **The TypeScript SDK no longer sends the API key over plain http to
+  another machine (#829).** `QWEDClient` took any `baseUrl` and sent the
+  key, and every query, to it: to `http://qwed.example.com` in clear text,
+  for anyone on the path to read. A client is now made only for
+  `https://`, or for `http://` to this machine (`localhost`, a loopback
+  address), the rule its key fetch already used (#735), now shared
+  (`transportIsProtected`); any other `baseUrl` throws
+  `InsecureTransportError` (a `QWEDError`, code `QWED-TRANSPORT-001`) when
+  the client is made, before any request. The URL is read as `fetch` reads
+  it, so the host checked is the host asked, whatever userinfo, case,
+  tabs, Unicode or numeric form it has (`127.1` is `127.0.0.1` to both),
+  and the request is sent to the URL checked. A `baseUrl` that a browser's
+  `fetch` can read against the page it is on is refused: with a scheme
+  and no `//`, `https:host` is a path on the page's own server to an https
+  page and the server `host` to any other reader. Each request's
+  URL is checked again, so a `baseUrl` changed after the client was made
+  sends nothing. The error names only the URL's scheme, host and port.
+  Requests no longer follow redirects, which could take the
+  key and a POST body elsewhere; the Python SDK does not follow them
+  either. An API request answered with a redirect (301, 302, 303, 307 or
+  308) throws `QWEDError` with code `QWED-TRANSPORT-002`, and nothing is
+  sent on; a redirect on the attestation key fetch is, as before, a key
+  fetch failure (`QWED-ATTEST-001`). The spaces around `baseUrl` are
+  trimmed.
+  - **Upgrading:** a client of a remote server over plain http either
+    moves to https, or passes `allowInsecureHttp: true` (only `true` or
+    `false`; anything else throws `TypeError`) where the network to the
+    server is trusted. That client still does not fetch the server's
+    attestation keys in the clear: to verify attestations it must be given
+    them pinned (`jwks`), and without them `getJwks()` and
+    `verifyAttestation()` reject, as before. A server that answers with a
+    redirect is now an error. A `baseUrl` with a scheme and no
+    `//` (`https:host`, `https:/host`) or with no scheme (`/qwed`) throws,
+    with or without the opt-in: write it in full (`https://host`), or, for
+    a path on the page's own server, pass
+    `new URL('/qwed', location.href).href`. `keyFetchRefusal` read any
+    value as text; it now takes, as `transportIsProtected` does, only a
+    string or a `URL` of the SDK's own realm, and refuses any other value,
+    such as a `URL` made in another realm, one of a subclass or one with
+    its own `toString`: pass its `href`.
+  - Regression tests: `sdk-ts/tests/transport.test.ts`.
+- **The Go SDK no longer sends the API key over plain http to another
+  machine (#828).** The client took any base URL and sent the key, and every
+  query, to it. A request is now sent only over `https://`, or `http://` to
+  this machine (`localhost`, a loopback address), the rule its key fetch
+  already used (#735), now shared. Any other returns an error that wraps the
+  new `ErrInsecureTransport`, before anything is sent; it names only the URL's
+  scheme, host and port. `NewClient` is unchanged and returns no error.
+  - **Redirects are not followed.** `net/http` sent the key, and with a 307 or
+    308 the query too, on to any host a redirect named. An API request answered
+    with a redirect (301, 302, 303, 307 or 308) now returns a `*QWEDError` with
+    code `QWED-TRANSPORT-002`, whatever the `CheckRedirect` of a client given
+    with `WithHTTPClient`. One whose `Location` is not a URL is `net/http`'s
+    own error, without that code. A redirect on the attestation key fetch is
+    still `ErrKeysUnavailable`.
+  - **`http://LOCALHOST` no longer goes to the proxy.** With `HTTP_PROXY` set,
+    `net/http` keeps requests to `localhost` from the proxy, but only when the
+    name is in lower case. In capitals the key, and the fetch of the
+    attestation keys, went to the proxy in clear text. The name is now sent in
+    lower case.
+  - `KeyFetchRefusal` no longer takes `localhost` spelt with a long s (U+017F)
+    for `localhost`.
+  - **Upgrading:** a client of a remote server over plain http either moves to
+    https, or adds `WithAllowInsecureHTTP()` where the network to the server is
+    trusted. That client still does not fetch the server's attestation keys in
+    the clear: give it them with `WithJWKS`. A server that answers with a
+    redirect is now an error: set the base URL to the server itself.
+  - Regression tests: `sdk-go/transport_test.go`.
+- **The Rust SDK no longer sends the API key over plain http to another
+  machine (#830).** The client took any base URL and sent the key, and every
+  query, to it. A request is now sent only over `https://`, or `http://` to
+  this machine (`localhost`, a loopback address), the rule its key fetch
+  already used (#735), now shared. Any other returns the new
+  `Error::InsecureTransport`, before anything is sent; it names only the URL's
+  scheme, host and port. `new` and `with_options` still return `Self`.
+  - **Redirects are not followed.** `reqwest` sent the key, and with a 307 or
+    308 the query too, on to any host a redirect named. An API request answered
+    with a redirect (301, 302, 303, 307 or 308) now returns `Error::Api` with
+    code `QWED-TRANSPORT-002`. A redirect on the attestation key fetch is still
+    `AttestationError::KeysUnavailable`.
+  - **`http://localhost` no longer goes to the proxy.** With `HTTP_PROXY` or
+    `ALL_PROXY` set, `reqwest` sent requests to this machine, and the fetch of
+    the attestation keys, to that proxy in clear text. They now go straight to
+    this machine. Other requests still use the proxy.
+  - **A base URL with no host is refused.** `https://` or `https:/` took a host
+    from the path: the key went to a host named `verify`.
+  - **Upgrading:** a client of a remote server over plain http either moves to
+    https, or adds `.with_allow_insecure_http()` where the network to the
+    server is trusted. That client still does not fetch the server's
+    attestation keys in the clear: give it them with `.with_jwks(...)`. A
+    server that answers with a redirect is now an error: set the base URL to
+    the server itself. A `match` on `Error` that names every variant needs an
+    arm for `InsecureTransport`.
+  - Regression tests: `sdk-rust/tests/transport.rs`,
+    `sdk-rust/src/transport.rs`.
+- **The Python SDK and the CLI no longer send requests for this machine to a
+  proxy (#852).** With `HTTP_PROXY` or `ALL_PROXY` set, or a proxy in the
+  system settings of Windows or macOS, `httpx` sent a request for
+  `http://localhost:8000`, the default `base_url`, to that proxy in clear
+  text, API key and query included. The proxy could also answer it, and serve
+  its own attestation keys. Plain http to this machine (`localhost`, a
+  loopback address) now goes straight there, from `QWEDClient`,
+  `QWEDAsyncClient` and the integrations that use them, and from `qwed init`
+  (the signup password), `qwed doctor`, `qwed context` and `qwed audit` (the
+  access token). `https://` requests still use the proxy, which sees only the
+  tunnel, and so does plain http to another machine with
+  `allow_insecure_http=True`.
+  - **`base_url` cannot be changed on a client.** Code that set
+    `client.base_url` got past the check of #816, and would get past this one:
+    the API key went in clear text to the new URL. It also kept the first
+    server's attestation keys. It now raises `AttributeError`.
+  - **Upgrading:** make another client for another server, where code changed
+    `client.base_url`. A server at `http://localhost` that was reached only
+    through a proxy no longer is: give its own URL, over https.
+  - Regression tests: `tests/test_issue_852_local_proxy.py`.
+
 ## [18.0.1] - 2026-12-24
 
 A patch release. It fixes one advisory found in the project's own review:

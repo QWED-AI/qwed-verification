@@ -33,9 +33,12 @@ class VerificationContextValidationError(ValueError):
 
 
 _MISSING_BOUND_FIELD_ERRORS = (KeyError, TypeError, AttributeError)
+# RecursionError: a document nested too deeply to encode or to check is one
+# this module cannot say anything for, not an error that escapes.
 _RESOLVER_ERRORS = (
     VerificationContextValidationError,
     *_MISSING_BOUND_FIELD_ERRORS,
+    RecursionError,
 )
 
 
@@ -853,9 +856,9 @@ def document_attestation_mismatch(
             "admission": context["decision"]["admission"],
             "proof_ref": context["evidence"]["proof_ref"],
         }
-    # RecursionError: a document nested too deeply to encode has no hash
-    # to compare, so it is a mismatch, not an error that escapes (#517 review).
-    except (*_RESOLVER_ERRORS, RecursionError):
+    # RecursionError included: a document nested too deeply to encode has no
+    # hash to compare, so it is a mismatch (#517 review).
+    except _RESOLVER_ERRORS:
         return "document is not a Verification Context"
     for claim, value in signed.items():
         if claim not in qwed_claims or qwed_claims[claim] != value:
@@ -913,6 +916,19 @@ def _validate_verified_commitment(document: Mapping[str, Any]) -> None:
 
 
 def validate_document(document: Mapping[str, Any]) -> None:
+    """Raise VerificationContextValidationError unless ``document`` is valid
+    under its version's schema and a VERIFIED one's ``proof_ref`` resolves.
+
+    One nested too deeply to check is refused the same way: the schema takes
+    more of the stack than the encoding, so a document can be signed and
+    still be too deep for it (#847 review)."""
+    try:
+        _validate_document(document)
+    except RecursionError:
+        raise VerificationContextValidationError("the document is nested too deeply to validate") from None
+
+
+def _validate_document(document: Mapping[str, Any]) -> None:
     if not isinstance(document, Mapping):
         raise VerificationContextValidationError(
             _NOT_A_DOCUMENT

@@ -134,6 +134,47 @@ As above, the canonical texts are written by hand from the spec. Edit the
 file by hand; the tests check each value against its canonical text with
 `hashlib` alone.
 
+## Documents signed by another issuer (`documents/signed-by-another-issuer.json`, #840)
+
+Vectors for checking a v1.1 document's `attestation` (spec v1.1 section 4)
+when the issuer is not a QWED server. The Python tests read them
+(`tests/test_issue_840_another_issuer.py`); the TypeScript, Go and Rust SDKs'
+tests are to read the same file when those SDKs check a document's
+attestation.
+
+- `issuer` and `jwks` are what the consumer pins. The JWKS holds two ES256
+  keys, as during a rotation, and an RSA key, which verifies nothing in this
+  format (section 7). `not_pinned` holds the key of somebody else, for the
+  tests to check signatures with; never pass it to the code under test as a
+  key to trust.
+- `json` is the document's text without its `attestation`. `attestation` is
+  the token in parts, or `null` for a document with none. Put it together as
+  `base64url(header) + "." + base64url(claims) + "." + signature`, without
+  padding, where `header` and `claims` are the exact text signed (encode them
+  as they are, do not parse and write them again) and `signature` is its
+  parts joined. A whole token in the repository would read as a leaked secret
+  to secret scanners.
+- `verifies` is whether the attestation shows that the pinned issuer signed
+  this document. Where it is false, `refused` is the reason, from the file's
+  `refusals`. Each such document is wrong in that one way, but an
+  implementation may check in another order and name another reason: what it
+  must do is refuse.
+- `admitted` is whether a consumer may act on the document after every check
+  of `docs/integration/qwed-security.md`. Two documents verify and are not
+  admitted: a signed `DENY`, and one whose `proof_ref` does not resolve.
+- `signed_with` says what made the signature, whatever the header says: the
+  `kid` of a key in `jwks` or `not_pinned`, or `HMAC` for the HS256 vector
+  and `nothing` for the `alg` `none` one. A document with no attestation has
+  no `signed_with`.
+
+Tokens that are not expired last until 2100, so an SDK needs no way to set the
+clock.
+
+Do not edit `signed-by-another-issuer.json` by hand: a signature cannot be
+written by hand. Add the vector to `scripts/make_signed_document_vectors.py`
+and run it. It uses no QWED code and no JWT library, keeps no private key, and
+so replaces every key and signature each time.
+
 Every `VERIFIED` answer carries `attestation`, its signed token (an ES256
 JWT, #319). Here it is a placeholder string, not a token: the fixtures pin
 where the field is and that it is a string, and a real JWT in the repository

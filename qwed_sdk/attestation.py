@@ -134,6 +134,18 @@ def transport_is_protected(base_url: Any, allow_plain_http: bool = False) -> boo
     return url.scheme == "http" and (allow_plain_http is True or _is_this_machine(url.host))
 
 
+def direct_if_local(url: Any) -> dict[str, Any]:
+    """The httpx options a request to ``url`` needs so that plain http to
+    this machine stays on it (#852). httpx would hand it to the proxy that
+    HTTP_PROXY, ALL_PROXY or the system settings name, where it is read and
+    may be answered. Every other URL gets no option, so https still goes
+    through a proxy, which sees only the tunnel. What else ``trust_env``
+    turns off (SSL_CERT_FILE) is of no use to plain http."""
+    if transport_is_protected(url) and httpx.URL(url).scheme == "http":
+        return {"trust_env": False}
+    return {}
+
+
 def _is_this_machine(host: str) -> bool:
     """Whether ``host``, as httpx read it from a URL, is "localhost" or a
     loopback address written out in full. A name that only resolves to one,
@@ -309,6 +321,8 @@ def _decode(
     and nbf are checked at that time by the caller, not at the current one."""
     times = {} if at is None else {"verify_exp": False, "verify_nbf": False}
     try:
+        # The issuer is compared here, not by PyJWT: 2.10.0, which the floor
+        # allows, takes any part of the expected text for it (#847 review).
         # algorithms=["ES256"] refuses a token naming any other algorithm,
         # "none" or an HMAC one keyed with the public key included, before
         # the key is used. iat is required but not compared with the clock:
@@ -316,13 +330,14 @@ def _decode(
         # the server's would otherwise refuse a token just issued.
         # jwt.decode_complete is exported only from PyJWT 2.10; the PyJWT
         # class has it from 2.0, and the floor is 2.8 (#517 review).
-        return jwt.PyJWT().decode_complete(
+        decoded = jwt.PyJWT().decode_complete(
             token,
             key,
             algorithms=["ES256"],
-            issuer=issuer,
             leeway=leeway,
-            options={"require": ["iss", "sub", "iat", "exp", "jti"], "verify_iat": False, **times},
+            options={
+                "require": ["iss", "sub", "iat", "exp", "jti"], "verify_iat": False, "verify_iss": False, **times,
+            },
         )
     except jwt.InvalidSignatureError:
         return None
@@ -339,6 +354,9 @@ def _decode(
     except RecursionError as exc:
         # A header or payload nested too deeply for the JSON parser.
         raise AttestationError(_NOT_A_JWT) from exc
+    if decoded["payload"]["iss"] != issuer:
+        raise AttestationError("attestation claims do not verify (issuer differs)")
+    return decoded
 
 
 def check_admission(claims: Mapping[str, Any], admission: str | None) -> None:
@@ -356,12 +374,25 @@ def check_admission(claims: Mapping[str, Any], admission: str | None) -> None:
 _UNCHECKED: Any = object()
 
 
+def _expected_issuer(issuer: Any) -> str:
+    """The one issuer a token must name: ``issuer``, or DEFAULT_ISSUER for
+    None, as in the other SDKs (#840). None used to check no issuer at all,
+    and a list took a token of any issuer in it; neither is one issuer
+    pinned, so anything else that is not text is refused."""
+    if issuer is None:
+        return DEFAULT_ISSUER
+    if not isinstance(issuer, str) or not issuer:
+        raise AttestationError("the issuer to expect must be one issuer, as text")
+    return issuer
+
+
 def _verified_claims(
-    token: str, jwks: Mapping[str, Any], *, issuer: str, leeway: int, token_type: str, at: Any = None,
+    token: str, jwks: Mapping[str, Any], *, issuer: str | None, leeway: int, token_type: str, at: Any = None,
 ) -> dict[str, Any]:
     """The claims of ``token``, verified with a key in ``jwks`` and of type
     ``token_type``, valid now or, given ``at``, at that time; raise
     AttestationError otherwise."""
+    issuer = _expected_issuer(issuer)
     check_leeway(leeway)
     at_seconds = None if at is None else archive_time(at)
     # A compact JWT is base64url, so ASCII. PyJWT encodes the token as UTF-8
@@ -479,7 +510,7 @@ def verify_attestation(
     *,
     proof_ref: str,
     query: str | None = None,
-    issuer: str = DEFAULT_ISSUER,
+    issuer: str | None = DEFAULT_ISSUER,
     leeway: int = 0,
     admission: str | None = _UNCHECKED,
     min_verifier_version: str | None = None,
@@ -537,7 +568,7 @@ def verify_document_attestation(
     document: Mapping[str, Any],
     jwks: Mapping[str, Any],
     *,
-    issuer: str = DEFAULT_ISSUER,
+    issuer: str | None = DEFAULT_ISSUER,
     leeway: int = 0,
     at: Any = None,
 ) -> dict[str, Any]:
@@ -553,6 +584,11 @@ def verify_document_attestation(
     verdict or the admission, and does not check the schema or that
     ``proof_ref`` resolves (the server's validate and resolve, and the
     ``qwed context`` commands, do).
+
+    For a document another issuer signed, give that issuer's own ``jwks``
+    and its ``issuer``, both obtained from it beforehand and never read from
+    the document (#840). ``jwks`` must hold one issuer's keys only: with two
+    issuers' keys in it, either could sign in the other's name.
     """
     # Imported here: qwed_new is the same distribution, but loading it is
     # needed only for a document.
@@ -586,7 +622,7 @@ def verify_checkpoint(
     token: str,
     jwks: Mapping[str, Any],
     *,
-    issuer: str = DEFAULT_ISSUER,
+    issuer: str | None = DEFAULT_ISSUER,
     leeway: float = 0,
     at: Any = None,
     audience: str | None = None,

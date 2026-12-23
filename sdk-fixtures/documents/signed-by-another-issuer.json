@@ -1,0 +1,806 @@
+{
+ "description": "Verification Context documents (spec v1.1) signed by an issuer that is not a QWED server (#840). A consumer pins 'issuer' and 'jwks' beforehand and never takes either from a document. For each document, 'json' is its text without the attestation, and 'attestation' is the token in parts: base64url(header) + '.' + base64url(claims) + '.' + the parts of 'signature' joined, where header and claims are the exact text signed. 'verifies' is whether the attestation shows that the pinned issuer signed this document, and 'refused' the reason it does not. 'admitted' is whether a consumer may act on the document after every check. The private keys were discarded when the file was made. Written by scripts/make_signed_document_vectors.py; see README.md.",
+ "issuer": "did:web:issuer.example",
+ "jwks": {
+  "keys": [
+   {
+    "kty": "EC",
+    "crv": "P-256",
+    "use": "sig",
+    "alg": "ES256",
+    "kid": "issuer-key-1",
+    "x": "oVQL4IG8pVA-ZYog-cYIplD5cQngcgclhSKcAiQfVlM",
+    "y": "hTCO_vae3gn7TCjWDHYV9BT0kKr1okwmdVPdxR_52M8"
+   },
+   {
+    "kty": "EC",
+    "crv": "P-256",
+    "use": "sig",
+    "alg": "ES256",
+    "kid": "issuer-key-2",
+    "x": "82IrV2kX50u582kMkHt_52-Y3ghuy4ekHqRXUAFx9ek",
+    "y": "sFNq7CRaxMBVWW7EZtSKuWMZnRMC-K65U8JYsxhYMmo"
+   },
+   {
+    "kty": "RSA",
+    "use": "sig",
+    "alg": "RS256",
+    "kid": "issuer-key-rsa",
+    "n": "3gezL08ezJSb_ZpL519QZ-192xzbZzEeiBxtKSH8QT2CndrmL2bNA_2RW-rQ2YOpseeDkJfef4ZXJYcbPt86khz93IDsLb-3NYySjtTyNSolGn1vS_kYvanVwSHdqMa9InhD_fKhBOehB42ZW_arMxYvbUKiL1eJWxo-73l7yKIkxZFZUR1sTiBdf00rQzcfl_nNMn1_MKxSLzovAsLk_2DjLoMeDtOYMY2_Vb8xjU36eQIzd9iXW_HMgc6VGonX8h3c1ey-nMMC0tUT5-6JPJS-usk6u7WzB_Zi5aR2mgVDlWEocTiB9U4ibVhMIo3XOEA-5qxo_scEQvW88bD0QQ",
+    "e": "AQAB"
+   }
+  ]
+ },
+ "not_pinned": {
+  "keys": [
+   {
+    "kty": "EC",
+    "crv": "P-256",
+    "use": "sig",
+    "alg": "ES256",
+    "kid": "another-key",
+    "x": "tKC_C7bjS7EGsclx4S3KX6z9ZqpRNPM4HtakkJ0ONr4",
+    "y": "537ORxcG_R8mW7dLT_3DP1d1betUje4ms6w3IWW2Q8k"
+   }
+  ]
+ },
+ "refusals": {
+  "no_attestation": "the document carries no attestation",
+  "algorithm": "the header's alg is not ES256",
+  "signature": "no ES256 key in the pinned JWKS verifies the signature",
+  "kid": "the header's kid does not name the key that verifies the signature",
+  "type": "the header's typ is not qwed-context+jwt",
+  "critical_extension": "the header names a critical extension",
+  "issuer": "iss is not the pinned issuer, character for character",
+  "expired": "the token has expired",
+  "not_yet_valid": "the token's nbf has not come",
+  "format": "qwed.version is not 1.1",
+  "document": "the claims are for another document, or for this one before it was changed"
+ },
+ "documents": [
+  {
+   "name": "the issuer's document",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "lptVO8gZ4TGJAxhdpZjZy3ZFH9NK2m10",
+     "yY8l2rjvqHdeiIHnLY6ZKZ-N0PzB3HVQ",
+     "RwdCzot4k0VRFNhnJuXgpA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": true,
+   "admitted": true
+  },
+  {
+   "name": "the issuer's document, signed with its second key",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "note": "an issuer that rotates its key publishes two for a while",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-2\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "1V1UlZWJjr9_kCRqJ7jwVLOlx0fNL0AS",
+     "82-gHdUulehGikyTQEFSfeVewuFdt8EH",
+     "drnsxgopU4En7SaM7goj2w"
+    ]
+   },
+   "signed_with": "issuer-key-2",
+   "verifies": true,
+   "admitted": true
+  },
+  {
+   "name": "a signed DENY",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 8 at 4d5e6f7 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 8 at 4d5e6f7 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"UNVERIFIABLE\",\"agent_message\":\"Review finished\"},\"proof_ref\":null},\"decision\":{\"admission\":\"DENY\"}},\"verdict\":\"UNVERIFIABLE\"}",
+   "note": "the attestation verifies and the document still admits nothing",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"verdict\":\"UNVERIFIABLE\",\"admission\":\"DENY\",\"proof_ref\":null}}",
+    "signature": [
+     "H-EMErQbRyKIkJ8UJe6TGJpc-Oh2JEai",
+     "wFiC7IbOxFshhHCnMOcaJAIi6OW438E9",
+     "R7OmQMhtC1iUCP3VWWMdDg"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": true,
+   "admitted": false
+  },
+  {
+   "name": "a signed document whose proof_ref does not resolve",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "note": "the attestation does not replace resolving the proof_ref (spec v1.1 section 5)",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:3e9e6212c78a42de7bf6625e707c0b014933d81986005f02fabeb2b50dbc8d7e\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:3e9e6212c78a42de7bf6625e707c0b014933d81986005f02fabeb2b50dbc8d7e\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}}",
+    "signature": [
+     "mhiOR82mcPsB-f64WFBkrDuipCRIaUT4",
+     "KO2yYK1mA1wddbo47T-LQnh1ARK8eSTb",
+     "vZuiIfD_0tEZ-jZZ7nJLEw"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": true,
+   "admitted": false
+  },
+  {
+   "name": "the issuer is a QWED server's",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:qwed:node:local\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "vlBynLKEYkSntNJkAov2Ym_IvVbm6918",
+     "YR1fIaa0yMSfXUyw690OFnLrhXZZBZzQ",
+     "z4yhGYqsvzy_jjJoOt0tEA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is another one",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:other.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "Re47T647XPF9kKThNIzYzePZXZBp_Q4K",
+     "a7aQX4MtvPO6bas_RN4ae1qDSJ666mfZ",
+     "qWjNb_FvuqoH2EPcc6HRrw"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one in upper case",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"DID:WEB:ISSUER.EXAMPLE\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "53zrE7X6VcbLD2-Fy0BuabSytFcUJi2B",
+     "8PlmjIGA9jj8WoKZdyIi-OYxZwEV5cOA",
+     "oK6e1unR4MSQOlXqfhiSKw"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one with a slash after it",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example/\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "AKflHpZOzzExpkqElvYDwsEjQO80_FOB",
+     "JGFBVcKTWCTUp36p0fJY61upEZMSIh16",
+     "4qrd0BWozojFiRyh1U-rVw"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one with a space after it",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example \",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "sadDeWuyRxjkhp0txBxJcnpsHI-CSjgb",
+     "Ilj4q8H5v2qH6H3N8R7J3W0DkiNgN-p0",
+     "Qbeo6UuXMFEusau17cckuQ"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one with more text after it",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example.evil.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "eSN6cBPwwj1E-7W2ndRDCLfTa7A_Yp2p",
+     "kP9bHJCDyr-Fwad2yIb15qMV5t4bQ10T",
+     "NDPbAierQZK_fpOVBOJ1mg"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one cut short",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.exampl\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "dClVfeB8swjugPvnRMgtk1XIa0yukNp6",
+     "KcvGaBzNXgo-tA5jd5MjS8hmfYCCVQM_",
+     "8d3KvPKkW8UN8HbCM5B7EQ"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one with a Cyrillic letter",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:is\\u0455uer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "KBZrJkJoR-pFRtpnQnMCvHD8PPApukIj",
+     "JJxB4tUn7SHL_j_NF0Ff3eBvLn58qkvn",
+     "EKiu--80fFPF9F6CUFDW_w"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one with a zero-width space in it",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer\\u200b.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "d-_TP98gxVo8eu04_JnyOl8UPWqOPhP3",
+     "zWCfNLPoH4Q_VbbVmVNhwjxXVCnk70pA",
+     "kisF0C7mbizOwvpIoxCEcw"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is empty",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "o_AHT8yX149vr9hj5Q6peJSwZ10SZ3_a",
+     "UDsbiHLTuQpzVBkPV7I7NegJwvAxaqVM",
+     "W-MlYB-fMCFEHoNRh5w1hA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the issuer is the pinned one a list holding it",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":[\"did:web:issuer.example\"],\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "dXOS-fHV54NE6xJsM01fTJh40eMI0nnR",
+     "ZmEWDSaAoCEtcVwpilol5sQtfBSMl2OP",
+     "REehXtVXNR4ankg3CGY-3g"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "the token names no issuer",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "PgTABn6qKTy2v4fFp7P5cF7EjJ5MPuI5",
+     "Xd8w5mq2uTLKJSX1dZS-JQg3Nzm_4F9e",
+     "yDbJj_tg5t-t6TrHa_qBfA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "issuer",
+   "admitted": false
+  },
+  {
+   "name": "a key not in the JWKS",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"another-key\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "xZrRQAkM08xcx2lOQkQPdSqrgbcMrfyY",
+     "2mEb23KS-bY39jdAu0FTjLi4foxEQ4CP",
+     "sgzaxiz3tTruY-jQjHtI-Q"
+    ]
+   },
+   "signed_with": "another-key",
+   "verifies": false,
+   "refused": "signature",
+   "admitted": false
+  },
+  {
+   "name": "a key not in the JWKS, under the kid of one that is",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "_kuqWyqImnmhpqHP_5oojpeNigbsT1j2",
+     "iNyHrFjncjasYheb02WKr1KsuASYQTaf",
+     "Ed4j35iSXReF9mTeokz0SQ"
+    ]
+   },
+   "signed_with": "another-key",
+   "verifies": false,
+   "refused": "signature",
+   "admitted": false
+  },
+  {
+   "name": "a key not in the JWKS, brought by the token itself",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "note": "a document never chooses the key it is checked with",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"another-key\",\"jwk\":{\"kty\":\"EC\",\"crv\":\"P-256\",\"use\":\"sig\",\"alg\":\"ES256\",\"kid\":\"another-key\",\"x\":\"tKC_C7bjS7EGsclx4S3KX6z9ZqpRNPM4HtakkJ0ONr4\",\"y\":\"537ORxcG_R8mW7dLT_3DP1d1betUje4ms6w3IWW2Q8k\"}}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "isfAGFssUYR-wKdYbSzwHTDYYFFZFgu1",
+     "R5U-DmmSPBs_zazdNnnVM-gH-Q6K-91g",
+     "8ScpJT9DRS3NYq9edjhKQw"
+    ]
+   },
+   "signed_with": "another-key",
+   "verifies": false,
+   "refused": "signature",
+   "admitted": false
+  },
+  {
+   "name": "a key not in the JWKS, at an address the token names",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "note": "nothing is fetched from an address in the token",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"another-key\",\"jku\":\"https://other.example/.well-known/jwks.json\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "BvZiZDd5p4OE_Vuoq4t-ExPo2RxHr-TP",
+     "gIhvoZmswza6-XWlMcJLgc4um0pf5qIw",
+     "UKHJ8oe0pbEtYX278l1kjA"
+    ]
+   },
+   "signed_with": "another-key",
+   "verifies": false,
+   "refused": "signature",
+   "admitted": false
+  },
+  {
+   "name": "the kid of the issuer's other key",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-2\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "VBvpfsuWG2pqpWC_rP2WBeGE_DAscp_G",
+     "8O-carYABGKcLNbQ1QPd_U9xVyRhJjo0",
+     "QnzF-tDwSmm_yJrnPV_VWg"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "kid",
+   "admitted": false
+  },
+  {
+   "name": "no kid",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "xC8rR_PmKQdkAjfojKazx7Idr74q0Tou",
+     "sBZYsNiktVpbcUav-w38RcO24rsOedRN",
+     "aKZnDzLK8ozMRfCYN_uq3g"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "kid",
+   "admitted": false
+  },
+  {
+   "name": "RS256, with an RSA key the issuer publishes",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "note": "another algorithm is another format version (spec v1.1 section 7)",
+   "attestation": {
+    "header": "{\"alg\":\"RS256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-rsa\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "IHiHM2wpq3pAu8sRhWgUo-dUti3X-E6y",
+     "Ez1ikts7riXhck1Wjhd6ZGzTCwwk-rP2",
+     "KcmU7YWurZxx5OxEdRROw5vEEdB2y1vW",
+     "3G3n6j2Fg_4-3dhHlbDIX8YlLUnyWOHn",
+     "Nv3xP0l5m2PyZ81HjPOG0ojS_L62QgpS",
+     "B7I5W8uC-uUHOeadT9PDBqfOXrYHl_tJ",
+     "iusbIejBBq22gtvzJS34m-xNq6d8MV6p",
+     "8G3RUTQ3VsNnU9fYKhJU04A7Zv-nOIV4",
+     "do25HlYpGmnAlJN79fGxiJI73Oo45Xuv",
+     "P72aMZexP6zO9pHR9Ya9bWeWXu57fh4E",
+     "k_GD309cGnwBbvLNX9DO4A"
+    ]
+   },
+   "signed_with": "issuer-key-rsa",
+   "verifies": false,
+   "refused": "algorithm",
+   "admitted": false
+  },
+  {
+   "name": "HS256, with the issuer's public key as the secret",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"HS256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "YuHanpxNJfgUb1Vp7PHl6Ga84zueuJc5",
+     "4LlIAhO98FA"
+    ]
+   },
+   "signed_with": "HMAC",
+   "verifies": false,
+   "refused": "algorithm",
+   "admitted": false
+  },
+  {
+   "name": "alg none and no signature",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"none\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": []
+   },
+   "signed_with": "nothing",
+   "verifies": false,
+   "refused": "algorithm",
+   "admitted": false
+  },
+  {
+   "name": "a verdict's token in place of a document's",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-attestation+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "Vui4nPDH6HLtEEkbjljMK7KHrYx2-BbE",
+     "Ld_Da04Hum943-yO70-YX33JZl1GaEQZ",
+     "7fKP8HV4OrXQyVMYz-Hu3A"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "type",
+   "admitted": false
+  },
+  {
+   "name": "a plain JWT",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"JWT\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "myk5ny-PncwhWUMmlQStc1Gj5AlFIMS-",
+     "qp1Ak2tno29uD7wql0TxWYVUFITZnIp1",
+     "S1UVWJFqXRPU0_Fkz8voMg"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "type",
+   "admitted": false
+  },
+  {
+   "name": "no typ",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "AfSY60yOE6QTnqEev2DRNhE_3l57lAK-",
+     "Z3cYha7LhNbqPR2NW2PygT13s-aYm_aJ",
+     "wQveEgKILIAEJb2yY624wA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "type",
+   "admitted": false
+  },
+  {
+   "name": "a critical extension",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\",\"crit\":[\"exp\"]}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "Nyp2Qn-PhhAIocsFLVmc8vGNEG5eoCPz",
+     "0lgYJ2rP0GIQjj46hS-ygwyRwaKXSkK4",
+     "oopAsUPvCk2G8o0iPG-uIQ"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "critical_extension",
+   "admitted": false
+  },
+  {
+   "name": "a format version that does not exist yet",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.2\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "8gx3yOHVCGoj-_EtcbpmFLgfof1XSNMt",
+     "Sv1bl7QZj80iRsZz_s3ACrSU7ndAWirA",
+     "Sr1yjORqugijSAs5ZKA7nw"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "format",
+   "admitted": false
+  },
+  {
+   "name": "the format version of a verdict's token",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.0\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "qQyaB1knyWcIOiiOEmJuU4RXcKVIdl9k",
+     "9XiHEXomn63btTHHihP27iYJ6yQ6txpd",
+     "Get_Q2GBN41xV7z4O1yoeA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "format",
+   "admitted": false
+  },
+  {
+   "name": "a token that has expired",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":1796169600,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "BRTop8bdeH93pcfKEB8Fgw4HXQxlJzcJ",
+     "8Nj68h2Uv1WvSpXjggaEPWTsA0EVRxDw",
+     "QKBxchkVuZvfep7MeAedvA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "expired",
+   "admitted": false
+  },
+  {
+   "name": "a token not valid yet",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"nbf\":4102444799}",
+    "signature": [
+     "6UqseebDEVaIConiU8me3jTfCN89ym1S",
+     "XYGu_IDY1DvUbiVEONiqPdE3UyNzvkUZ",
+     "HKsfQtgOOD8G7rbVlxjE7Q"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "not_yet_valid",
+   "admitted": false
+  },
+  {
+   "name": "the statement changed after signing",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 9 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "V2J_lpjMQylyyoi8tKJKACr-XRbXqMot",
+     "zWUjRKZP9YPZH_kAaszrRHtYxXS9Va5d",
+     "0aEYoHLh4Ake-_WzDXESwA"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "the statement changed after signing, with a proof_ref that resolves",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 9 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:bd1fdc805d41f9f67b1dfa0fc0a1ddb8546c99eb40b3dbefbfd961559397316d\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "quaCmMjaPjcqplT1rsxLGw75nv2JTasS",
+     "_8peqGjHTRKqXO8YYyL8YuivUa-nNOFp",
+     "LrMC_ccgy-4RZG4W3VkhaQ"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "a signed DENY changed to an ADMIT that resolves",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 8 at 4d5e6f7 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 8 at 4d5e6f7 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:b2e6f55ca27fe859e60aa970476b5baf2de454385fa3fea6577c852a45d5d085\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"verdict\":\"UNVERIFIABLE\",\"admission\":\"DENY\",\"proof_ref\":null}}",
+    "signature": [
+     "xZWNRXrJEosNmQzyIMX3Dpn5hGJZEPb2",
+     "FTiO-SDGc5PSsN03tQtwrSFSOiNafMWx",
+     "ThHFurhop_FBk5wfVOCnMQ"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "the verifier's version changed after signing",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.1\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "D_z1KKaTQ-e0VO30SjKc3SqncWHJ8_JO",
+     "aoTeTQQjS8_sFZMZGUAGDcDkgEAOdrpN",
+     "9r8gC3n9o40cKzn4Zic5kg"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "a field the proof_ref does not cover changed after signing",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"another\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "AEtHsyJKSdW7i7x_Z8giOc3isJjiWr3D",
+     "esOJLfWSBtOhrkNFHoVxLXW6iuR36KK4",
+     "4JSOvPTCDxaLHGHAogdgqg"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "the attestation of another document",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"verdict\":\"UNVERIFIABLE\",\"admission\":\"DENY\",\"proof_ref\":null}}",
+    "signature": [
+     "EtqyLyMoabYaiKO8n57bFBScXhXEu-Ps",
+     "WUi2g2LIPmHmRJIEenHrkW0n-B19ZIjJ",
+     "KfnnDL6yznZ-xiWfzladyg"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "a sub that is not the document hash",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "pu_hwTgHL9YtXKKBz7hBupsn2MtlXj4o",
+     "Xxg3eOmcvKn7ewYFjXh3rLUMeDOIOBhL",
+     "OpnAModUibp-EdDfqlvk_Q"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "a document_hash that is not the document's",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"verdict\":\"VERIFIED\",\"admission\":\"ADMIT\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "98HZcd0sea8TkoNb6AT-_vmpQZLVqb8w",
+     "WZNmP5m3sWDstBM-dl7n2xH-8hSbwkb5",
+     "qioRot028UZy4Q0GU5m70A"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "an admission that is not the document's",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 8 at 4d5e6f7 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 8 at 4d5e6f7 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"UNVERIFIABLE\",\"agent_message\":\"Review finished\"},\"proof_ref\":null},\"decision\":{\"admission\":\"DENY\"}},\"verdict\":\"UNVERIFIABLE\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:2afbe29ef8f82a6f8dbf3bc9db4f95d68d6d7307c060eab6630a83a6fced306f\",\"verdict\":\"UNVERIFIABLE\",\"admission\":\"ADMIT\",\"proof_ref\":null}}",
+    "signature": [
+     "ECu7Hj9lUzo0YvWMouWunjlJsg8ZHfLc",
+     "x6erpJ1Jtq7uIaW6BQmYJaWwX9DHwQF5",
+     "i4Xm-wnL42kKmpHv9iX68g"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "no qwed.admission",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": {
+    "header": "{\"alg\":\"ES256\",\"typ\":\"qwed-context+jwt\",\"kid\":\"issuer-key-1\"}",
+    "claims": "{\"iss\":\"did:web:issuer.example\",\"sub\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"iat\":1796083200,\"exp\":4102444800,\"jti\":\"example-1\",\"qwed\":{\"version\":\"1.1\",\"document_hash\":\"sha256:e894650fa6e726d0ffd15a6d0d5cec8deaa5fc44d3719f63ef27801659752b79\",\"verdict\":\"VERIFIED\",\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"}}",
+    "signature": [
+     "sOuMDBNVheqkg7sSfcIIw9i1G6WdmBnJ",
+     "BTAQXakGFjyB980RP5QvFjxkOKVB2vJU",
+     "u-pLurSn4zU4-Ptt-QE12A"
+    ]
+   },
+   "signed_with": "issuer-key-1",
+   "verifies": false,
+   "refused": "document",
+   "admitted": false
+  },
+  {
+   "name": "no attestation",
+   "json": "{\"spec_version\":\"1.1\",\"object\":{\"formal_statement\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"formalization\":{\"verified\":false,\"source_query\":\"Pull request 7 at 0a1b2c3 is safe to merge\",\"translator\":\"example-review\"}},\"context\":{\"interpretation\":{\"theory\":\"pull request review\"},\"proof\":{\"verifier\":\"example-review\",\"verifier_version\":\"3.2.0\",\"outcome_treatment\":\"unknown/timeout/error resolve to UNVERIFIABLE or BLOCKED\"},\"evidence\":{\"evidence\":{\"status\":\"VERIFIED\",\"agent_message\":\"Review finished\"},\"proof_ref\":\"sha256:3a89c3a28efdab97a7314d938920f18ce65507035472aeacb18b22d4f2e49138\"},\"decision\":{\"admission\":\"ADMIT\"}},\"verdict\":\"VERIFIED\"}",
+   "attestation": null,
+   "verifies": false,
+   "refused": "no_attestation",
+   "admitted": false
+  }
+ ]
+}

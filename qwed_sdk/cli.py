@@ -35,6 +35,7 @@ except ImportError:
     sys.exit(1)
 
 from qwed_new.core.security import redact_pii
+from qwed_sdk.attestation import direct_if_local
 from qwed_sdk.cli_model import (
     OLLAMA_DEFAULT_BASE_URL,
     PROVIDER_KEY_ENV as _PROVIDER_KEY_ENV,
@@ -370,7 +371,7 @@ def _check_server_health(server_url: str, timeout: float = 2.0) -> bool:
     import httpx
 
     try:
-        response = httpx.get(f"{server_url.rstrip('/')}/health", timeout=timeout)
+        response = httpx.get(f"{server_url.rstrip('/')}/health", timeout=timeout, **direct_if_local(server_url))
     except (httpx.HTTPError, ValueError):
         return False
     return response.status_code == 200
@@ -528,7 +529,7 @@ def _bootstrap_api_key(
         "organization_name": organization_name,
     }
 
-    with httpx.Client(timeout=10.0) as client:
+    with httpx.Client(timeout=10.0, **direct_if_local(base)) as client:
         signup_resp = client.post(f"{base}/auth/signup", json=signup_payload)
         if signup_resp.status_code >= 400:
             detail = _safe_json_detail(signup_resp.text)
@@ -1199,6 +1200,7 @@ def _verify_server_identity(
             f"{server_url.rstrip('/')}/health/identity",
             params={"nonce": nonce},
             timeout=5.0,
+            **direct_if_local(server_url),
         )
     except (httpx.HTTPError, ValueError) as exc:
         raise RuntimeError(
@@ -2521,7 +2523,7 @@ def _context_attestation_refusal(
             with open(jwks_file, encoding="utf-8") as handle:
                 jwks = json.load(handle)
         else:
-            response = httpx.get(f"{server.rstrip('/')}{JWKS_PATH}", timeout=10.0)
+            response = httpx.get(f"{server.rstrip('/')}{JWKS_PATH}", timeout=10.0, **direct_if_local(server))
             response.raise_for_status()
             jwks = response.json()
     # InvalidURL (a malformed --server) is neither an HTTPError nor a

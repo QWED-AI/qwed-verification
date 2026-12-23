@@ -1,7 +1,7 @@
 [project]
 name = "qwed"
 version = "18.0.1"
-description = "Open-source AI verification infrastructure for deterministic verification of LLM outputs, tool calls, code, schemas, and agent state before production execution."
+description = "Open-source verification for LLM and AI-agent output. Deterministic engines (SymPy, Z3, SQLGlot, Python AST) check math, logic, and LLM-generated SQL and Python; policy guards check agent tool calls before they run. Designed to fail closed."
 authors = [
     {name = "Rahul Dass", email = "rahul@qwedai.tech"}
 ]
@@ -106,7 +106,6 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "freezegun>=1.4.0",
     "hypothesis>=6.100,<7",
-    "matplotlib>=3.7.0",
     "docker>=7.0.0",
     "jsonschema>=4.20.0",
     # The LangChain integration's tests build real LangChain classes (#795).

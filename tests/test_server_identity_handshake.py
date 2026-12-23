@@ -109,7 +109,7 @@ def _honest_server(monkeypatch, jwt_secret="s3cr3t-jwt", lookup_secret="s3cr3t-l
     """Stub httpx.get with a server that honestly proves whatever nonce the
     CLI sends — mismatches then come only from genuinely different secrets."""
 
-    def _fake(url, params=None, timeout=None):
+    def _fake(url, params=None, timeout=None, **_options):
         assert url.endswith("/health/identity")
         nonce = (params or {}).get("nonce", "")
         return _FakeResponse(
@@ -130,7 +130,7 @@ def _honest_server(monkeypatch, jwt_secret="s3cr3t-jwt", lookup_secret="s3cr3t-l
 
 
 def _fixed_response(monkeypatch, payload=None, status_code=200, broken=False, error=None):
-    def _fake(url, params=None, timeout=None):
+    def _fake(url, params=None, timeout=None, **_options):
         if error is not None:
             raise error
         return _FakeResponse(status_code=status_code, payload=payload, broken=broken)

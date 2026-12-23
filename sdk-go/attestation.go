@@ -40,7 +40,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -100,24 +99,11 @@ var (
 // is refused.
 func KeyFetchRefusal(baseURL string) error {
 	parsed, err := url.Parse(baseURL)
-	if err != nil {
+	// Never allowed here, whatever the client's WithAllowInsecureHTTP says.
+	if err != nil || !transportIsProtected(parsed, false) {
 		return ErrInsecureKeyFetch
 	}
-	host := parsed.Hostname()
-	switch parsed.Scheme {
-	case "https":
-		if host != "" {
-			return nil
-		}
-	case "http":
-		if strings.EqualFold(host, "localhost") {
-			return nil
-		}
-		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-			return nil
-		}
-	}
-	return ErrInsecureKeyFetch
+	return nil
 }
 
 // checkTimes checks expiry and nbf at the current time, or, with opts.At,
@@ -574,15 +560,13 @@ func (c *Client) requestJWKS(ctx context.Context) (*JWKS, error) {
 	if err := KeyFetchRefusal(c.baseURL); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+JWKSPath, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, JWKSPath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}
 	// No redirects: one from an allowed server could lead to plain http on
 	// another machine. The redirect itself is the answer, and it is refused.
-	noRedirects := *c.httpClient
-	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := noRedirects.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
 	}

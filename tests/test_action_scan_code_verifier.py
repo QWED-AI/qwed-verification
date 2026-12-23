@@ -57,7 +57,8 @@ def test_each_route_is_found_and_denied(monkeypatch, workspace, source):
     assert exit_code == 1
     assert out["verified"] == "false"
     assert int(out["findings_count"]) >= 1
-    assert out["verdict"] == "UNVERIFIABLE"
+    # Proven, and not admitted (ADR-003, #841).
+    assert out["verdict"] == "VERIFIED"
     assert out["admission"] == "DENY"
     assert "QWED-failed" in out["badge_url"]
 

@@ -1,8 +1,10 @@
-# QWED Security Integration Contract v1.0
+# QWED Security Integration Contract (Verification Context v1.1)
 
 This contract defines how the QWED Security GitHub App / GitHub Action must consume
-QWED Verification Context documents: v1.0, and v1.1, which a QWED server
-returns signed (see [spec v1.1](../../spec/v1.1/verification-context.md)).
+QWED Verification Context documents. It admits only a signed
+[v1.1](../../spec/v1.1/verification-context.md) document. A
+[v1.0](../../spec/v1.0/verification-context.md) document carries no
+signature: it can be read and validated, and is never admitted.
 
 ## Output envelope
 
@@ -18,8 +20,10 @@ QWED Security surfaces should render this envelope:
 }
 ```
 
-`verification_context` MUST be a schema-valid Verification Context document
-(v1.0, or v1.1 with its `attestation`).
+`verification_context` MUST be a schema-valid Verification Context document:
+v1.1 with its `attestation`, or v1.0. A v1.0 document may be shown, and its
+`admission` in this envelope is always `DENY`, whatever the document itself
+says: it cannot show who issued it.
 
 ## Fail-closed rules
 
@@ -32,9 +36,14 @@ QWED Security surfaces should render this envelope:
 - Never expose `UNVERIFIABLE` or `BLOCKED` as `ADMIT`.
 - A resolvable `proof_ref` does not show who issued a document: anyone can
   compute one. Trust an `ADMIT` only from a v1.1 document whose
-  `attestation` verifies against the issuing server's JWKS and signs this
+  `attestation` verifies against its issuer's JWKS and signs this
   document; a document without one, or whose attestation fails, MUST be
-  treated as `DENY`.
+  treated as `DENY`. This is stricter than the spec on purpose: spec v1.1 §4
+  says a consumer that gates on `ADMIT` SHOULD require a verified
+  attestation, and for a merge gate this contract makes it a MUST.
+- The attestation MUST name the issuer you expect (`iss`), and verify with
+  that issuer's keys. See
+  [Documents from another issuer](#documents-from-another-issuer).
 
 ## QWED verification surfaces
 
@@ -47,8 +56,8 @@ QWED Security surfaces should render this envelope:
   - `QWEDClient.validate_verification_context(...)`
   - `QWEDClient.resolve_verification_context(...)`
 - CLI:
-  - `qwed context validate [--jwks-file <jwks> | --server <url>] <file>`
-  - `qwed context resolve [--jwks-file <jwks> | --server <url>] <file>`
+  - `qwed context validate [--jwks-file <jwks> | --server <url>] [--issuer <iss>] <file>`
+  - `qwed context resolve [--jwks-file <jwks> | --server <url>] [--issuer <iss>] <file>`
   - `qwed context from-diagnostic --diagnostic-file <file> --query <query> --verifier <verifier>`
 
 `POST /verification-context/from-diagnostic` records a diagnostic the caller
@@ -91,7 +100,86 @@ the same way by default, with the server's own key; send
 `"require_attestation": false` to skip it. `qwed context validate` and
 `qwed context resolve` check it with the keys of `--jwks-file` or `--server`;
 a signed document with neither is `attestation_keys_required`, and
-`--no-require-attestation` skips the check.
+`--no-require-attestation` skips the check. The issuer they expect is
+`did:qwed:node:local`, a QWED server's default; for a server that sets
+`QWED_ISSUER_DID`, pass that value as `--issuer`.
+
+## Documents from another issuer
+
+Any product can sign its own Verification Context documents: spec v1.1 names
+"the issuer", not a QWED server. To accept documents from one, pin two
+things, both obtained from that issuer beforehand over a channel you trust:
+
+- its **JWKS**, the public keys it signs with;
+- its **`iss`**, compared character for character.
+
+A document never chooses either. Do not take the keys, an address to fetch
+them from, or the issuer to expect from the document or its token (`jwk`,
+`jku`, `iss`), and refuse the document if nothing is pinned for the issuer
+you expect.
+
+**Hold each issuer's keys apart.** Verify a document with one issuer's JWKS
+and that same issuer's `iss`, as a pair. With two issuers' keys in one JWKS,
+either can sign a document in the other's name. A consumer of two issuers, for
+example a QWED server at runtime and a QWED-based product on pull requests,
+makes the same call with a different pair.
+
+These verify a document from an issuer you pinned:
+
+- Python: `qwed_sdk.attestation.verify_document_attestation(document, jwks, issuer=...)`.
+  It checks the attestation only.
+- CLI: `qwed context validate --jwks-file <jwks> --issuer <iss> <file>` and
+  `qwed context resolve --jwks-file <jwks> --issuer <iss> <file>`.
+
+These do not: a QWED server's `POST /verification-context/validate` and
+`/resolve` check the attestation with that server's own key, so they answer
+`attestation_invalid` for another issuer's document. So do
+`QWEDClient.validate_verification_context` and `resolve_verification_context`,
+which ask the server. `QWEDClient.verify_document_attestation` checks with the
+client's own keys, the server's unless you gave it others as `jwks`: its
+`issuer` changes the `iss` it expects, not the keys, so another issuer's
+document is refused. Use the function above instead.
+
+A verified attestation says who issued the document. It does not admit it.
+In this order, and refusing at the first failure:
+
+```python
+import json
+
+from qwed_new.core.json_text import unique_keys
+from qwed_new.core.verification_context import is_valid_document, resolve_document_proof_ref
+from qwed_sdk.attestation import AttestationError, verify_document_attestation
+
+
+def admitted(text: str, jwks: dict, issuer: str) -> bool:
+    """Whether the document in ``text`` is an ADMIT from this issuer."""
+    try:
+        document = json.loads(text, object_pairs_hook=unique_keys)
+        verify_document_attestation(document, jwks, issuer=issuer)
+        return (
+            is_valid_document(document)
+            and resolve_document_proof_ref(document)
+            and document["verdict"] == "VERIFIED"
+            and document["context"]["decision"]["admission"] == "ADMIT"
+        )
+    except (AttestationError, ValueError, RecursionError):
+        return False
+```
+
+Then check that `object.formal_statement` is about what you are deciding, for
+example this pull request at this commit: a genuine `ADMIT` for another commit
+is not one for this.
+
+An issuer signs exactly as spec v1.1 §2 and §7 say: `alg` `ES256` with an EC
+P-256 key, `typ` `qwed-context+jwt`, `qwed.version` `"1.1"`, and a `kid` that
+names the key in its JWKS. Another algorithm, RS256 for example, is another
+format version (§7), and the SDKs refuse it, even with an RSA key in the
+issuer's JWKS.
+
+The vectors in `sdk-fixtures/documents/signed-by-another-issuer.json` are the
+test (#840): documents signed by an issuer that is not a QWED server, with the
+keys and `iss` to pin, and for each whether it verifies, why not, and whether
+it may be admitted.
 
 ## Read a document's text once, and strictly
 
@@ -129,7 +217,9 @@ Other SDKs MUST:
 4. Fail closed on any validation or resolution error.
 5. Never admit execution/shipping unless `admission == "ADMIT"`.
 6. Verify a v1.1 document's `attestation` as spec v1.1 §4 describes before
-   trusting its admission.
+   trusting its admission, with the JWKS and the issuer the caller pinned. The
+   vectors in `sdk-fixtures/documents/signed-by-another-issuer.json` are the
+   test (#840): every document whose `verifies` is false must be refused.
 
 Where the SDKs in this repository stand:
 
@@ -142,6 +232,7 @@ Where the SDKs in this repository stand:
 
 An SDK that resolves a document without checking its schema or its
 attestation has shown that the document is whole, not that it is valid
-under the spec or that the server issued it. Until an SDK does all of 1, 2
-and 6, have the server check the document
-(`POST /verification-context/resolve`), or use the Python SDK.
+under the spec or that its issuer signed it. Until an SDK does all of 1, 2
+and 6, have the server check a document it issued
+(`POST /verification-context/resolve`), or use the Python SDK, which also
+checks another issuer's.

@@ -28,6 +28,7 @@
 
 pub mod attestation;
 pub mod canonical;
+mod transport;
 
 pub use attestation::{
     check_admission, check_audience, check_verifier_version, key_fetch_refusal, statement_hash, verify_attestation, AttestationClaims, AttestationError, AttestationOptions,
@@ -272,6 +273,13 @@ pub enum Error {
     
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
+
+    /// The base URL would not protect the API key on the way (#830): plain
+    /// http to another machine, or a URL that is not http or https with a
+    /// host. Nothing was sent. The text names at most the URL's scheme, host
+    /// and port.
+    #[error("Insecure transport: {0}")]
+    InsecureTransport(String),
 }
 
 // ============================================================================
@@ -287,8 +295,8 @@ pub struct QWEDClient {
     jwks: attestation::KeyCache,
     /// Keys the caller pinned (#735): used in place of fetched ones, always.
     pinned_jwks: Option<std::sync::Arc<Jwks>>,
-    /// The client keys are fetched with: it follows no redirects.
-    key_client: Client,
+    /// Plain http to another machine is allowed, for requests only (#830).
+    allow_insecure_http: bool,
 }
 
 impl QWEDClient {
@@ -298,26 +306,40 @@ impl QWEDClient {
     }
 
     /// Create a client with custom options
+    ///
+    /// `base_url` is an https URL, or http to this machine (`localhost` or a
+    /// loopback address). A request to any other is refused before it is sent
+    /// ([`Error::InsecureTransport`]), since it would carry the API key and
+    /// the query in clear text (#830); see [`Self::with_allow_insecure_http`].
+    /// The client follows no redirect: an API request answered with one gives
+    /// [`Error::Api`] with the code `QWED-TRANSPORT-002`, and the attestation
+    /// key fetch [`AttestationError::KeysUnavailable`]. Plain http to this
+    /// machine does not go through a proxy set in the environment.
     pub fn with_options(
         api_key: impl Into<String>,
         base_url: impl Into<String>,
         timeout: Duration,
     ) -> Self {
+        let base_url = base_url.into().trim_end_matches('/').to_string();
         Self {
             api_key: api_key.into(),
-            base_url: base_url.into().trim_end_matches('/').to_string(),
-            client: Client::builder()
-                .timeout(timeout)
-                .build()
-                .expect("Failed to create HTTP client"),
+            client: transport::http_client(&base_url, timeout),
+            base_url,
             jwks: Default::default(),
             pinned_jwks: None,
-            key_client: Client::builder()
-                .timeout(timeout)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("Failed to create HTTP client"),
+            allow_insecure_http: false,
         }
+    }
+
+    /// Let the client send the API key, and every query, in clear text over
+    /// plain http to another machine (#830). Use it only where the network to
+    /// the server is trusted, such as a private or container network; https,
+    /// and http to this machine, do not need it. It opens http only, and never
+    /// the fetch of the server's attestation keys: to verify attestations,
+    /// such a client must be given them ([`Self::with_jwks`]).
+    pub fn with_allow_insecure_http(mut self) -> Self {
+        self.allow_insecure_http = true;
+        self
     }
 
     /// Pin the server's attestation keys (#735): a JWKS you got out of band,
@@ -326,8 +348,9 @@ impl QWEDClient {
     /// checked against keys the connection cannot replace. Without it the
     /// keys come from the base URL, and are as good as that connection: they
     /// are fetched over https, or from this machine, and never over plain
-    /// http from another. A client of a server reached over plain http pins
-    /// its keys. A JWKS with no key pins none: every token is then refused.
+    /// http from another. A client of a server reached over plain http
+    /// ([`Self::with_allow_insecure_http`]) pins its keys. A JWKS with no key
+    /// pins none: every token is then refused.
     pub fn with_jwks(mut self, jwks: Jwks) -> Self {
         self.pinned_jwks = Some(std::sync::Arc::new(jwks));
         self
@@ -396,9 +419,13 @@ impl QWEDClient {
     }
 
     // HTTP helpers
+    fn request_url(&self, path: &str) -> Result<reqwest::Url, Error> {
+        transport::request_url(&self.base_url, path, self.allow_insecure_http)
+    }
+
     async fn get<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, Error> {
         let response = self.client
-            .get(format!("{}{}", self.base_url, path))
+            .get(self.request_url(path)?)
             .header("X-API-Key", &self.api_key)
             .send()
             .await?;
@@ -408,7 +435,7 @@ impl QWEDClient {
 
     async fn post<T: for<'de> Deserialize<'de>, B: Serialize>(&self, path: &str, body: &B) -> Result<T, Error> {
         let response = self.client
-            .post(format!("{}{}", self.base_url, path))
+            .post(self.request_url(path)?)
             .header("X-API-Key", &self.api_key)
             .header("Content-Type", "application/json")
             .json(body)
@@ -420,7 +447,11 @@ impl QWEDClient {
 
     async fn handle_response<T: for<'de> Deserialize<'de>>(&self, response: reqwest::Response) -> Result<T, Error> {
         let status = response.status();
-        
+
+        if let Some(error) = transport::redirect_error(status) {
+            return Err(error);
+        }
+
         if status == 401 {
             return Err(Error::Auth);
         }

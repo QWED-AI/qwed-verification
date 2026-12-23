@@ -8,7 +8,7 @@ What remains here belongs to this repository:
 |---|---|
 | [adr/](adr/) | Architecture decision records for the verification protocol |
 | [API_KEY_FORMAT.md](API_KEY_FORMAT.md) | API key format, for secret scanners and SDKs |
-| [integration/qwed-security.md](integration/qwed-security.md) | Contract between the QWED Security app and Verification Context v1.0 |
+| [integration/qwed-security.md](integration/qwed-security.md) | How the QWED Security app, or any merge gate, must consume Verification Context documents (admits signed v1.1 only) |
 | [ASSURANCE_CASE.md](ASSURANCE_CASE.md) | Security assurance case (OpenSSF Best Practices) |
 | [WHITEPAPER.md](WHITEPAPER.md) | Whitepaper v1.1.0 as archived on Zenodo, with errata |
 
