@@ -1,0 +1,107 @@
+name: PR-Agent review
+
+# An extra reviewer beside the other bots: PR-Agent
+# (https://github.com/The-PR-Agent/pr-agent) with a model on the Neon AI
+# Gateway. Its comments are advice. It is not a required check, it approves
+# nothing, and no QWED verdict depends on it.
+#
+# Who can start it, since each run spends the gateway's credits:
+# - a pull request from a branch of this repository. One from a fork gets no
+#   secrets from GitHub, so it is skipped;
+# - an organisation member's comment on a pull request, a fork's included,
+#   that starts with /review or /ask.
+#
+# pull_request, never pull_request_target, and no checkout: PR-Agent reads the
+# diff through the API, and its settings only from here and from the default
+# branch, so a pull request cannot change how it is reviewed.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write  # its review comments
+
+jobs:
+  review:
+    name: PR-Agent review (advisory)
+    if: >-
+      github.repository == 'QWED-AI/qwed-verification' &&
+      github.event.sender.type == 'User' &&
+      (
+        (
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        ) ||
+        (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request &&
+          (github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'OWNER') &&
+          (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/ask '))
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A new push stops the review of the one before it. A comment gets a group
+    # of its own, so it never stops a review.
+    concurrency:
+      group: pr-agent-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      # The secret is the gateway's host, with or without a trailing /v1.
+      - name: Check the gateway settings
+        env:
+          BASE_URL: ${{ secrets.NEON_AI_GATEWAY_BASE_URL }}
+          TOKEN: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
+        run: |
+          base="$(printf '%s' "$BASE_URL" | tr -d '[:space:]')"
+          base="${base%/}"
+          base="${base%/v1}"
+          if [ -z "$TOKEN" ]; then
+            echo "::error::The secret NEON_AI_GATEWAY_TOKEN is not set."
+            exit 1
+          fi
+          if ! [[ "$base" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::The secret NEON_AI_GATEWAY_BASE_URL must be https:// and a host."
+            exit 1
+          fi
+          echo "::add-mask::$base"
+          echo "GATEWAY_API_BASE=$base/v1" >> "$GITHUB_ENV"
+
+      # Pinned by digest, whose build attestation was checked with
+      # gh attestation verify. Dependabot does not update it: do so by hand.
+      - name: Review the pull request
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd # 0.51.0-github_action
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI__KEY: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
+          OPENAI__API_BASE: ${{ env.GATEWAY_API_BASE }}
+          CONFIG__MODEL: openai/glm-5-4
+          CONFIG__FALLBACK_MODELS: '["openai/deepseek-v4-1-flash-1214-fast"]'
+          # Below the gateway's limit of 200,000 input tokens a minute. A
+          # larger diff is cut, and the review says which files it left out.
+          CONFIG__CUSTOM_MODEL_MAX_TOKENS: '150000'
+          CONFIG__AI_TIMEOUT: '300'
+          # Read from the default branch.
+          CONFIG__REPO_CONTEXT_FILES: '["QWED_RULES.md"]'
+          GITHUB_ACTION_CONFIG__PR_ACTIONS: '["opened", "reopened", "ready_for_review", "synchronize"]'
+          GITHUB_ACTION_CONFIG__AUTO_REVIEW: 'true'
+          # /describe rewrites the pull request's title and body: never by itself.
+          GITHUB_ACTION_CONFIG__AUTO_DESCRIBE: 'false'
+          GITHUB_ACTION_CONFIG__AUTO_IMPROVE: 'false'
+          # One comment, updated on each push, and inline findings: no labels,
+          # and no second comment to say that the first was updated.
+          PR_REVIEWER__ENABLE_REVIEW_LABELS_SECURITY: 'false'
+          PR_REVIEWER__ENABLE_REVIEW_LABELS_EFFORT: 'false'
+          PR_REVIEWER__FINAL_UPDATE_MESSAGE: 'false'
+          PR_REVIEWER__EXTRA_INSTRUCTIONS: >-
+            QWED verifies the output of language models with parsers and solvers,
+            and denies what it cannot prove. Look first for an input that a check
+            should refuse and lets through (inflections, separators, case, Unicode
+            look-alikes, zero-width characters, length limits, empty input), a
+            failure that admits instead of denying, a claim in the documentation
+            that the code does not keep, and new behaviour without a test. Report
+            only what the diff shows, with the input that goes wrong. Leave out
+            style that a linter reports.
