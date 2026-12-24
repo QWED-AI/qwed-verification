@@ -149,6 +149,39 @@ _JWTS_IN_TEXT = (
     ),
     RunSearch(re.compile(rf"eyJ{_JWT_RUN}+\.eyJ{_JWT_RUN}+\.{_JWT_RUN}+"), r"eyJ", rf"{_JWT_RUN}*"),
 )
+# The first part of anything written "a.b.c" (b may be empty, as in an
+# encrypted token), long enough for the shortest header of a token.
+_FIRST_PART = re.compile(rf"(?<!{_JWT_RUN}){_JWT_RUN}{{16,}}(?=\.{_JWT_RUN}*\.{_JWT_RUN})")
+# How the start of a header and its "alg" member are written in base64, which
+# turns three bytes into four characters. A header starts with "{" and then a
+# quote, a space, a tab or a line break. The five characters "alg" (with their
+# quotes) can start at each byte of a group of three, and what is next to them
+# changes only the characters in brackets. Both match at the first character
+# of a group of four.
+_HEADER_START = re.compile(r"(?=e(?:y[AI-L]|w[ok0]))")
+_ALG_MEMBER = re.compile(
+    rf"(?=ImFsZyI|{_JWT_RUN}[CSiy]JhbGci|{_JWT_RUN}{{2}}[AEIMQUYcgkosw048]iYWxnI[gij])"
+)
+
+
+def _has_token_header(part: str) -> bool:
+    """Whether *part* ends in a token's header, after any other characters: a
+    JSON object with the "alg" member every header has (RFC 7515 and 7516).
+    The two must be whole groups of four apart. The claims do not matter, and
+    "surveyJson" has no such member."""
+    first_start: Dict[int, int] = {}
+    for start in _HEADER_START.finditer(part):
+        first_start.setdefault(start.start() % 4, start.start())
+    return any(
+        first_start.get(member.start() % 4, len(part)) <= member.start()
+        for member in _ALG_MEMBER.finditer(part)
+    )
+
+
+def _jwts(text: str) -> List[str]:
+    """The tokens in *text*: found by how they look, or by their header."""
+    by_header = [part for part in _FIRST_PART.findall(text) if _has_token_header(part)]
+    return max(by_header, *(search.findall(text) for search in _JWTS_IN_TEXT), key=len)
 
 
 def _passes_luhn(digits: str) -> bool:
@@ -195,7 +228,7 @@ _IN_TEXT: Dict[str, Callable[[str], List[str]]] = {
     "IBAN": lambda text: _checked(_IBAN_IN_TEXT, text, _is_iban),
     "SSN": _SSN_IN_TEXT.findall,
     "AWS_ACCESS_KEY": _AWS_KEY_IN_TEXT.findall,
-    "JWT": lambda text: max((search.findall(text) for search in _JWTS_IN_TEXT), key=len),
+    "JWT": _jwts,
 }
 
 _DEFAULT_PII_CHECKS = frozenset(k for k in _PII_PATTERNS if k != "PASSPORT")

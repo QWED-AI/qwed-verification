@@ -1,5 +1,6 @@
 """ExfiltrationGuard finds card numbers, IBANs, SSNs, AWS keys and JWTs whatever
 text is around them."""
+import base64
 import json
 import random
 import re
@@ -199,6 +200,63 @@ def test_any_of_them_in_any_text_is_found(case, before, after):
     assert kind in _types(before + value + after)
 
 
+def _b64(text):
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+HEADERS = [
+    '{"alg":"HS256"}', '{"typ":"JWT","alg":"ES256","kid":"k-1"}', '{"alg":"dir","enc":"A256GCM"}',
+    '{ "alg" : "RS256" }', '{\n  "typ": "JWT",\n  "alg": "RS256"\n}', '{"kid":"\u00e9","alg":"none"}',
+]
+CLAIMS = [
+    "{}", ' {"sub":"1"}', '\n{"sub":"1"}', '{ "sub": "1" }', '\r\n{\r\n  "sub": "1"\r\n}', "\t{}", '{"sub":"1"}',
+    "[1]", "not JSON at all", "",
+]
+
+
+@pytest.mark.parametrize("before", ["", " ", "a", "Z9", "token", "surveyJson", "eyJ", "_", "-", "=", "x.y.", "\u0430", "\u0967", "\uff21"], ids=ascii)
+@pytest.mark.parametrize("claims", CLAIMS, ids=ascii)
+@pytest.mark.parametrize("header", HEADERS, ids=ascii)
+def test_a_jwt_is_found_by_its_header_whatever_its_claims_are(header, claims, before):
+    token = f"{_b64(header)}.{_b64(claims)}.c2lnbmF0dXJl"
+    assert "JWT" in _types(before + token)
+    assert "JWT" in _types(json.dumps({"note": before + token}))
+
+
+def test_a_token_whose_header_has_no_alg_is_still_found_by_how_it_looks():
+    header, claims = _b64('{"typ":"JWT"}'), _b64('{"sub":"1"}')
+    assert "JWT" in _types(f"x{header}.{claims}.c2ln")
+
+
+def test_an_encrypted_token_is_found():
+    header = _b64('{"alg":"RSA-OAEP","enc":"A256GCM"}')
+    assert "JWT" in _types(f"x{header}.a2V5.aXY.Y2lwaGVy.dGFn")
+    assert "JWT" in _types(f"x{_b64(HEADERS[2])}..aXY.Y2lwaGVy.dGFn")
+
+
+@pytest.mark.parametrize("text", [
+    "surveyJson.items.first", "surveyJsonResponseHandler.items.first", "monkeyJumpsOverTheFence.py.txt",
+    _b64('{"alg":"HS256"}'), _b64('{"alg":"HS256"}') + "...", "Bearer " + _b64('{"alg":"HS256"}')[:16] + "... (cut)",
+    _b64('{"algo":"HS256","typ":"JWT"}') .replace("ey", "aey", 1) + ".b.c", "x" + _b64('{"typ":"JWT","algorithm":1}') + ".b.c",
+    "x" + _b64('"alg":"HS256","typ":"JWT"') + ".b.c", "com.example.application.configuration.Settings.first",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.tar.gz", "sha512-" + "A" * 86 + ".b.c", "a" * 40 + ".." + "b" * 40,
+], ids=ascii)
+def test_text_without_a_token_header_is_no_jwt(text):
+    assert "JWT" not in _types(text)
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    before=st.text(string.ascii_letters + string.digits + "_-", max_size=12),
+    members=st.dictionaries(st.text(max_size=6).filter(lambda k: k != "alg"), st.text(max_size=8), max_size=3),
+    first=st.booleans(), claims=st.binary(max_size=30), indent=st.sampled_from([None, 0, 2]),
+)
+def test_any_header_with_an_alg_is_found_after_any_characters(before, members, first, claims, indent):
+    header = {"alg": "HS256", **members} if first else {**members, "alg": "HS256"}
+    middle = base64.urlsafe_b64encode(claims).decode().rstrip("=")
+    assert "JWT" in _types(f"{before}{_b64(json.dumps(header, indent=indent))}.{middle}.c2ln")
+
+
 @settings(max_examples=300, deadline=None)
 @given(st.lists(st.sampled_from([v for _, v in OTHER_CASES] + list("_-. aZ9\n")), max_size=8))
 def test_all_the_other_patterns_found_is_still_found(parts):
@@ -269,7 +327,7 @@ def test_few_random_hashes_are_refused():
     assert sum(bool({"CREDIT_CARD", "IBAN", "SSN", "AWS_ACCESS_KEY", "JWT"} & set(_types(h))) for h in hashes) <= 5
 
 
-@pytest.mark.parametrize("unit", ["4 ", "4", "4111 ", "4111---", "3782 822463 ", "4111._/", "\u0664 ", "eyJ", "eyJa.eyJb!", "DE89 ", "DE89", "123-45-", "AKIA"], ids=ascii)
+@pytest.mark.parametrize("unit", ["4 ", "4", "4111 ", "4111---", "3782 822463 ", "4111._/", "\u0664 ", "eyJ", "eyJa.eyJb!", "a" * 16 + ".", "a.", "eyJhbGciOiJI", _b64('{"alg":"HS256"') + ".", "DE89 ", "DE89", "123-45-", "AKIA"], ids=ascii)
 def test_a_long_run_is_read_quickly(unit):
     text = unit * (100_000 // len(unit))
     start = time.perf_counter()

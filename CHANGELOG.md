@@ -48,6 +48,13 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   `count(password)`, `count(users.*)` and `count(DISTINCT u.*)` stay refused.
 - **`SQLGuard(allow_mutation=True)` says "One data change ..." when it passes a
   write (#721),** not "One read-only statement ...". The decision is the same.
+- **`ExfiltrationGuard` finds a JWT by its header.** Right after a letter or a
+  digit, a token was found only when its claims start as compact JSON, so one
+  with the claims `{}`, or claims with a space or a line break first, passed.
+  A first part that holds a JSON object with an `alg` member now makes it a
+  token, whatever its claims are. This also finds an encrypted token
+  with an empty second part, and a header written with spaces. Text such as
+  `surveyJson.items.first` still passes.
 - **GitHub Action: the `verification_context` document says what was checked
   (#841).** Its formal statement read "passed with no findings" for every
   `VERIFIED` result of the `verify` action, a claim proven false included.
