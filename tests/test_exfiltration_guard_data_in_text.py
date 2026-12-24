@@ -207,6 +207,7 @@ def _b64(text):
 HEADERS = [
     '{"alg":"HS256"}', '{"typ":"JWT","alg":"ES256","kid":"k-1"}', '{"alg":"dir","enc":"A256GCM"}',
     '{ "alg" : "RS256" }', '{\n  "typ": "JWT",\n  "alg": "RS256"\n}', '{"kid":"\u00e9","alg":"none"}',
+    '{\r\n\t"alg":\t"HS256"\r\n}', '{\t"alg":"HS256"}',
 ]
 CLAIMS = [
     "{}", ' {"sub":"1"}', '\n{"sub":"1"}', '{ "sub": "1" }', '\r\n{\r\n  "sub": "1"\r\n}', "\t{}", '{"sub":"1"}',

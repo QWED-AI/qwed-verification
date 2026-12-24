@@ -156,11 +156,11 @@ _FIRST_PART = re.compile(rf"(?<!{_JWT_RUN}){_JWT_RUN}{{16,}}(?=\.{_JWT_RUN}*\.{_
 # turns three bytes into four characters. A header starts with "{" and then a
 # quote, a space, a tab or a line break. The five characters "alg" (with their
 # quotes) can start at each byte of a group of three, and what is next to them
-# changes only the characters in brackets. Both match at the first character
-# of a group of four.
+# ("{", a comma, a colon or white space) changes only the characters in
+# brackets. Both match at the first character of a group of four.
 _HEADER_START = re.compile(r"(?=e(?:y[AI-L]|w[ok0]))")
 _ALG_MEMBER = re.compile(
-    rf"(?=ImFsZyI|{_JWT_RUN}[CSiy]JhbGci|{_JWT_RUN}{{2}}[AEIMQUYcgkosw048]iYWxnI[gij])"
+    rf"(?=ImFsZyI|{_JWT_RUN}[CSiy]JhbGci|{_JWT_RUN}{{2}}[Akosw0]iYWxnI[gij])"
 )
 
 
