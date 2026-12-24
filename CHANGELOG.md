@@ -9,6 +9,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security
+
+- **SQL: only a query may stand in a CTE or subquery (#652).** `SQLVerifier`
+  and `SQLGuard` checked the type of the top statement, so another statement
+  inside a CTE was admitted: `WITH c AS (COMMIT) SELECT 1`, and the same with
+  `INSTALL httpfs`, `KILL 1` or `REFRESH TABLE users`. No database is known to
+  run these there. The body of a CTE, each side of a `UNION` and the body of a
+  subquery must now be a query (or `VALUES`, or in a `FROM` the tables of a
+  bracketed join). ClickHouse's `WITH 1 AS x`, DuckDB's `PIVOT`, `SUMMARIZE`
+  and `DESCRIBE`, and a writable CTE in the write mode stay allowed.
+  `DESCRIBE`, `EXPLAIN` and `PIVOT ... ON` as a subquery are refused in the
+  other dialects.
+
 ### Changed
 
 - **GitHub Action: a completed scan with findings is `VERIFIED` and `DENY`,
@@ -29,6 +42,12 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   code can be exploited, or is safe.
 
 ### Fixed
+
+- **SQL: `SELECT count(*)` is no longer refused when the table has a protected
+  column (#650).** It counts rows and reads no column. `SELECT *`,
+  `count(password)`, `count(users.*)` and `count(DISTINCT u.*)` stay refused.
+- **`SQLGuard(allow_mutation=True)` says "One data change ..." when it passes a
+  write (#721),** not "One read-only statement ...". The decision is the same.
 
 - **GitHub Action: the `verification_context` document says what was checked
   (#841).** Its formal statement read "passed with no findings" for every

@@ -35,10 +35,11 @@ from .sql_executable_comments import expand_executable_comments, has_executable_
 from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
 from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
+from .sql_star_columns import star_reads
+from .sql_statement_bodies import nested_statements
 from .sql_work_bounds import (
     MAX_AST_NODES,
     MAX_QUERY_CHARS,
-    enclosing_selects,
     query_too_long,
     too_large,
     tree_too_large,
@@ -1336,7 +1337,7 @@ class SQLVerifier:
         try:
             issues: List[SQLIssue] = []
 
-            issues.extend(self._check_command_type(parsed_query))
+            issues.extend(self._check_command_type(parsed_query, dialect))
             issues.extend(self._check_dangerous_functions(parsed_query, analysed, dialect))
             issues.extend(self._check_column_access(parsed_query))
             # The query as given: the stacked check expands executable
@@ -1473,7 +1474,7 @@ class SQLVerifier:
     # Command Type Checking
     # =========================================================================
     
-    def _check_command_type(self, parsed_query: exp.Expression) -> List[SQLIssue]:
+    def _check_command_type(self, parsed_query: exp.Expression, dialect: str) -> List[SQLIssue]:
         """Blocked command types anywhere in the tree, not only at the root:
         a DELETE in a CTE runs too (GHSA-6p94). The root must be a read-only
         query, or with destructive ops a query or a data change (GHSA-4527).
@@ -1497,6 +1498,14 @@ class SQLVerifier:
                 issue_type="admin_command",
                 description=f"Administrative command '{query_type.__name__}' blocked.",
                 recommendation="Administrative operations must be performed through secure channels."
+            ))
+
+        for name in nested_statements(parsed_query, dialect, self.allow_destructive):
+            issues.append(SQLIssue(
+                severity="CRITICAL",
+                issue_type="admin_command",
+                description=f"'{name}' stands where only a query may; it is blocked.",
+                recommendation="Use a query as the body of each CTE and subquery."
             ))
 
         root_type = type(statement_root(parsed_query))
@@ -2000,57 +2009,19 @@ class SQLVerifier:
     def _check_star_sensitive_columns(
         self, parsed_query: exp.Expression, tables_in_schema: Dict[str, Set[str]]
     ) -> List[SQLIssue]:
-        """Expand ``SELECT *`` / ``t.*`` against the declared schema and apply the
-        sensitive-column denylist to the expansion (GHSA-6cpx).
-
-        The named-column check never sees a star, so ``SELECT * FROM users`` was
-        admitted even when the schema declares a sensitive column like
-        ``password``. Resolve each star to the columns of the table(s) it covers
-        and block it when any of those columns is sensitive.
-        """
-        issues: List[SQLIssue] = []
-
-        # alias (and bare name) -> real table names, for resolving stars
-        # (GHSA-xpfc): see _aliases_to_tables.
-        alias_to_tables = _aliases_to_tables(parsed_query)
-        enclosing = enclosing_selects(parsed_query)
-        tables = list(parsed_query.find_all(exp.Table))
-        by_select: Dict[int, List[exp.Table]] = {}
-        for t in tables:
-            by_select.setdefault(id(enclosing[id(t)]), []).append(t)
-        covered_by: Dict[int, List[str]] = {}
-
-        for star in parsed_query.find_all(exp.Star):
-            parent = star.parent
-            if isinstance(parent, exp.Column) and parent.table:
-                covered = sorted(alias_to_tables.get(parent.table.lower(), set()))
-            else:
-                select = enclosing[id(star)]
-                # Each table of the SELECT, and every table its alias or name
-                # stands for anywhere in the query, as main read it.
-                if id(select) not in covered_by:
-                    covered_by[id(select)] = sorted({
-                        name
-                        for t in (tables if select is None else by_select.get(id(select), []))
-                        for name in {t.name.lower()} | alias_to_tables.get((t.alias or t.name).lower(), set())
-                    })
-                covered = covered_by[id(select)]
-
-            for t_name in covered:
-                if not t_name:
-                    continue
-                schema_cols = tables_in_schema.get(t_name)
-                if schema_cols is None:
-                    continue  # unknown table is handled by the existence check
-                for col in sorted(schema_cols & self.blocked_columns):
-                    issues.append(SQLIssue(
-                        severity="CRITICAL",
-                        issue_type="sensitive_column_access",
-                        description=f"Star selection over '{t_name}' exposes sensitive column '{col}'.",
-                        recommendation="Select only the non-sensitive columns you need; do not use '*' on tables with restricted columns."
-                    ))
-
-        return issues
+        """``SELECT *`` and ``t.*`` over a table with a sensitive column
+        (GHSA-6cpx, sql_star_columns)."""
+        return [
+            SQLIssue(
+                severity="CRITICAL",
+                issue_type="sensitive_column_access",
+                description=f"Star selection over '{table}' exposes sensitive column '{column}'.",
+                recommendation="Select only the non-sensitive columns you need; do not use '*' on tables with restricted columns."
+            )
+            for table, column in star_reads(
+                parsed_query, tables_in_schema, self.blocked_columns, _aliases_to_tables(parsed_query)
+            )
+        ]
     
     # =========================================================================
     # Batch Verification

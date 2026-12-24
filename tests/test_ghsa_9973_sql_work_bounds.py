@@ -344,11 +344,14 @@ def _old_enclosing_select(node):
 
 
 def _old_star_issues(verifier, parsed, tables_in_schema):
-    """What _check_star_sensitive_columns found before: the descriptions."""
+    """What _check_star_sensitive_columns found before: the descriptions,
+    without the star of a plain COUNT(*), which reads no column (#650)."""
     alias_to_tables = _aliases_to_tables(parsed)
     found = []
     for star in parsed.find_all(exp.Star):
         parent = star.parent
+        if isinstance(parent, exp.Count):
+            continue
         if isinstance(parent, exp.Column) and parent.table:
             covered = sorted(alias_to_tables.get(parent.table.lower(), set()))
         else:
@@ -415,7 +418,8 @@ def test_the_star_check_finds_what_it_found(query):
     assert new == old
 
 
-_SELECT_ITEMS = st.sampled_from(["*", "t.*", "u.*", "x.*", "COUNT(*)", "a", "(SELECT * FROM u)", "(SELECT * FROM t) AS s"])
+_SELECT_ITEMS = st.sampled_from(["*", "t.*", "u.*", "x.*", "COUNT(*)", "COUNT(t.*)", "COUNT(DISTINCT *)", "a",
+                                "(SELECT * FROM u)", "(SELECT * FROM t) AS s"])
 _SOURCES = st.sampled_from([
     "t", "u", "t x", "u x", "t AS u", "t JOIN u ON 1 = 1", "(SELECT * FROM t) x", "(SELECT * FROM u) x",
     "(SELECT a FROM t) x", "t, u",
