@@ -61,6 +61,8 @@ engine's answers change. Read "Upgrading to 19.0.0" below.
   `NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, a request for `http://` on this
   machine still goes to that proxy, API key and query in clear text. Set
   `NO_PROXY=localhost,127.0.0.1`, and add the address you use if it is another.
+  The [threat model](docs/THREAT_MODEL.md#62-clients-sdks-integrations-github-action)
+  says what each SDK does to keep the key and queries off the network.
 - **Python SDK, `base_url` and `issuer` (#852, #840):** setting
   `client.base_url` raises `AttributeError`: make another client. `issuer=None`
   now means the default issuer (`did:qwed:node:local`), and a list of issuers
