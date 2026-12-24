@@ -25,35 +25,25 @@ from collections.abc import Iterator
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.clickhouse import ClickHouse
+from sqlglot.dialects.duckdb import DuckDB
 
 from .sql_write_mode import DATA_CHANGE_TYPES, QUERY_TYPES, statement_root
 
-
-def _types(*names: str) -> tuple[type, ...]:
-    """The expression classes of these names that this sqlglot has."""
-    return tuple(cls for name in names if isinstance(cls := getattr(exp, name, None), type))
-
-
-_ROWS = QUERY_TYPES + _types("Values")
+_ROWS = (*QUERY_TYPES, exp.Values)
 # What a FROM lists. External reads through them are refused on their own.
-_TABLES = _types("Table", "TableFromRows", "Unnest", "Lateral")
-_DUCKDB_READS = _types("Pivot", "Summarize", "Describe")
-_VALUES = _types("Condition")
-_SET_OPERATIONS = _types("Union", "Intersect", "Except")
+_SOURCES = (exp.Table, exp.TableFromRows, exp.Unnest, exp.Lateral)
+_DUCKDB_READS = (exp.Pivot, exp.Summarize, exp.Describe)
 
-# Statements and no part of any query. Those SQLVerifier.ADMIN_COMMANDS and
+# Statements and no part of any query, by class name: which of them exist
+# depends on the sqlglot version. Those SQLVerifier.ADMIN_COMMANDS and
 # DESTRUCTIVE_COMMANDS name are refused at any depth already.
-_STATEMENTS = _types(
+_STATEMENTS = frozenset({
     "Block", "CaseStatement", "Comment", "Commit", "Declare", "Describe", "Disconnect", "EndStatement",
     "ExecuteImmediate", "ExecuteSql", "ForIn", "Get", "IfBlock", "Install", "Iterate", "Kill", "Leave", "ListStage",
     "LockingStatement", "LoopBlock", "MultitableInserts", "Optimize", "Put", "Refresh", "RepeatBlock", "Return",
     "Rollback", "Semicolon", "Show", "Summarize", "Undrop", "WhileBlock",
-)
-
-
-def _dialect_is(dialect: str, name: str) -> bool:
-    """Whether *dialect* is, or extends, the sqlglot dialect *name*."""
-    return isinstance(sqlglot.Dialect.get_or_raise(dialect), sqlglot.Dialect.get_or_raise(name).__class__)
+})
 
 
 def _bodies(node: exp.Expression) -> Iterator[tuple[exp.Expression, bool]]:
@@ -64,7 +54,7 @@ def _bodies(node: exp.Expression) -> Iterator[tuple[exp.Expression, bool]]:
         yield statement_root(node.this), True
     elif isinstance(node, exp.Subquery):
         yield statement_root(node.this), False
-    elif isinstance(node, _SET_OPERATIONS):
+    elif isinstance(node, (exp.Union, exp.Intersect, exp.Except)):
         yield statement_root(node.this), True
         yield statement_root(node.expression), True
 
@@ -73,15 +63,16 @@ def nested_statements(parsed: exp.Expression, dialect: str, writes: bool = False
     """The types found in *parsed*, below its top statement, where a query
     belongs, sorted. *writes*: the write mode, which admits a data change
     in a CTE."""
-    duckdb = _DUCKDB_READS if _dialect_is(dialect, "duckdb") else ()
-    in_subquery = _ROWS + _TABLES + duckdb + (DATA_CHANGE_TYPES if writes else ())
+    engine = sqlglot.Dialect.get_or_raise(dialect)
+    duckdb = _DUCKDB_READS if isinstance(engine, DuckDB) else ()
+    in_subquery = _ROWS + _SOURCES + duckdb + (DATA_CHANGE_TYPES if writes else ())
     in_cte = _ROWS + duckdb + (DATA_CHANGE_TYPES if writes else ())
-    if _dialect_is(dialect, "clickhouse"):
-        in_cte += _VALUES
+    if isinstance(engine, ClickHouse):
+        in_cte += (exp.Condition,)
     root = statement_root(parsed)
     found = set()
     for node in parsed.walk():
-        if node is not root and isinstance(node, _STATEMENTS) and not isinstance(node, duckdb):
+        if node is not root and type(node).__name__ in _STATEMENTS and not isinstance(node, duckdb):
             found.add(type(node).__name__)
         for body, rows_only in _bodies(node):
             if not isinstance(body, in_cte if rows_only else in_subquery):
