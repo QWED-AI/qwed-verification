@@ -46,6 +46,14 @@ _STATEMENTS = frozenset({
 })
 
 
+def _side(side: exp.Expression) -> exp.Expression:
+    """The statement on one side of a set operation. sqlglot 28 reads the FULL
+    of BigQuery's "(SELECT 1) FULL UNION ALL BY NAME ..." as an alias of the
+    query before it."""
+    side = statement_root(side)
+    return side.this if isinstance(side, exp.Alias) else side
+
+
 def _bodies(
     parsed: exp.Expression, dialect: str, writes: bool
 ) -> Iterator[tuple[exp.Expression, tuple[type, ...]]]:
@@ -62,11 +70,8 @@ def _bodies(
         elif isinstance(node, exp.Subquery):
             yield statement_root(node.this), rows + _SOURCES
         elif isinstance(node, (exp.Union, exp.Intersect, exp.Except)):
-            for side in (node.this, node.expression):
-                # sqlglot 28 reads the FULL of BigQuery's "(SELECT 1) FULL
-                # UNION ALL BY NAME ..." as an alias of the query before it.
-                side = statement_root(side)
-                yield side.this if isinstance(side, exp.Alias) else side, rows
+            yield _side(node.this), rows
+            yield _side(node.expression), rows
 
 
 def nested_statements(parsed: exp.Expression, dialect: str, writes: bool = False) -> list[str]:
