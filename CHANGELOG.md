@@ -20,12 +20,12 @@ Rust SDKs no longer send the API key over plain http to another machine
 URL a client was made with; now that URL cannot be changed. The Python SDK
 and the CLI no longer send requests for this machine to a proxy (#852). The
 TypeScript SDK still does where Node is told to use one: see "Upgrading to
-19.0.0" (#856). The major version is for calls that worked and now fail or read differently: a remote
-`http://` base URL in those three SDKs, a `NATURAL JOIN` checked without a
-schema, the `verdict` of a GitHub Action scan with findings, and three uses
-of the Python SDK. The Go module path ends in `/v19`. Of the server's
-verification engines, only the SQL engine's answers change. Read "Upgrading
-to 19.0.0" below.
+19.0.0" (#856). The major version is for calls that worked and now fail or
+read differently: a remote `http://` base URL in those three SDKs, a
+`NATURAL JOIN` checked without a schema, the `verdict` of a completed GitHub
+Action scan with findings, and three uses of the Python SDK. The Go module
+path ends in `/v19`. Of the server's verification engines, only the SQL
+engine's answers change. Read "Upgrading to 19.0.0" below.
 
 ### Upgrading to 19.0.0
 
