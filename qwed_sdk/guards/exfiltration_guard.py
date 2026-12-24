@@ -11,7 +11,8 @@ tool or prompt injection succeeds, the data cannot leave your infrastructure.
 import logging
 import re
 import unicodedata
-from typing import Any, Callable, Dict, List, Optional
+from itertools import product
+from typing import Any, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urlparse
 
 from qwed_new.guards.canonical_text import decoded_json, reading_copies
@@ -149,6 +150,71 @@ _JWTS_IN_TEXT = (
     ),
     RunSearch(re.compile(rf"eyJ{_JWT_RUN}+\.eyJ{_JWT_RUN}+\.{_JWT_RUN}+"), r"eyJ", rf"{_JWT_RUN}*"),
 )
+# The first part of anything written "a.b.c", where b or c may be empty but not
+# both: an encrypted token may have an empty second part, an unsecured one has
+# an empty third, and a header shown with "..." after it is no token.
+_FIRST_PART = re.compile(
+    rf"(?<!{_JWT_RUN}){_JWT_RUN}+(?=\.(?:{_JWT_RUN}*\.{_JWT_RUN}|{_JWT_RUN}+\.))"
+)
+
+_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+_ANY_BYTE = bytes(range(256))
+_JSON_SPACE = b" \t\n\r"
+
+
+def _in_base64(byte_sets: List[Iterable[int]]) -> str:
+    """The pattern for bytes, each one of a set, as base64 writes them from
+    the start of a group: three bytes make four characters. The last group is
+    filled with any bytes. Each character is matched on its own, so for two
+    bytes of a set a mix of their bits passes too: for JSON's white space, "!"
+    or a control character, which JSON does not allow in its place."""
+    sets = byte_sets + [_ANY_BYTE] * (-len(byte_sets) % 3)
+    written = []
+    for at in range(0, len(sets), 3):
+        one, two, three = sets[at:at + 3]
+        for values in (
+            {a >> 2 for a in one},
+            {(a & 3) << 4 | b >> 4 for a in one for b in two},
+            {(b & 15) << 2 | c >> 6 for b in two for c in three},
+            {c & 63 for c in three},
+        ):
+            written.append(_JWT_RUN if len(values) == 64 else
+                           "[" + "".join(re.escape(_BASE64[value]) for value in sorted(values)) + "]")
+    return "".join(written)
+
+
+def _member_in_base64(names: Iterable[bytes]) -> "re.Pattern[str]":
+    """Finds a JSON member with one of *names* in base64: the quoted name, any
+    white space and the colon, at each of the three places in a group where
+    it can start."""
+    spaces = [_JSON_SPACE]
+    ends = "|".join(_in_base64(spaces * count + [b":"]) for count in range(3))
+    # By their first group, which rules out nearly every place in a text.
+    rests: Dict[str, List[str]] = {}
+    for name, before in product(names, range(3)):
+        start = [_ANY_BYTE] * before + [bytes([byte]) for byte in b'"' + name + b'"']
+        room = -len(start) % 3
+        found = rests.setdefault(_in_base64(start[:3]), [])
+        # The colon is in the group the name ends in, or in a later one.
+        found += [_in_base64(start[3:] + spaces * count + [b":"]) for count in range(room)]
+        found.append(f"{_in_base64(start[3:] + spaces * room)}(?:{_in_base64(spaces * 3)})*(?:{ends})")
+    return re.compile("|".join(f"{first}(?:{'|'.join(rest)})" for first, rest in rests.items()))
+
+
+# The member that the header of every token has (RFC 7515 and 7516). JSON may
+# write each of its letters as an escape.
+_ALG_MEMBER = _member_in_base64([
+    b"".join(letters) for letters in product(
+        (b"a", rb"\u0061"), (b"l", rb"\u006c", rb"\u006C"), (b"g", rb"\u0067"),
+    )
+])
+
+
+def _jwts(text: str) -> List[str]:
+    """The tokens in *text*: found by how they look, or by an "alg" member in
+    their first part, whatever their claims are and whatever is before them."""
+    by_header = [part for part in _FIRST_PART.findall(text) if _ALG_MEMBER.search(part)]
+    return max(by_header, *(search.findall(text) for search in _JWTS_IN_TEXT), key=len)
 
 
 def _passes_luhn(digits: str) -> bool:
@@ -195,7 +261,7 @@ _IN_TEXT: Dict[str, Callable[[str], List[str]]] = {
     "IBAN": lambda text: _checked(_IBAN_IN_TEXT, text, _is_iban),
     "SSN": _SSN_IN_TEXT.findall,
     "AWS_ACCESS_KEY": _AWS_KEY_IN_TEXT.findall,
-    "JWT": lambda text: max((search.findall(text) for search in _JWTS_IN_TEXT), key=len),
+    "JWT": _jwts,
 }
 
 _DEFAULT_PII_CHECKS = frozenset(k for k in _PII_PATTERNS if k != "PASSPORT")
