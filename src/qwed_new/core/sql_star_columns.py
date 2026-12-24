@@ -29,6 +29,15 @@ def _counts_rows(star: exp.Star) -> bool:
     )
 
 
+def _tables_and_aliases(tables: list[exp.Table], alias_to_tables: dict[str, set[str]]) -> list[str]:
+    """Each of *tables*, and every table its alias or name stands for
+    anywhere in the query, sorted."""
+    names = {table.name.lower() for table in tables}
+    for table in tables:
+        names |= alias_to_tables.get((table.alias or table.name).lower(), set())
+    return sorted(names)
+
+
 def star_reads(
     parsed: exp.Expression,
     tables_in_schema: dict[str, set[str]],
@@ -55,15 +64,9 @@ def star_reads(
             covered = sorted(alias_to_tables.get(parent.table.lower(), set()))
         else:
             select = enclosing[id(star)]
-            # Each table of the SELECT, and every table its alias or name
-            # stands for anywhere in the query.
             if id(select) not in covered_by:
-                covered_by[id(select)] = sorted({
-                    name
-                    for table in (tables if select is None else by_select.get(id(select), []))
-                    for name in {table.name.lower()}
-                    | alias_to_tables.get((table.alias or table.name).lower(), set())
-                })
+                own = tables if select is None else by_select.get(id(select), [])
+                covered_by[id(select)] = _tables_and_aliases(own, alias_to_tables)
             covered = covered_by[id(select)]
         # A table outside the schema is refused by the schema check.
         found.extend(

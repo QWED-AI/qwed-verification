@@ -350,7 +350,7 @@ def _old_star_issues(verifier, parsed, tables_in_schema):
     found = []
     for star in parsed.find_all(exp.Star):
         parent = star.parent
-        if isinstance(parent, exp.Count):
+        if parent is not None and parent.sql().upper() == "COUNT(*)" and not isinstance(parent.parent, exp.Dot):
             continue
         if isinstance(parent, exp.Column) and parent.table:
             covered = sorted(alias_to_tables.get(parent.table.lower(), set()))
@@ -388,6 +388,10 @@ STAR_QUERIES = [
     "SELECT * FROM u",
     "SELECT a FROM t",
     "SELECT COUNT(*) FROM t",
+    "SELECT COUNT(* EXCLUDE (a)) FROM t",
+    "SELECT COUNT(*, a) FROM t",
+    "SELECT COUNT(a, *) FROM t",
+    "SELECT x.COUNT(*) FROM t",
     "SELECT * FROM t JOIN u ON t.a = u.a",
     "SELECT * FROM t, u",
     "SELECT * FROM (SELECT * FROM t) s",
@@ -418,7 +422,8 @@ def test_the_star_check_finds_what_it_found(query):
     assert new == old
 
 
-_SELECT_ITEMS = st.sampled_from(["*", "t.*", "u.*", "x.*", "COUNT(*)", "COUNT(t.*)", "COUNT(DISTINCT *)", "a",
+_SELECT_ITEMS = st.sampled_from(["*", "t.*", "u.*", "x.*", "COUNT(*)", "COUNT(t.*)", "COUNT(DISTINCT *)",
+                                "COUNT(* EXCLUDE (a))", "COUNT(*, a)", "x.COUNT(*)", "a",
                                 "(SELECT * FROM u)", "(SELECT * FROM t) AS s"])
 _SOURCES = st.sampled_from([
     "t", "u", "t x", "u x", "t AS u", "t JOIN u ON 1 = 1", "(SELECT * FROM t) x", "(SELECT * FROM u) x",

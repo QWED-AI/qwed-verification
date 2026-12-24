@@ -72,6 +72,16 @@ def test_a_statement_in_a_cte_is_refused(dialect, statement, place):
     ("trino", "WITH FUNCTION f() RETURNS INTEGER RETURN 1 SELECT 1"),
     ("bigquery", "SELECT ARRAY(COMMIT)"),
     ("bigquery", "SELECT ARRAY(KILL 1)"),
+    # DuckDB runs these as a query body only, never as a value.
+    ("duckdb", "SELECT (DESCRIBE users)"),
+    ("duckdb", "SELECT (SUMMARIZE users)"),
+    ("duckdb", "SELECT id FROM users WHERE id IN (SUMMARIZE users)"),
+    # ClickHouse names a value with "WITH x AS c", not with "WITH c AS (x)".
+    ("clickhouse", "WITH c AS (CHECKPOINT) SELECT 1"),
+    ("clickhouse", "WITH c AS ((CHECKPOINT)) SELECT 1"),
+    ("clickhouse", "WITH c AS (1) SELECT 1"),
+    ("clickhouse", "WITH (KILL 1) AS c SELECT 1"),
+    ("clickhouse", "WITH 1 AS x, c AS (CHECKPOINT) SELECT 1"),
 ])
 def test_a_statement_in_a_subquery_or_a_value_is_refused(dialect, query):
     assert _admission(query, dialect) == "BLOCKED"
@@ -117,7 +127,10 @@ def test_the_refusal_names_the_statement():
     ("duckdb", "SELECT * FROM (DESCRIBE users)"),
     ("duckdb", "WITH c AS (PIVOT users ON name USING SUM(id)) SELECT 1"),
     ("clickhouse", "WITH 1 AS x SELECT x"),
+    ("clickhouse", "WITH id AS x SELECT x FROM users"),
+    ("clickhouse", "WITH (id + 1) AS x, now() AS n, [1, 2] AS a SELECT x FROM users"),
     ("clickhouse", "WITH (SELECT 1) AS x SELECT x"),
+    ("duckdb", "SELECT * FROM ((SUMMARIZE users))"),
     ("oracle", "SELECT id FROM users START WITH id = 1 CONNECT BY PRIOR id = parent_id"),
     ("bigquery", "(SELECT 1 AS a) FULL UNION ALL BY NAME (SELECT 2 AS a)"),
     ("snowflake", "SELECT * FROM (TABLE(GENERATOR(ROWCOUNT => 5)) JOIN other ON 1 = 1)"),
@@ -143,6 +156,21 @@ def test_a_writable_cte_needs_the_write_mode():
     assert _admission(query, writes=True) == "ADMIT"
     assert SQLGuard().verify_query(query)["risk"] == "DATA_MUTATION_BLOCKED"
     assert SQLGuard(allow_mutation=True).verify_query(query)["verified"] is True
+
+
+def test_a_data_change_stands_only_in_a_cte():
+    """sqlglot parses none of these from text today, so the trees are built."""
+    change = sqlglot.parse_one("DELETE FROM users WHERE id = 1 RETURNING id", read="postgres")
+    select = sqlglot.parse_one("SELECT 1", read="postgres")
+    for tree in (
+        exp.select("*").from_(exp.Subquery(this=change.copy(), alias="x")),
+        exp.Union(this=select.copy(), expression=change.copy()),
+        exp.Union(this=change.copy(), expression=select.copy()),
+    ):
+        assert nested_statements(tree, "postgres", writes=True) == ["Delete"]
+    writable = sqlglot.parse_one(f"WITH d AS ({change.sql('postgres')}) SELECT 1", read="postgres")
+    assert nested_statements(writable, "postgres", writes=True) == []
+    assert nested_statements(writable, "postgres") == ["Delete"]
 
 
 @settings(max_examples=60, deadline=None)

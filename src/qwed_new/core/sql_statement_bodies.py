@@ -7,13 +7,13 @@ not checked there: ``WITH c AS (COMMIT) SELECT 1``, and the same with
 
 What stands where a query belongs must now be one:
 
-- the body of a CTE: a query or VALUES. ClickHouse also gives a name to a
-  value (``WITH 1 AS x``). A bare name is no query: sqlglot reads a statement
-  it does not know (``WITH c AS (CHECKPOINT)``) as one;
+- the body of a CTE: a query or VALUES. A bare name is no query: sqlglot reads
+  a statement it does not know (``WITH c AS (CHECKPOINT)``) as one. ClickHouse
+  also gives a name to a value, the other way round (``WITH 1 AS x``);
 - each side of UNION, INTERSECT and EXCEPT: the same;
 - the body of a subquery: a query, VALUES, or the tables of a bracketed join;
 - DuckDB also takes PIVOT, SUMMARIZE and DESCRIBE there, which only read;
-- in the write mode, a data change (a writable CTE).
+- in the write mode, a data change as the body of a CTE (a writable CTE).
 
 sqlglot also reads statements in places that take a value (``ARRAY(COMMIT)``
 in BigQuery, ``SELECT (DESCRIBE users)``), so a node that is only ever a
@@ -46,38 +46,41 @@ _STATEMENTS = frozenset({
 })
 
 
-def _bodies(node: exp.Expression) -> Iterator[tuple[exp.Expression, bool]]:
-    """What stands in *node* where a query belongs, and whether it must be
-    rows of its own: the body of a CTE or a side of a UNION, not the tables
-    of a bracketed join."""
-    if isinstance(node, exp.CTE):
-        yield statement_root(node.this), True
-    elif isinstance(node, exp.Subquery):
-        yield statement_root(node.this), False
-    elif isinstance(node, (exp.Union, exp.Intersect, exp.Except)):
-        for side in (node.this, node.expression):
-            # sqlglot 28 reads the FULL of BigQuery's "(SELECT 1) FULL UNION
-            # ALL BY NAME ..." as an alias of the query before it.
-            side = statement_root(side)
-            yield side.this if isinstance(side, exp.Alias) else side, True
+def _bodies(
+    parsed: exp.Expression, dialect: str, writes: bool
+) -> Iterator[tuple[exp.Expression, tuple[type, ...]]]:
+    """Each part of *parsed* where a query belongs, and the types allowed
+    there."""
+    engine = sqlglot.Dialect.get_or_raise(dialect)
+    rows = _ROWS + (_DUCKDB_READS if isinstance(engine, DuckDB) else ())
+    in_cte = rows + (DATA_CHANGE_TYPES if writes else ())
+    for node in parsed.walk():
+        if isinstance(node, exp.CTE):
+            # "WITH x AS c" names a value, "WITH c AS (x)" does not.
+            names_a_value = isinstance(engine, ClickHouse) and node.args.get("scalar")
+            yield statement_root(node.this), (*in_cte, exp.Condition) if names_a_value else in_cte
+        elif isinstance(node, exp.Subquery):
+            yield statement_root(node.this), rows + _SOURCES
+        elif isinstance(node, (exp.Union, exp.Intersect, exp.Except)):
+            for side in (node.this, node.expression):
+                # sqlglot 28 reads the FULL of BigQuery's "(SELECT 1) FULL
+                # UNION ALL BY NAME ..." as an alias of the query before it.
+                side = statement_root(side)
+                yield side.this if isinstance(side, exp.Alias) else side, rows
 
 
 def nested_statements(parsed: exp.Expression, dialect: str, writes: bool = False) -> list[str]:
     """The types found in *parsed*, below its top statement, where a query
     belongs, sorted. *writes*: the write mode, which admits a data change
-    in a CTE."""
-    engine = sqlglot.Dialect.get_or_raise(dialect)
-    duckdb = _DUCKDB_READS if isinstance(engine, DuckDB) else ()
-    in_subquery = _ROWS + _SOURCES + duckdb + (DATA_CHANGE_TYPES if writes else ())
-    in_cte = _ROWS + duckdb + (DATA_CHANGE_TYPES if writes else ())
-    if isinstance(engine, ClickHouse):
-        in_cte += (exp.Condition,)
-    root = statement_root(parsed)
+    as the body of a CTE."""
     found = set()
+    in_place = {id(statement_root(parsed))}
+    for body, allowed in _bodies(parsed, dialect, writes):
+        if isinstance(body, allowed):
+            in_place.add(id(body))
+        else:
+            found.add(type(body).__name__)
     for node in parsed.walk():
-        if node is not root and type(node).__name__ in _STATEMENTS and not isinstance(node, duckdb):
+        if type(node).__name__ in _STATEMENTS and id(node) not in in_place:
             found.add(type(node).__name__)
-        for body, rows_only in _bodies(node):
-            if not isinstance(body, in_cte if rows_only else in_subquery):
-                found.add(type(body).__name__)
     return sorted(found)

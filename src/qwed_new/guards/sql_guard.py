@@ -70,6 +70,45 @@ class SQLGuard:
             return {"verified": False, "risk": "UNSUPPORTED_DIALECT", "message": UNSUPPORTED_DIALECT_MESSAGE}
         return None
 
+    def _refused_statement(self, parsed: exp.Expression, dialect: str) -> Optional[Dict[str, Any]]:
+        """The refusal of a statement, at the top or inside, that is not
+        allowed whatever it names, or None."""
+        node_types = {type(node[0] if isinstance(node, tuple) else node) for node in parsed.walk()}
+
+        # A subclass of a listed type is that statement too. With mutations
+        # allowed, the statement must still be a query or a data change: an
+        # unlisted statement (INSTALL, KILL, a bare CHECKPOINT) is refused
+        # (GHSA-4527-8wjv-h94g).
+        admin = tuple(SQLVerifier.ADMIN_COMMANDS)
+        if any(issubclass(node_type, admin) for node_type in node_types) or (
+            self.allow_mutation and write_mode_refusal(parsed)
+        ):
+            return {
+                "verified": False,
+                "risk": "ADMIN_COMMAND_BLOCKED",
+                "message": "Administrative statements (COPY, ATTACH, PRAGMA, GRANT, ...) are not allowed.",
+            }
+
+        nested = nested_statements(parsed, dialect, self.allow_mutation)
+        if not self.allow_mutation:
+            mutation_types = SQLVerifier.DESTRUCTIVE_COMMANDS | {exp.Into}
+            # Brackets around the whole change nothing: (CHECKPOINT) is no query.
+            if node_types & mutation_types or type(statement_root(parsed)) not in SQLVerifier.READ_ONLY_ROOT_TYPES:
+                return {
+                    "verified": False,
+                    "risk": "DATA_MUTATION_BLOCKED",
+                    "message": "Agent attempted to modify data. Only READ operations allowed."
+                }
+
+        # After the check above, so a DELETE in a CTE keeps its own reason.
+        if nested:
+            return {
+                "verified": False,
+                "risk": "ADMIN_COMMAND_BLOCKED",
+                "message": f"Only a query may stand in a CTE or subquery, not: {', '.join(nested)}.",
+            }
+        return None
+
     def verify_query(self, sql_query: str, dialect: str = "postgres") -> Dict[str, Any]:
         """
         Validates SQL syntax and ensures it adheres to mutation policies.
@@ -110,40 +149,9 @@ class SQLGuard:
             }
         parsed = statements[0]
 
-        node_types = {type(node[0] if isinstance(node, tuple) else node) for node in parsed.walk()}
-
-        # A subclass of a listed type is that statement too. With mutations
-        # allowed, the statement must still be a query or a data change: an
-        # unlisted statement (INSTALL, KILL, a bare CHECKPOINT) is refused
-        # (GHSA-4527-8wjv-h94g).
-        admin = tuple(SQLVerifier.ADMIN_COMMANDS)
-        if any(issubclass(node_type, admin) for node_type in node_types) or (
-            self.allow_mutation and write_mode_refusal(parsed)
-        ):
-            return {
-                "verified": False,
-                "risk": "ADMIN_COMMAND_BLOCKED",
-                "message": "Administrative statements (COPY, ATTACH, PRAGMA, GRANT, ...) are not allowed.",
-            }
-
-        nested = nested_statements(parsed, dialect, self.allow_mutation)
-        mutation_types = SQLVerifier.DESTRUCTIVE_COMMANDS | {exp.Into}
-        if not self.allow_mutation:
-            # Brackets around the whole change nothing: (CHECKPOINT) is no query.
-            if node_types & mutation_types or type(statement_root(parsed)) not in SQLVerifier.READ_ONLY_ROOT_TYPES:
-                return {
-                    "verified": False,
-                    "risk": "DATA_MUTATION_BLOCKED",
-                    "message": "Agent attempted to modify data. Only READ operations allowed."
-                }
-
-        # After the check above, so a DELETE in a CTE keeps its own reason.
-        if nested:
-            return {
-                "verified": False,
-                "risk": "ADMIN_COMMAND_BLOCKED",
-                "message": f"Only a query may stand in a CTE or subquery, not: {', '.join(nested)}.",
-            }
+        refused = self._refused_statement(parsed, dialect)
+        if refused is not None:
+            return refused
 
         blocked = sorted(sql_function_names(parsed) & DANGEROUS_SQL_FUNCTIONS)
         if blocked:
@@ -177,7 +185,7 @@ class SQLGuard:
             }
 
         # allow_mutation lets a write pass, so say which one it was (#721).
-        changes = any(issubclass(node_type, tuple(mutation_types)) for node_type in node_types)
+        changes = parsed.find(*SQLVerifier.DESTRUCTIVE_COMMANDS, exp.Into) is not None
         return {
             "verified": True,
             "dialect": dialect,
