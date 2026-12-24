@@ -21,6 +21,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   and `DESCRIBE`, and a writable CTE in the write mode stay allowed.
   `DESCRIBE`, `EXPLAIN` and `PIVOT ... ON` as a subquery are refused in the
   other dialects, and so is Trino's `WITH FUNCTION`.
+- **SQL: a protected column read by a join is refused (GHSA-p7q5-qh55-p85x).**
+  `SQLVerifier` looked for protected columns only where a query names one as a
+  column, so `JOIN g USING (password)` and `NATURAL JOIN` on a shared
+  `password` were admitted, and so was `(u).password` without a schema. They
+  are refused now, as is a field of a protected column (`password.hash`). So
+  is one that only looks like something else: an array path (`FROM u.password`
+  in a subquery, BigQuery and Redshift), the end of a slice (`arr[:password]`,
+  and a bound parameter of that name there) and the unit of a date function
+  (`date_trunc(password, at)`). For a
+  `NATURAL JOIN` the shared columns are worked out from the schema and the
+  select lists. **Without a schema, a `NATURAL JOIN` of two tables is now
+  refused** (`unknown_join_columns`), because nothing says which columns it
+  compares: use `ON` or `USING`, or pass `schema_ddl`.
 
 ### Changed
 

@@ -11,9 +11,48 @@ row, and so may a star that names columns (``COUNT(* EXCLUDE (id))``).
 """
 from __future__ import annotations
 
+from typing import Optional
+
 from sqlglot import exp
 
+from .sql_filter_check import _unparen
 from .sql_work_bounds import enclosing_selects
+
+
+def _passes_columns_through(query: Optional[exp.Expression]) -> bool:
+    """Whether the subquery or bracketed join *query* gives its alias every
+    column of the tables in it: anything but a SELECT, or a set operation
+    of SELECTs, whose select list names its columns."""
+    query = _unparen(query)
+    if isinstance(query, exp.Subquery):
+        return _passes_columns_through(query.this)
+    if isinstance(query, exp.Select):
+        return any(
+            isinstance(item, exp.Star) or (isinstance(item, exp.Column) and isinstance(item.this, exp.Star))
+            for item in query.expressions
+        )
+    if isinstance(query, (exp.Union, exp.Except, exp.Intersect)):
+        return _passes_columns_through(query.this) or _passes_columns_through(query.expression)
+    return True
+
+
+def aliases_to_tables(parsed: exp.Expression) -> dict[str, set[str]]:
+    """Each table name and alias in *parsed* with the tables of the database
+    it stands for (GHSA-xpfc). An alias used for several tables (one in a
+    subquery) stands for each, and the alias of a bracketed join, or of a
+    subquery that selects a star, for every table in it."""
+    mapping: dict[str, set[str]] = {}
+    for tbl in parsed.find_all(exp.Table):
+        real = tbl.name.lower()
+        mapping.setdefault(real, set()).add(real)
+        if tbl.alias:
+            mapping.setdefault(tbl.alias.lower(), set()).add(real)
+    for subquery in parsed.find_all(exp.Subquery):
+        if subquery.alias and _passes_columns_through(subquery.this):
+            mapping.setdefault(subquery.alias.lower(), set()).update(
+                tbl.name.lower() for tbl in subquery.find_all(exp.Table)
+            )
+    return mapping
 
 
 def _counts_rows(star: exp.Star) -> bool:

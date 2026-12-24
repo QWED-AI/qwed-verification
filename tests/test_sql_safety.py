@@ -234,7 +234,7 @@ def test_sql_verifier_batch_with_execution_error_is_not_malicious(monkeypatch):
     """A batch with an internal analysis failure is blocked, not malicious (Greptile P1)."""
     verifier = SQLVerifier()
 
-    def _boom(self, parsed_query):
+    def _boom(self, parsed_query, dialect):
         raise RuntimeError("internal analysis failure")
 
     monkeypatch.setattr(SQLVerifier, "_check_column_access", _boom)
@@ -250,7 +250,7 @@ def test_sql_verifier_batch_with_execution_error_is_not_malicious(monkeypatch):
 def test_sql_verifier_execution_error_is_blocked(monkeypatch):
     verifier = SQLVerifier()
 
-    def _boom(self, parsed_query):
+    def _boom(self, parsed_query, dialect):
         raise RuntimeError("internal analysis failure")
 
     monkeypatch.setattr(SQLVerifier, "_check_column_access", _boom)

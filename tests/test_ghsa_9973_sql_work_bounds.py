@@ -40,7 +40,8 @@ from qwed_new.core.sql_schema_scope import (
     _table_issues,
     declared_schema,
 )
-from qwed_new.core.sql_verifier import SQLVerifier, _aliases_to_tables, _parse_query
+from qwed_new.core.sql_star_columns import aliases_to_tables
+from qwed_new.core.sql_verifier import SQLVerifier, _parse_query
 from qwed_new.core.sql_work_bounds import (
     CONSTRAINT_QUERY_TOO_LARGE,
     MAX_AST_NODES,
@@ -346,7 +347,7 @@ def _old_enclosing_select(node):
 def _old_star_issues(verifier, parsed, tables_in_schema):
     """What _check_star_sensitive_columns found before: the descriptions,
     without the star of a plain COUNT(*), which reads no column (#650)."""
-    alias_to_tables = _aliases_to_tables(parsed)
+    alias_to_tables = aliases_to_tables(parsed)
     found = []
     for star in parsed.find_all(exp.Star):
         parent = star.parent
