@@ -292,6 +292,29 @@ def test_the_read_mode_message_is_unchanged():
     )
 
 
+# The words that start a statement in sqlglot 28.0.0, 29.0.1 and 30.38.0, over
+# all dialects.
+STATEMENT_KEYWORDS = frozenset("""
+    ALTER ANALYZE ATTACH BEGIN CACHE COMMENT COMMIT CONNECT COPY CREATE DATABASE DECLARE DELETE DESC
+    DESCRIBE DETACH DISCONNECT DROP ELSE END EXECUTE EXPORT FOR FORCE GET GRANT INSERT INSTALL KILL LIST
+    LOAD LOCK MERGE OPTIMIZE PIVOT PRAGMA PUT REFRESH REPLACE REVOKE ROLLBACK SEMICOLON SET SHOW TRUNCATE
+    UNCACHE UNDROP UNPIVOT UPDATE USE USING
+""".split())
+
+
+def test_a_new_kind_of_statement_in_sqlglot_is_looked_at():
+    """A statement below the top is refused by its type, except where a query
+    must stand. When this fails, sqlglot reads a statement it did not before:
+    check that its type is refused as a value (``SELECT ARRAY(...)``), add it to
+    _STATEMENTS if not, then add its word here."""
+    words = {
+        token.name
+        for dialect in sqlglot.Dialect.classes.values()
+        for token in dialect.parser_class.STATEMENT_PARSERS
+    }
+    assert words - STATEMENT_KEYWORDS == set()
+
+
 def test_every_listed_statement_type_is_no_part_of_a_plain_query():
     """CONNECT BY is a clause; a list that names a clause would refuse queries."""
     tree = sqlglot.parse_one("SELECT id FROM t START WITH id = 1 CONNECT BY PRIOR id = p", read="oracle")
