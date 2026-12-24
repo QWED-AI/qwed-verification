@@ -111,6 +111,16 @@ def test_the_refusal_names_the_statement():
     assert "Commit" in guard["message"]
 
 
+@pytest.mark.parametrize("query, reason", [
+    ("WITH d AS (DELETE FROM users WHERE id = 1 RETURNING id) SELECT id FROM d", "Destructive command 'Delete' blocked."),
+    ("WITH c AS (USE other) SELECT 1", "Administrative command 'Use' blocked."),
+])
+def test_a_statement_reported_already_keeps_that_reason_only(query, reason):
+    descriptions = [issue["description"] for issue in SQLVerifier().verify_sql(query).developer_fields["issues"]]
+    assert any(description.startswith(reason) for description in descriptions)
+    assert not any("stands where only a query may" in description for description in descriptions)
+
+
 @pytest.mark.parametrize("dialect, query", [
     ("postgres", "WITH c AS (VALUES (1)) SELECT 1"),
     ("postgres", "WITH c AS (SELECT 1 UNION SELECT 2) SELECT 1"),
@@ -215,7 +225,20 @@ def test_counting_rows_reads_no_column(query):
     ("postgres", "SELECT count(DISTINCT *) FROM users"),
     ("postgres", "SELECT count((users)) FROM users"),
     ("postgres", "SELECT x.count(*) FROM users"),
-    ("postgres", 'SELECT "count"(*), max(password) FROM users'),
+    # Quoted, or called with a schema, it may be another function.
+    ("postgres", 'SELECT "count"(*) FROM users'),
+    ("postgres", 'SELECT "COUNT"(*) FROM users'),
+    ("postgres", "SELECT pg_catalog.count(*) FROM users"),
+    ("postgres", "SELECT count(*) FILTER (WHERE password > 'a') FROM users"),
+    ("postgres", "SELECT count(*) OVER (PARTITION BY password) FROM users"),
+    ("postgres", "SELECT count((*)) FROM users"),
+    ("postgres", "SELECT sum(*) FROM users"),
+    ("snowflake", "SELECT count(* ILIKE 'pass%') FROM users"),
+    ("snowflake", "SELECT count(* RENAME id AS x) FROM users"),
+    ("bigquery", "SELECT count(* EXCEPT (id)) FROM users"),
+    ("bigquery", "SELECT count(* REPLACE (1 AS id)) FROM users"),
+    ("duckdb", "SELECT count(COLUMNS('pass.*')) FROM users"),
+    ("clickhouse", "SELECT count(* APPLY(toString)) FROM users"),
     ("postgres", "SELECT row_to_json(users.*) FROM users"),
     ("duckdb", "SELECT count(* EXCLUDE (id)) FROM users"),
     ("duckdb", "SELECT count(COLUMNS(*)) FROM users"),

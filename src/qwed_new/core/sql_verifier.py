@@ -1482,17 +1482,18 @@ class SQLVerifier:
         issues = []
         node_types = {type(item[0] if isinstance(item, tuple) else item) for item in parsed_query.walk()}
         admin = tuple(self.ADMIN_COMMANDS)
+        destructive = set() if self.allow_destructive else node_types & self.DESTRUCTIVE_COMMANDS
+        admin_types = {t for t in node_types if issubclass(t, admin)}
 
-        if not self.allow_destructive:
-            for query_type in sorted(node_types & self.DESTRUCTIVE_COMMANDS, key=lambda c: c.__name__):
-                issues.append(SQLIssue(
-                    severity="CRITICAL",
-                    issue_type="destructive_command",
-                    description=f"Destructive command '{query_type.__name__}' blocked. Only SELECT is allowed.",
-                    recommendation="Use parameterized API endpoints for data modification."
-                ))
+        for query_type in sorted(destructive, key=lambda c: c.__name__):
+            issues.append(SQLIssue(
+                severity="CRITICAL",
+                issue_type="destructive_command",
+                description=f"Destructive command '{query_type.__name__}' blocked. Only SELECT is allowed.",
+                recommendation="Use parameterized API endpoints for data modification."
+            ))
 
-        for query_type in sorted({t for t in node_types if issubclass(t, admin)}, key=lambda c: c.__name__):
+        for query_type in sorted(admin_types, key=lambda c: c.__name__):
             issues.append(SQLIssue(
                 severity="CRITICAL",
                 issue_type="admin_command",
@@ -1500,7 +1501,9 @@ class SQLVerifier:
                 recommendation="Administrative operations must be performed through secure channels."
             ))
 
-        for name in nested_statements(parsed_query, dialect, self.allow_destructive):
+        # A type reported above keeps that reason only.
+        reported = {t.__name__ for t in destructive | admin_types}
+        for name in sorted(set(nested_statements(parsed_query, dialect, self.allow_destructive)) - reported):
             issues.append(SQLIssue(
                 severity="CRITICAL",
                 issue_type="admin_command",

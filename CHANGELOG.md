@@ -20,7 +20,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   bracketed join). ClickHouse's `WITH 1 AS x`, DuckDB's `PIVOT`, `SUMMARIZE`
   and `DESCRIBE`, and a writable CTE in the write mode stay allowed.
   `DESCRIBE`, `EXPLAIN` and `PIVOT ... ON` as a subquery are refused in the
-  other dialects.
+  other dialects, and so is Trino's `WITH FUNCTION`.
 
 ### Changed
 
@@ -48,7 +48,6 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   `count(password)`, `count(users.*)` and `count(DISTINCT u.*)` stay refused.
 - **`SQLGuard(allow_mutation=True)` says "One data change ..." when it passes a
   write (#721),** not "One read-only statement ...". The decision is the same.
-
 - **GitHub Action: the `verification_context` document says what was checked
   (#841).** Its formal statement read "passed with no findings" for every
   `VERIFIED` result of the `verify` action, a claim proven false included.
