@@ -1,6 +1,7 @@
 """ExfiltrationGuard finds card numbers, IBANs, SSNs, AWS keys and JWTs whatever
 text is around them."""
 import base64
+import itertools
 import json
 import random
 import re
@@ -207,7 +208,9 @@ def _b64(text):
 HEADERS = [
     '{"alg":"HS256"}', '{"typ":"JWT","alg":"ES256","kid":"k-1"}', '{"alg":"dir","enc":"A256GCM"}',
     '{ "alg" : "RS256" }', '{\n  "typ": "JWT",\n  "alg": "RS256"\n}', '{"kid":"\u00e9","alg":"none"}',
-    '{\r\n\t"alg":\t"HS256"\r\n}', '{\t"alg":"HS256"}',
+    '{\r\n\t"alg":\t"HS256"\r\n}', '{\t"alg":"HS256"}', '{"alg":1}', '{"alg"   \t\n :"HS256"}',
+    ' {"alg":"HS256"}', '\r\n\t {"alg":"HS256"}', r'{"\u0061lg":"HS256"}', r'{"a\u006cg":"HS256"}',
+    r'{"typ":"JWT","\u0061\u006C\u0067" : "HS256"}',
 ]
 CLAIMS = [
     "{}", ' {"sub":"1"}', '\n{"sub":"1"}', '{ "sub": "1" }', '\r\n{\r\n  "sub": "1"\r\n}', "\t{}", '{"sub":"1"}',
@@ -215,18 +218,52 @@ CLAIMS = [
 ]
 
 
-@pytest.mark.parametrize("before", ["", " ", "a", "Z9", "token", "surveyJson", "eyJ", "_", "-", "=", "x.y.", "\u0430", "\u0967", "\uff21"], ids=ascii)
+BEFORES = ["", " ", "a", "Z9", "token", "surveyJson", "eyJ", "_", "-", "=", "x.y.", "\u0430", "\u0967", "\uff21"]
+
+
+def _is_found(token):
+    return "JWT" in _types(token) and "JWT" in _types(json.dumps({"note": token}))
+
+
 @pytest.mark.parametrize("claims", CLAIMS, ids=ascii)
 @pytest.mark.parametrize("header", HEADERS, ids=ascii)
-def test_a_jwt_is_found_by_its_header_whatever_its_claims_are(header, claims, before):
-    token = f"{_b64(header)}.{_b64(claims)}.c2lnbmF0dXJl"
-    assert "JWT" in _types(before + token)
-    assert "JWT" in _types(json.dumps({"note": before + token}))
+def test_a_jwt_is_found_by_its_header_whatever_its_claims_are(header, claims):
+    assert _is_found(f"a{_b64(header)}.{_b64(claims)}.c2lnbmF0dXJl")
+
+
+@pytest.mark.parametrize("before", BEFORES, ids=ascii)
+@pytest.mark.parametrize("header", HEADERS, ids=ascii)
+def test_a_jwt_is_found_by_its_header_whatever_is_before_it(header, before):
+    assert _is_found(f"{before}{_b64(header)}.e30.c2lnbmF0dXJl")
 
 
 def test_a_token_whose_header_has_no_alg_is_still_found_by_how_it_looks():
     header, claims = _b64('{"typ":"JWT"}'), _b64('{"sub":"1"}')
     assert "JWT" in _types(f"x{header}.{claims}.c2ln")
+
+
+UNSECURED = _b64('{"alg":"none"}')
+
+
+@pytest.mark.parametrize("before", ["", "a", "Z9", "_"])
+@pytest.mark.parametrize("claims", ["{}", '{"sub":"1"}', " {}"], ids=ascii)
+def test_an_unsecured_token_is_found(claims, before):
+    assert "JWT" in _types(f"{before}{UNSECURED}.{_b64(claims)}. Then more text")
+
+
+JSON_GAPS = ["".join(gap) for count in range(4) for gap in itertools.product(" \t\n\r", repeat=count)] + [" " * 50]
+
+
+@pytest.mark.parametrize("before", ["", "a", "ab", "abc"])
+@pytest.mark.parametrize("shift", ["", "1", "12"])
+def test_only_a_member_called_alg_makes_a_token(before, shift):
+    guard = ExfiltrationGuard(pii_checks=["JWT"])
+    for gap in JSON_GAPS:
+        for text, is_token in (
+            (f'{{"{shift}":0,"alg"{gap}:1}}', True), (f'{{"{shift}":"alg"{gap}}}', False),
+            (f'{{"{shift}":"alg"{gap},"b":1}}', False), (f'{{"{shift}":["alg"{gap}]}}', False),
+        ):
+            assert guard.scan_payload(f"{before}{_b64(text)}.e30.c2ln")["verified"] is not is_token, text
 
 
 def test_an_encrypted_token_is_found():
@@ -239,7 +276,7 @@ def test_an_encrypted_token_is_found():
     "surveyJson.items.first", "surveyJsonResponseHandler.items.first", "monkeyJumpsOverTheFence.py.txt",
     _b64('{"alg":"HS256"}'), _b64('{"alg":"HS256"}') + "...", "Bearer " + _b64('{"alg":"HS256"}')[:16] + "... (cut)",
     _b64('{"algo":"HS256","typ":"JWT"}') .replace("ey", "aey", 1) + ".b.c", "x" + _b64('{"typ":"JWT","algorithm":1}') + ".b.c",
-    "x" + _b64('"alg":"HS256","typ":"JWT"') + ".b.c", "com.example.application.configuration.Settings.first",
+    "x" + _b64('{ "field":"alg"}') + ".json.gz", "x" + _b64('{"ALG":"HS256"}') + ".b.c", "x" + _b64('{"\\u0062lg":1}') + ".b.c", "com.example.application.configuration.Settings.first",
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.tar.gz", "sha512-" + "A" * 86 + ".b.c", "a" * 40 + ".." + "b" * 40,
 ], ids=ascii)
 def test_text_without_a_token_header_is_no_jwt(text):
@@ -250,12 +287,12 @@ def test_text_without_a_token_header_is_no_jwt(text):
 @given(
     before=st.text(string.ascii_letters + string.digits + "_-", max_size=12),
     members=st.dictionaries(st.text(max_size=6).filter(lambda k: k != "alg"), st.text(max_size=8), max_size=3),
-    first=st.booleans(), claims=st.binary(max_size=30), indent=st.sampled_from([None, 0, 2]),
+    first=st.booleans(), space=st.text(" \t\r\n", max_size=4), signature=st.sampled_from(["", "c2ln"]), claims=st.binary(max_size=30), indent=st.sampled_from([None, 0, 2]),
 )
-def test_any_header_with_an_alg_is_found_after_any_characters(before, members, first, claims, indent):
+def test_any_header_with_an_alg_is_found_after_any_characters(before, members, first, space, signature, claims, indent):
     header = {"alg": "HS256", **members} if first else {**members, "alg": "HS256"}
     middle = base64.urlsafe_b64encode(claims).decode().rstrip("=")
-    assert "JWT" in _types(f"{before}{_b64(json.dumps(header, indent=indent))}.{middle}.c2ln")
+    assert "JWT" in _types(f"{before}{_b64(space + json.dumps(header, indent=indent))}.{middle or 'e30'}.{signature}")
 
 
 @settings(max_examples=300, deadline=None)
@@ -328,7 +365,7 @@ def test_few_random_hashes_are_refused():
     assert sum(bool({"CREDIT_CARD", "IBAN", "SSN", "AWS_ACCESS_KEY", "JWT"} & set(_types(h))) for h in hashes) <= 5
 
 
-@pytest.mark.parametrize("unit", ["4 ", "4", "4111 ", "4111---", "3782 822463 ", "4111._/", "\u0664 ", "eyJ", "eyJa.eyJb!", "a" * 16 + ".", "a.", "eyJhbGciOiJI", _b64('{"alg":"HS256"') + ".", "DE89 ", "DE89", "123-45-", "AKIA"], ids=ascii)
+@pytest.mark.parametrize("unit", ["4 ", "4", "4111 ", "4111---", "3782 822463 ", "4111._/", "\u0664 ", "eyJ", "eyJa.eyJb!", "a" * 16 + ".", "a.", "a..", _b64('"alg"  '), _b64('"alg",'), _b64('"\\u0061\\u006c'), "eyJhbGciOiJI", _b64('{"alg":"HS256"') + ".", "DE89 ", "DE89", "123-45-", "AKIA"], ids=ascii)
 def test_a_long_run_is_read_quickly(unit):
     text = unit * (100_000 // len(unit))
     start = time.perf_counter()
