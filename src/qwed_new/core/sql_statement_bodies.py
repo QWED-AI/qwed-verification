@@ -33,6 +33,8 @@ from .sql_write_mode import DATA_CHANGE_TYPES, QUERY_TYPES, statement_root
 _ROWS = (*QUERY_TYPES, exp.Values)
 # What a FROM lists. External reads through them are refused on their own.
 _SOURCES = (exp.Table, exp.TableFromRows, exp.Unnest, exp.Lateral)
+# A value: sqlglot counts neither a tuple nor an interval as a Condition.
+_VALUES = (exp.Condition, exp.Tuple, exp.Interval)
 _DUCKDB_READS = (exp.Pivot, exp.Summarize, exp.Describe)
 
 # Statements and no part of any query, by class name: which of them exist
@@ -64,9 +66,10 @@ def _bodies(
     in_cte = rows + (DATA_CHANGE_TYPES if writes else ())
     for node in parsed.walk():
         if isinstance(node, exp.CTE):
-            # "WITH x AS c" names a value, "WITH c AS (x)" does not.
-            names_a_value = isinstance(engine, ClickHouse) and node.args.get("scalar")
-            yield statement_root(node.this), (*in_cte, exp.Condition) if names_a_value else in_cte
+            # "WITH x AS c" names a value, "WITH c AS (x)" does not. sqlglot
+            # reads "WITH c AS (1, 2)" as a value c with columns and no name.
+            names_a_value = isinstance(engine, ClickHouse) and node.args.get("scalar") and node.alias
+            yield statement_root(node.this), (*in_cte, *_VALUES) if names_a_value else in_cte
         elif isinstance(node, exp.Subquery):
             yield statement_root(node.this), rows + _SOURCES
         elif isinstance(node, (exp.Union, exp.Intersect, exp.Except)):

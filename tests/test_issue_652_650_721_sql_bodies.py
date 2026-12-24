@@ -81,6 +81,11 @@ def test_a_statement_in_a_cte_is_refused(dialect, statement, place):
     ("clickhouse", "WITH c AS ((CHECKPOINT)) SELECT 1"),
     ("clickhouse", "WITH c AS (1) SELECT 1"),
     ("clickhouse", "WITH (KILL 1) AS c SELECT 1"),
+    ("clickhouse", "WITH c AS (1, 2) SELECT 1"),
+    ("clickhouse", "WITH c AS (CHECKPOINT, 2) SELECT 1"),
+    ("clickhouse", "WITH (1, (DESCRIBE users)) AS c SELECT 1"),
+    ("clickhouse", "WITH (1, (SELECT * FROM (DESCRIBE users))) AS c SELECT 1"),
+    ("clickhouse", "WITH * AS c SELECT 1 FROM users"),
     ("clickhouse", "WITH 1 AS x, c AS (CHECKPOINT) SELECT 1"),
 ])
 def test_a_statement_in_a_subquery_or_a_value_is_refused(dialect, query):
@@ -147,6 +152,18 @@ def test_a_statement_reported_already_keeps_that_reason_only(query, reason):
 ])
 def test_queries_stay_allowed(dialect, query):
     assert nested_statements(sqlglot.parse_one(query, read=dialect), dialect) == []
+
+
+@pytest.mark.parametrize("value", [
+    "(1, 2)", "((1, 2))", "(id, name)", "(1, (SELECT 2))", "tuple(1, 2)", "[(1, 2), (3, 4)]", "map('a', 1)",
+    "INTERVAL 1 DAY", "INTERVAL '1' DAY", "now() - INTERVAL 1 DAY", "-1", "NULL", "NOT true", "id IN (1, 2)",
+    "CASE WHEN id = 1 THEN 1 ELSE 2 END", "id ? 1 : 2", "1::UInt8", "sum(id) OVER ()", "x -> x + 1", "{p:UInt32}",
+    "'a' || 'b'", "EXISTS(SELECT 1)", "(SELECT 1 UNION ALL SELECT 2)",
+])
+def test_clickhouse_names_any_value(value):
+    query = f"WITH {value} AS c SELECT c FROM users"
+    assert _admission(query, "clickhouse") == "ADMIT"
+    assert SQLGuard().verify_query(query, dialect="clickhouse")["verified"] is True
 
 
 @pytest.mark.parametrize("dialect, query", [
