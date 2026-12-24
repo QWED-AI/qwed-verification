@@ -43,7 +43,7 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - Slow requests no longer stop the server: no database connection is held while an engine or a model runs, and nothing waits for the database on the event loop (v17.0.3)
 - Integration gates that block: the LangChain and CrewAI `block_on_failure` options stop an output QWED refused; claimed amounts are never rounded in `SchemaVerifier`; by default the Python SDK sends its API key over https or to this machine only, and `allow_insecure_http=True` turns that off (v18.0.0)
 - `ExfiltrationGuard` finds card numbers, SSNs, IBANs, AWS keys and JWTs in ordinary text, not only on their own; the CHANGELOG lists the forms still missed (v18.0.1)
-- A protected column read by a join, an array path, a slice or a date unit is refused; the TypeScript, Go and Rust SDKs send the API key over https or to this machine only, and the Python SDK sends requests for this machine past any proxy; a GitHub Action scan with findings is `VERIFIED` with admission `DENY` (v19.0.0)
+- A protected column read by a join, an array path in `FROM`, a slice or a date unit is refused; by default the TypeScript, Go and Rust SDKs send the API key over https or to this machine only, each with an opt-in that turns that off, and the Python SDK sends requests for this machine past any proxy; a GitHub Action scan with findings is `VERIFIED` with admission `DENY` (v19.0.0)
 - Security and soundness fixes (v7.2.0 to v19.0.0)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust

@@ -14,11 +14,13 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 A major release. It fixes one advisory found in the project's own review:
 `SQLVerifier` admitted queries that read a protected column through a join,
-or in a form that looks like something else. The TypeScript, Go and Rust SDKs
-no longer send the API key over plain http to another machine, as the Python
-SDK stopped doing in 18.0.0 (#829, #828, #830), and the Python SDK and the
-CLI no longer send requests for this machine to a proxy (#852). The major
-version is for calls that worked and now fail or read differently: a remote
+or in a form that looks like something else. By default the TypeScript, Go and
+Rust SDKs no longer send the API key over plain http to another machine
+(#829, #828, #830). The Python SDK got that check in 18.0.0, but only for the
+URL a client was made with; now that URL cannot be changed. The Python SDK
+and the CLI no longer send requests for this machine to a proxy (#852). The
+TypeScript SDK still does where Node is told to use one: see "Upgrading to
+19.0.0" (#856). The major version is for calls that worked and now fail or read differently: a remote
 `http://` base URL in those three SDKs, a `NATURAL JOIN` checked without a
 schema, the `verdict` of a GitHub Action scan with findings, and three uses
 of the Python SDK. The Go module path ends in `/v19`. Of the server's
@@ -55,6 +57,10 @@ to 19.0.0" below.
   the API key**, so check that it is your QWED server
   (`http://localhost:8000` is the Python SDK's default). If the server was
   reached only through the proxy, give its own URL, over https.
+- **TypeScript SDK where Node uses `HTTP_PROXY` (#856, not fixed yet):** with
+  `NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, a request for `http://` on this
+  machine still goes to that proxy, API key and query in clear text. Set
+  `NO_PROXY=localhost,127.0.0.1`, and add the address you use if it is another.
 - **Python SDK, `base_url` and `issuer` (#852, #840):** setting
   `client.base_url` raises `AttributeError`: make another client. `issuer=None`
   now means the default issuer (`did:qwed:node:local`), and a list of issuers
@@ -230,7 +236,8 @@ It affects versions up to 18.0.1; upgrading is recommended.
 - **GitHub Action: a completed scan with findings is `VERIFIED` and `DENY`,
   not `UNVERIFIABLE` (#841).** `scan-code`, `scan-secrets` and `verify-shell`
   now follow ADR-003 as `/verify/code` does: what the rules matched is proven,
-  and it is not admitted. The result has a `proof_ref` over the findings, and
+  and it is not admitted. Like every `VERIFIED` result, it has a `proof_ref`,
+  which commits to the statement and the scan's evidence, findings included;
   the `verification_context` document lists each one's file, type and, where the
   scan has one, line (`scan-secrets` never does): the first 100, with
   `findings_sha256` over all of them. It never holds the matched text. `admission`, `verified`,
