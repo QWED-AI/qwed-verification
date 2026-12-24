@@ -55,8 +55,11 @@ def _bodies(node: exp.Expression) -> Iterator[tuple[exp.Expression, bool]]:
     elif isinstance(node, exp.Subquery):
         yield statement_root(node.this), False
     elif isinstance(node, (exp.Union, exp.Intersect, exp.Except)):
-        yield statement_root(node.this), True
-        yield statement_root(node.expression), True
+        for side in (node.this, node.expression):
+            # sqlglot 28 reads the FULL of BigQuery's "(SELECT 1) FULL UNION
+            # ALL BY NAME ..." as an alias of the query before it.
+            side = statement_root(side)
+            yield side.this if isinstance(side, exp.Alias) else side, True
 
 
 def nested_statements(parsed: exp.Expression, dialect: str, writes: bool = False) -> list[str]:

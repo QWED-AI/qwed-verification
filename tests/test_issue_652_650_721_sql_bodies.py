@@ -69,6 +69,7 @@ def test_a_statement_in_a_cte_is_refused(dialect, statement, place):
     ("postgres", "SELECT (DESCRIBE users)"),
     ("postgres", "SELECT 1 UNION DESCRIBE users"),
     ("postgres", "SELECT * FROM (PIVOT users ON name USING SUM(id)) t"),
+    ("trino", "WITH FUNCTION f() RETURNS INTEGER RETURN 1 SELECT 1"),
     ("bigquery", "SELECT ARRAY(COMMIT)"),
     ("bigquery", "SELECT ARRAY(KILL 1)"),
 ])
@@ -118,6 +119,7 @@ def test_the_refusal_names_the_statement():
     ("clickhouse", "WITH 1 AS x SELECT x"),
     ("clickhouse", "WITH (SELECT 1) AS x SELECT x"),
     ("oracle", "SELECT id FROM users START WITH id = 1 CONNECT BY PRIOR id = parent_id"),
+    ("bigquery", "(SELECT 1 AS a) FULL UNION ALL BY NAME (SELECT 2 AS a)"),
     ("snowflake", "SELECT * FROM (TABLE(GENERATOR(ROWCOUNT => 5)) JOIN other ON 1 = 1)"),
 ])
 def test_queries_stay_allowed(dialect, query):
