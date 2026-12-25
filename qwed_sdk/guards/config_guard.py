@@ -8,7 +8,7 @@ from typing import Dict, Any, Iterable, Iterator, List, Optional, Tuple
 
 from qwed_new.guards.canonical_text import json_readings, reading_copies
 from qwed_new.guards.run_search import RunSearch
-from qwed_sdk.guards._values import entries, item_label, key_label, texts
+from qwed_sdk.guards._values import entries, is_a, item_label, key_label, texts, type_name
 
 # A configuration deeper or larger than this is not read in full, so it is not
 # passed.
@@ -390,7 +390,7 @@ class ConfigGuard:
             if place is not None:
                 children.append((item, f"{where}{place}", None, depth))
                 continue
-            name = key if isinstance(key, str) else None
+            name = key if is_a(key, str) else None
             types = self._types_in_key(name, in_keys)
             # A report names a key that holds a secret by its place, so it
             # does not repeat the secret.
@@ -413,7 +413,7 @@ class ConfigGuard:
     def _unread(self, value: Any, where: str) -> Dict[str, str]:
         """Where a part that was not read is, and its type, unless the type's
         name holds a secret."""
-        kind = type(value).__name__
+        kind = type_name(value)
         return {"path": where, "type": "object" if self._types_in_value(kind, None) else kind}
 
     @staticmethod

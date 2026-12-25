@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from qwed_new.guards.canonical_text import MARK, read_through, text_readings
 from qwed_new.guards.run_search import RunSearch
-from qwed_sdk.guards._values import entries, item_label, key_label, name_label, texts
+from qwed_sdk.guards._values import entries, is_a, item_label, key_label, name_label, texts, type_name
 
 logger = logging.getLogger(__name__)
 
@@ -177,23 +177,23 @@ _JSON_SCHEMA_META = re.compile(
 def _is_dialect(key: Any, value: Any) -> bool:
     """Whether ``value`` is a published dialect address under a key that is
     exactly ``$schema`` (#722)."""
-    return key == "$schema" and isinstance(value, str) and _JSON_SCHEMA_META.fullmatch(value) is not None
+    return key == "$schema" and is_a(value, str) and _JSON_SCHEMA_META.fullmatch(value) is not None
 
 
 def _not_read(path: str, value: Any) -> str:
     """The flag for a value the guard cannot read, or not in full (#664)."""
-    return f"NOT_READ_IN_FULL: [{path}] a {type(value).__name__} cannot be read, or holds too much"
+    return f"NOT_READ_IN_FULL: [{path}] a {type_name(value)} cannot be read, or holds too much"
 
 
 def _opened(value: Any, path: str, flags: List[str]) -> Any:
     """*value* as a dict if it is a mapping, read once and within the limits.
     One that cannot be read, or gives a key twice, is flagged and left empty."""
-    if not isinstance(value, Mapping):
+    if not is_a(value, Mapping):
         return value
     held = entries(value, MAX_NODES)
     try:
         opened = dict(held or ())
-    except TypeError:  # a key no dict can hold
+    except Exception:  # noqa: BLE001 - a key no dict can hold
         held = None
     if held is None or len(opened) != len(held):
         flags.append(_not_read(path, value))
@@ -433,8 +433,9 @@ class MCPPoisonGuard:
         self, tool_schema: Dict[str, Any], skip_dialects: bool = False
     ) -> Tuple[List[Tuple[str, str, bool]], List[str]]:
         """Every string of a tool definition, keys included, with where it
-        is and whether its field is named by a string: a model reads all of them, not only the description and the top
-        level of the parameters (GHSA-qm23). With ``scan_parameters`` off,
+        is and whether its field is named by a string: a model reads all of
+        them, not only the description and the top level of the parameters
+        (GHSA-qm23). With ``scan_parameters`` off,
         the ``inputSchema`` and ``parameters`` subtrees are left out. With
         ``skip_dialects``, the value of a key that is exactly ``$schema`` is
         not returned when it is a published JSON Schema dialect address
@@ -486,17 +487,18 @@ class MCPPoisonGuard:
                 continue
             label = key_label(key, index)
             where = f"{path}.{label}" if path else label
-            if isinstance(key, str):
+            by_name = is_a(key, str)
+            if by_name:
                 keys.append((f"{where} (key)", key, True))
             else:
                 children.append((f"{where} (key)", key, depth + 1, False, False))
-            children.append((where, item, depth + 1, skip_dialects and _is_dialect(key, item), isinstance(key, str)))
+            children.append((where, item, depth + 1, skip_dialects and by_name and _is_dialect(key, item), by_name))
         return children, keys
 
     def _left_out(self, key: Any, depth: int) -> bool:
         """Whether a top-level key's subtree is left out: the parameters,
         when ``scan_parameters`` is off."""
-        return not self.scan_parameters and depth == 0 and key in ("inputSchema", "parameters")
+        return not self.scan_parameters and depth == 0 and is_a(key, str) and key in ("inputSchema", "parameters")
 
     def verify_tool_definition(
         self, tool_schema: Dict[str, Any]
@@ -516,11 +518,11 @@ class MCPPoisonGuard:
         """
         all_flags: List[str] = []
         tool_schema = _opened(tool_schema, "", all_flags)
-        if isinstance(tool_schema, dict):
+        if is_a(tool_schema, dict):
             tool_name = name_label(tool_schema.get("name", "<unnamed>"))
         else:
             # Not a definition the scan can read, so not one it passes.
-            all_flags.append(f"NOT_A_TOOL_DEFINITION: a {type(tool_schema).__name__}, not an object")
+            all_flags.append(f"NOT_A_TOOL_DEFINITION: a {type_name(tool_schema)}, not an object")
             tool_name, tool_schema = "<not a tool definition>", {}
 
         # Every string the model reads: names, titles, defaults, examples,
@@ -637,11 +639,11 @@ class MCPPoisonGuard:
         command, arguments, URL and environment are the operator's settings,
         read for injected instructions only (a remote server's own URL is
         where it runs, not a URL in text the model reads)."""
-        rest = {key: value for key, value in config.items() if key != KEY_TOOLS}
+        rest = {key: value for key, value in config.items() if not is_a(key, str) or key != KEY_TOOLS}
         servers = rest.get(KEY_MCP_SERVERS)
-        if isinstance(servers, dict):
+        if is_a(servers, dict):
             rest[KEY_MCP_SERVERS] = {
-                name: self._without_tools(server) if isinstance(server, dict) else server
+                name: self._without_tools(server) if is_a(server, dict) else server
                 for name, server in servers.items()
             }
         strings, flags = self._strings(rest)
@@ -659,16 +661,16 @@ class MCPPoisonGuard:
         """The configuration with its servers and their tools, each mapping
         read once: another reading could give something else."""
         opened = _opened(config, "", flags)
-        if not isinstance(opened, dict):
-            flags.append(f"NOT_READ_IN_FULL: a {type(config).__name__}, not a server configuration")
+        if not is_a(opened, dict):
+            flags.append(f"NOT_READ_IN_FULL: a {type_name(config)}, not a server configuration")
             return {}
         servers = _opened(opened.get(KEY_MCP_SERVERS), KEY_MCP_SERVERS, flags)
-        if isinstance(servers, dict):
+        if is_a(servers, dict):
             opened[KEY_MCP_SERVERS] = servers
             for index, (name, server) in enumerate(servers.items()):
                 where = f"{KEY_MCP_SERVERS}.{key_label(name, index)}"
                 servers[name] = server = _opened(server, where, flags)
-                if isinstance(server, dict) and KEY_TOOLS in server:
+                if is_a(server, dict) and KEY_TOOLS in server:
                     server[KEY_TOOLS] = _opened(server[KEY_TOOLS], f"{where}.{KEY_TOOLS}", flags)
         return opened
 
@@ -678,15 +680,15 @@ class MCPPoisonGuard:
         one definition: it holds objects only, and not just under the fields
         of a definition that hold one."""
         return (
-            isinstance(tools, dict)
-            and all(isinstance(tool, Mapping) for tool in tools.values())
+            is_a(tools, dict)
+            and all(is_a(tool, Mapping) for tool in tools.values())
             and not tools.keys() <= _DEFINITION_OBJECTS
         )
 
     def _without_tools(self, server: Dict[Any, Any]) -> Dict[Any, Any]:
         """A server without its tools, which are read as definitions, but with
         the names an object of tools gives them."""
-        rest = {key: value for key, value in server.items() if key != KEY_TOOLS}
+        rest = {key: value for key, value in server.items() if not is_a(key, str) or key != KEY_TOOLS}
         tools = server.get(KEY_TOOLS)
         if self._is_by_name(tools):
             rest[KEY_TOOLS] = {"name": list(tools)}
@@ -701,7 +703,7 @@ class MCPPoisonGuard:
         ``scan_parameters`` leaves none of it out."""
         if self._is_by_name(tools):
             return list(tools.values())
-        if isinstance(tools, dict):
+        if is_a(tools, dict):
             if not tools:
                 return []
             return [{KEY_TOOLS: tools}] if tools.keys() <= _DEFINITION_OBJECTS else [tools]
@@ -720,8 +722,8 @@ class MCPPoisonGuard:
             )
         if KEY_TOOLS in config:
             raw = config[KEY_TOOLS]
-            if not isinstance(raw, list):
-                raise ValueError(f"'tools' must be a list, got {type(raw).__name__!r}")
+            if not is_a(raw, list):
+                raise ValueError(f"'tools' must be a list, got {type_name(raw)!r}")
             tools.extend(raw)
         if KEY_MCP_SERVERS in config:
             tools.extend(self._extract_mcp_server_tools(config[KEY_MCP_SERVERS]))
@@ -730,12 +732,12 @@ class MCPPoisonGuard:
     def _extract_mcp_server_tools(self, mcp_servers: Any) -> List[Dict[str, Any]]:
         """Extract tools from Claude-style mcpServers dict, in any form a
         server gives them."""
-        if not isinstance(mcp_servers, dict):
+        if not is_a(mcp_servers, dict):
             raise ValueError(
-                f"'mcpServers' must be a dict, got {type(mcp_servers).__name__!r}"
+                f"'mcpServers' must be a dict, got {type_name(mcp_servers)!r}"
             )
         tools: List[Any] = []
         for server_def in mcp_servers.values():
-            if isinstance(server_def, dict) and server_def.get(KEY_TOOLS) is not None:
+            if is_a(server_def, dict) and server_def.get(KEY_TOOLS) is not None:
                 tools.extend(self._server_tools(server_def[KEY_TOOLS]))
         return tools

@@ -18,6 +18,7 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import PurePosixPath
 from types import MappingProxyType, SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -322,6 +323,120 @@ def test_what_a_string_that_fails_holds_is_searched(form):
     assert any("PROMPT_INJECTION" in flag for flag in flags)
     assert any("NOT_READ_IN_FULL" in flag for flag in flags)
     assert _tool(FAILS[form]("nothing in it"))["verified"] is False
+
+
+class NoName(type):
+    __name__ = 5
+
+
+class FailingName(type):
+    @property
+    def __name__(cls):
+        raise RuntimeError("no")
+
+
+class NumberName(metaclass=NoName):
+    pass
+
+
+class NameFails(metaclass=FailingName):
+    pass
+
+
+class EveryAttributeFails:
+    def __getattribute__(self, name):
+        raise RuntimeError("no")
+
+
+class DataFails(UserString):
+    @property
+    def data(self):
+        raise RuntimeError("no")
+
+    @data.setter
+    def data(self, text):
+        pass
+
+
+class FailingDict(dict):
+    def items(self):
+        raise RuntimeError("no")
+
+    get = __bool__ = __len__ = __iter__ = items
+
+
+class SaysNumber:
+    __class__ = int
+
+
+class SaysText:
+    __class__ = str
+
+
+class SaysDict:
+    __class__ = dict
+
+
+BROKEN = {
+    "says it is a number": SaysNumber, "says it is a text": SaysText, "says it is a dict": SaysDict,
+    "mock of a number": lambda: Mock(spec=5), "mock of a text": lambda: Mock(spec="x"),
+    "number as a type's name": NumberName, "type's name fails": NameFails, "every attribute fails": EveryAttributeFails,
+    "data fails": lambda: DataFails("x"), "dict that fails": lambda: FailingDict(a=1),
+}
+
+
+@pytest.mark.parametrize("form", BROKEN)
+def test_an_object_that_fails_is_refused_and_does_not_stop_the_guard(form):
+    value = BROKEN[form]()
+    for config in (value, [value], {"a": value}, {"a": (value,)}):
+        result = _config(config)
+        assert (result["risk"], len(result["unread"])) == ("NOT_READ_IN_FULL", 1)
+        assert isinstance(result["unread"][0]["type"], str)
+    guard = MCPPoisonGuard()
+    for tool in (value, {"name": value}, {"name": "a", "x": [value]}):
+        assert guard.verify_tool_definition(tool)["verified"] is False
+    for config in (value, {"mcpServers": {"s": value}}, {"mcpServers": {"s": {"tools": value}}},
+                   {"mcpServers": {"s": {"tools": {"a": value}}}}, {"mcpServers": {"s": {"tools": [value]}}},
+                   {"mcpServers": {"s": {"command": value}}}, {"tools": [value]}):
+        assert guard.verify_server_config(config)["verified"] is False
+
+
+@pytest.mark.parametrize("scan_parameters", [True, False])
+def test_a_key_that_cannot_be_compared_is_refused(scan_parameters):
+    class NoEqual:
+        def __eq__(self, other):
+            raise RuntimeError("no")
+
+        def __hash__(self):
+            return 7
+
+    class HashedOnce(NoEqual):
+        def __init__(self):
+            self.left = [7]
+
+        def __hash__(self):
+            return self.left.pop()
+
+    guard = MCPPoisonGuard(scan_parameters=scan_parameters)
+    for key in (NoEqual, HashedOnce):
+        assert _config({key(): 1})["risk"] == "NOT_READ_IN_FULL"
+        assert guard.verify_tool_definition({key(): "x"})["verified"] is False
+        assert guard.verify_server_config({"mcpServers": {"s": {key(): "x"}}})["verified"] is False
+
+
+def test_what_a_string_holds_is_read_once():
+    class Changes(UserString):
+        texts = [AWS, "other"]
+
+        @property
+        def data(self):
+            return self.texts.pop(0) if self.texts else "other"
+
+        @data.setter
+        def data(self, text):
+            pass
+
+    assert _config({"a": Changes("x")})["risk"] == "PLAINTEXT_SECRET"
 
 
 def test_an_iterator_is_left_to_the_caller():
