@@ -33,6 +33,11 @@ KEY_MCP_SERVERS = "mcpServers"
 _MODEL_FACING_FIELDS = frozenset({"instructions", "description", "name", "title"})
 
 
+# The fields of a tool definition (MCP) that hold an object, and "parameters",
+# as other formats name the inputSchema.
+_DEFINITION_OBJECTS = frozenset({"inputSchema", "outputSchema", "annotations", "execution", "_meta", "parameters"})
+
+
 # Prompt injection patterns — manipulative tags and override attempts
 _DEFAULT_INJECTION_PATTERNS: List[str] = [
     r"(?i)<important>.*?</important>",
@@ -426,9 +431,9 @@ class MCPPoisonGuard:
 
     def _strings(
         self, tool_schema: Dict[str, Any], skip_dialects: bool = False
-    ) -> Tuple[List[Tuple[str, str]], List[str]]:
+    ) -> Tuple[List[Tuple[str, str, bool]], List[str]]:
         """Every string of a tool definition, keys included, with where it
-        is: a model reads all of them, not only the description and the top
+        is and whether its field is named by a string: a model reads all of them, not only the description and the top
         level of the parameters (GHSA-qm23). With ``scan_parameters`` off,
         the ``inputSchema`` and ``parameters`` subtrees are left out. With
         ``skip_dialects``, the value of a key that is exactly ``$schema`` is
@@ -437,13 +442,14 @@ class MCPPoisonGuard:
         for each part that was not read: one of a type that has no text and is
         no container (#664), or all of a definition deeper or larger than the
         limits, whose strings are then not returned."""
-        found: List[Tuple[str, str]] = []
+        found: List[Tuple[str, str, bool]] = []
         unread: List[str] = []
-        # (where, value, depth, whether the value is a dialect address)
-        stack: List[Tuple[str, Any, int, bool]] = [("", tool_schema, 0, False)]
+        # (where, value, depth, whether the value is a dialect address,
+        # whether its field is named by a string)
+        stack: List[Tuple[str, Any, int, bool, bool]] = [("", tool_schema, 0, False, True)]
         nodes = 0
         while stack:
-            path, value, depth, dialect = stack.pop()
+            path, value, depth, dialect, named = stack.pop()
             nodes += 1
             if depth > MAX_DEPTH or nodes > MAX_NODES:
                 # Not passed, so the part read is not worth scanning.
@@ -451,7 +457,7 @@ class MCPPoisonGuard:
             read = texts(value)
             if read is not None:
                 if not dialect:
-                    found.extend((path, text) for text in read.readings)
+                    found.extend((path, text, named) for text in read.readings)
                 if not read.whole:
                     unread.append(_not_read(path, value))
                 continue
@@ -459,32 +465,32 @@ class MCPPoisonGuard:
             if held is None:
                 unread.append(_not_read(path, value))
                 continue
-            children, keys = self._children(path, held, depth, skip_dialects)
+            children, keys = self._children(path, held, depth, skip_dialects, named)
             found.extend(keys)
             stack.extend(children)
         return found, unread
 
     def _children(
-        self, path: str, held: List[Tuple[Any, Any]], depth: int, skip_dialects: bool
-    ) -> Tuple[List[Tuple[str, Any, int, bool]], List[Tuple[str, str]]]:
+        self, path: str, held: List[Tuple[Any, Any]], depth: int, skip_dialects: bool, named: bool
+    ) -> Tuple[List[Tuple[str, Any, int, bool, bool]], List[Tuple[str, str, bool]]]:
         """What a container holds, as ``_strings`` stack items, and a
         mapping's string keys, as found strings."""
-        children: List[Tuple[str, Any, int, bool]] = []
-        keys: List[Tuple[str, str]] = []
+        children: List[Tuple[str, Any, int, bool, bool]] = []
+        keys: List[Tuple[str, str, bool]] = []
         for index, (key, item) in enumerate(held):
             place = item_label(key, index)
             if place is not None:
-                children.append((f"{path}{place}", item, depth + 1, False))
+                children.append((f"{path}{place}", item, depth + 1, False, named))
                 continue
             if self._left_out(key, depth):
                 continue
             label = key_label(key, index)
             where = f"{path}.{label}" if path else label
             if isinstance(key, str):
-                keys.append((f"{where} (key)", key))
+                keys.append((f"{where} (key)", key, True))
             else:
-                children.append((f"{where} (key)", key, depth + 1, False))
-            children.append((where, item, depth + 1, skip_dialects and _is_dialect(key, item)))
+                children.append((f"{where} (key)", key, depth + 1, False, False))
+            children.append((where, item, depth + 1, skip_dialects and _is_dialect(key, item), isinstance(key, str)))
         return children, keys
 
     def _left_out(self, key: Any, depth: int) -> bool:
@@ -522,7 +528,7 @@ class MCPPoisonGuard:
         # but for a published dialect address in "$schema" (#722).
         strings, unread = self._strings(tool_schema, skip_dialects=True)
         all_flags.extend(unread)
-        for path, text in strings:
+        for path, text, _ in strings:
             for flag in self._scan_text(text):
                 all_flags.append(flag if path == "description" else f"[{path}] {flag}")
         all_flags = list(dict.fromkeys(all_flags))
@@ -639,58 +645,66 @@ class MCPPoisonGuard:
                 for name, server in servers.items()
             }
         strings, flags = self._strings(rest)
-        for path, text in strings:
+        for path, text, named in strings:
             field_name = path.rsplit(".", 1)[-1].split("[", 1)[0]
             found = self._scan_text(text)
             # A field whose key is not a string is not known as a setting.
-            if field_name not in _MODEL_FACING_FIELDS and not field_name.startswith("<key "):
+            if named and field_name not in _MODEL_FACING_FIELDS:
                 found = [flag for flag in found if flag.startswith("PROMPT_INJECTION")]
             flags.extend(f"[{path}] {flag}" for flag in found)
         return list(dict.fromkeys(flags))
 
     @staticmethod
     def _open_config(config: Any, flags: List[str]) -> Dict[Any, Any]:
-        """The configuration with its servers, each mapping read once."""
+        """The configuration with its servers and their tools, each mapping
+        read once: another reading could give something else."""
         opened = _opened(config, "", flags)
         if not isinstance(opened, dict):
             flags.append(f"NOT_READ_IN_FULL: a {type(config).__name__}, not a server configuration")
             return {}
         servers = _opened(opened.get(KEY_MCP_SERVERS), KEY_MCP_SERVERS, flags)
         if isinstance(servers, dict):
-            opened[KEY_MCP_SERVERS] = {
-                name: _opened(server, f"{KEY_MCP_SERVERS}.{key_label(name, index)}", flags)
-                for index, (name, server) in enumerate(servers.items())
-            }
+            opened[KEY_MCP_SERVERS] = servers
+            for index, (name, server) in enumerate(servers.items()):
+                where = f"{KEY_MCP_SERVERS}.{key_label(name, index)}"
+                servers[name] = server = _opened(server, where, flags)
+                if isinstance(server, dict) and KEY_TOOLS in server:
+                    server[KEY_TOOLS] = _opened(server[KEY_TOOLS], f"{where}.{KEY_TOOLS}", flags)
         return opened
 
     @staticmethod
-    def _by_name(tools: Any) -> Optional[Dict[Any, Any]]:
-        """*tools* if it is an object of tool definitions by name, or None. An
-        object that holds anything else is one definition."""
-        opened = _opened(tools, "", [])
-        if isinstance(opened, dict) and opened and all(isinstance(tool, Mapping) for tool in opened.values()):
-            return opened
-        return None
+    def _is_by_name(tools: Any) -> bool:
+        """Whether *tools* is an object of tool definitions by name, and not
+        one definition: it holds objects only, and not just under the fields
+        of a definition that hold one."""
+        return (
+            isinstance(tools, dict)
+            and all(isinstance(tool, Mapping) for tool in tools.values())
+            and not tools.keys() <= _DEFINITION_OBJECTS
+        )
 
     def _without_tools(self, server: Dict[Any, Any]) -> Dict[Any, Any]:
         """A server without its tools, which are read as definitions, but with
         the names an object of tools gives them."""
         rest = {key: value for key, value in server.items() if key != KEY_TOOLS}
-        by_name = self._by_name(server.get(KEY_TOOLS))
-        if by_name is not None:
-            rest[KEY_TOOLS] = {"name": list(by_name)}
+        tools = server.get(KEY_TOOLS)
+        if self._is_by_name(tools):
+            rest[KEY_TOOLS] = {"name": list(tools)}
         return rest
 
     def _server_tools(self, tools: Any) -> List[Any]:
         """The definitions under a server's ``tools``: the items of a list or
         another container, the values of an object of tools by name, or the
         object if it is one definition. Any other value is read as part of a
-        definition, not left out (#664)."""
-        by_name = self._by_name(tools)
-        if by_name is not None:
-            return list(by_name.values())
-        if isinstance(tools, Mapping):
-            return [tools]
+        definition, not left out (#664), and so is an object of nothing but
+        the fields of a definition: they could be tools of those names, so
+        ``scan_parameters`` leaves none of it out."""
+        if self._is_by_name(tools):
+            return list(tools.values())
+        if isinstance(tools, dict):
+            if not tools:
+                return []
+            return [{KEY_TOOLS: tools}] if tools.keys() <= _DEFINITION_OBJECTS else [tools]
         held = None if texts(tools) is not None else entries(tools, MAX_NODES)
         return [{KEY_TOOLS: tools}] if held is None else [tool for _, tool in held]
 

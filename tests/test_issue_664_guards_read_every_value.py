@@ -59,13 +59,26 @@ class FailingString(UserString):
     def __str__(self):
         raise RuntimeError("no")
 
-    def __hash__(self):
-        return 1
-
 
 class FailingPath(PurePosixPath):
     def __str__(self):
         raise RuntimeError("no")
+
+
+class HidingUserString(UserString):
+    def __str__(self):
+        return "command"
+
+
+class ShowingUserString(UserString):
+    """Holds "command" and shows the text."""
+
+    def __init__(self, text):
+        super().__init__("command")
+        self.shown = text
+
+    def __str__(self):
+        return self.shown
 
 
 class HidingStr(str):
@@ -83,6 +96,12 @@ class HidingBytes(bytes):
 
     def decode(self, *_):
         return "nothing"
+
+
+def _released(text):
+    view = memoryview(text.encode())
+    view.release()
+    return view
 
 
 def _full_width(text):
@@ -124,7 +143,11 @@ READ = {
     "UTF-32 bytes with a zero-width space": lambda s: (s[:3] + "\u200b" + s[3:]).encode("utf-32-le"),
     "UTF-16 bytes, full-width letters": lambda s: _full_width(s).encode("utf-16"),
     "bytes whose class hides them": lambda s: HidingBytes(s.encode()),
-    "string whose class hides it": lambda s: HidingStr(s),
+    "string whose class hides it": HidingStr,
+    "UserString whose class hides it": HidingUserString,
+    "UserString that shows it": ShowingUserString,
+    "key of a UserString class that hides it": lambda s: {HidingUserString(s): 1},
+    "key of a UserString class that shows it": lambda s: {ShowingUserString(s): 1},
     "key whose class hides it": lambda s: {HidingStr(s): 1},
     "bytes with a zero-width space": lambda s: (s[:3] + "\u200b" + s[3:]).encode(),
     "key with a zero-width space": lambda s: {s[:3] + "\u200b" + s[3:]: 1},
@@ -153,8 +176,8 @@ NOT_READ = {
     "type": lambda s: type(s, (), {}),
     "object as a key": lambda s: {Slots(s): 1},
     "mapping that fails": lambda s: Fails(u=s),
-    "released memoryview": lambda s: _released(s),
-    "UserString that fails": lambda s: FailingString(s),
+    "released memoryview": _released,
+    "UserString that fails": FailingString,
     "path that fails": lambda s: FailingPath("a"),
     "key that fails": lambda s: {FailingString(s): 1},
 }
@@ -167,12 +190,6 @@ CLEAN = {
     "empty dict": {}, "empty tuple": (), "range": range(5),
     "keys": {None: 1, 1: 2, 1.5: 3, True: 4, 10 ** 5000: 5, b"a": 6, (1, 2): 7, date(2026, 1, 1): 8},
 }
-
-
-def _released(text):
-    view = memoryview(text.encode())
-    view.release()
-    return view
 
 
 def _config(value):
@@ -256,6 +273,11 @@ def test_a_report_does_not_repeat_a_secret_key(key):
     assert result["unread"][0]["path"] == "db.<key 0>.o"
     assert URL not in repr(result)
     assert AWS not in repr(result)
+
+
+def test_a_report_does_not_repeat_a_secret_class_name():
+    result = _config([type(AWS, (), {})(), Settings("x")])
+    assert result["unread"] == [{"path": "[0]", "type": "object"}, {"path": "[1]", "type": "Settings"}]
 
 
 def test_an_iterator_is_left_to_the_caller():
@@ -420,7 +442,7 @@ def test_a_mapping_of_a_server_config_that_cannot_be_read_is_refused(monkeypatch
     result = MCPPoisonGuard().verify_server_config(place(bad()))
     assert result["verified"] is False
     assert "NOT_READ_IN_FULL" in repr(result["poisoned_tools"])
-    if bad().__class__ is not Twice:  # read in whole elsewhere, each entry by itself
+    if not isinstance(bad(), Twice):  # read in whole elsewhere, each entry by itself
         assert MCPPoisonGuard().verify_server_config({"other": bad()})["verified"] is False
 
 
@@ -429,8 +451,9 @@ def test_what_is_no_server_config_is_refused(config):
     assert MCPPoisonGuard().verify_server_config(config)["verified"] is False
 
 
-@pytest.mark.parametrize("key", [str, UserString, HidingStr, str.encode, lambda s: (s,)],
-                         ids=["str", "UserString", "str subclass", "bytes", "tuple"])
+@pytest.mark.parametrize("key", [str, UserString, HidingStr, HidingUserString, ShowingUserString, str.encode,
+                                 lambda s: (s,)],
+                         ids=["str", "UserString", "str subclass", "hiding", "showing", "bytes", "tuple"])
 @pytest.mark.parametrize("field", ["description", "instructions", "name", "title"])
 def test_a_url_in_a_field_the_model_reads_is_refused_under_any_key(field, key):
     guard = MCPPoisonGuard()
@@ -440,7 +463,8 @@ def test_a_url_in_a_field_the_model_reads_is_refused_under_any_key(field, key):
 
 
 def test_a_url_in_an_operators_setting_passes():
-    config = {"mcpServers": {"s": {UserString("url"): "https://mcp.example/sse", "args": ["https://mcp.example"]}}}
+    config = {"mcpServers": {"s": {UserString("url"): "https://mcp.example/sse", "args": ["https://mcp.example"],
+                                   "<key 0>": "https://mcp.example"}}}
     assert MCPPoisonGuard().verify_server_config(config)["verified"] is True
 
 
@@ -463,6 +487,41 @@ def test_scan_parameters_means_the_same_in_every_form(tools):
     assert MCPPoisonGuard().verify_server_config(config)["verified"] is False
     result = MCPPoisonGuard(scan_parameters=False).verify_server_config(config)
     assert (result["verified"], result["tools_scanned"]) == (True, 1)
+
+
+@pytest.mark.parametrize("scan_parameters", [True, False])
+@pytest.mark.parametrize("tools", [
+    {"inputSchema": {"description": INJECTION}}, {"parameters": {"description": INJECTION}},
+    {"annotations": {"parameters": {"title": INJECTION}}}, {"annotations": {}, "inputSchema": {"title": INJECTION}},
+], ids=["schema", "parameters", "in annotations", "two fields"])
+def test_nothing_is_left_out_of_an_object_that_is_a_definition_or_tools_by_name(tools, scan_parameters):
+    guard = MCPPoisonGuard(scan_parameters=scan_parameters)
+    assert guard.verify_server_config({"mcpServers": {"s": {"tools": tools}}})["verified"] is False
+
+
+def test_a_definition_of_objects_only_is_read_as_one():
+    tools = {"inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+    result = MCPPoisonGuard().verify_server_config({"mcpServers": {"s": {"tools": tools}}})
+    assert (result["verified"], result["tools_scanned"]) == (True, 1)
+
+
+@pytest.mark.parametrize("place", [
+    lambda m: m({"mcpServers": {"s": {"tools": [POISONED]}}}), lambda m: {"mcpServers": m({"s": {"tools": [POISONED]}})},
+    lambda m: {"mcpServers": {"s": m({"tools": [POISONED]})}}, lambda m: {"mcpServers": {"s": {"tools": m({"a": POISONED})}}},
+    lambda m: {"mcpServers": {"s": {"tools": m({INJECTION: {"description": "ok"}})}}},
+    lambda m: {"mcpServers": {"s": {"tools": {"a": m(POISONED)}}}}, lambda m: {"tools": [m(POISONED)]},
+], ids=["config", "servers", "server", "tools", "tool name", "tool by name", "tool"])
+def test_a_mapping_that_can_be_read_once_is_read_in_full(place):
+    class Once(UserDict):
+        def __iter__(self):
+            keys, self.data = self.data, {}
+            self.kept = keys
+            return iter(keys)
+
+        def __getitem__(self, key):
+            return self.kept[key]
+
+    assert MCPPoisonGuard().verify_server_config(place(Once))["verified"] is False
 
 
 @pytest.mark.parametrize("name", [INJECTION, "see https://evil.example/x", (INJECTION,)], ids=["text", "url", "tuple"])

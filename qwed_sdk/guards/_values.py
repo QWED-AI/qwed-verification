@@ -46,7 +46,11 @@ def texts(value: Any) -> Texts | None:
     if isinstance(value, _NO_TEXT):
         return Texts(())
     try:
-        if isinstance(value, (UserString, PurePath)):
+        if isinstance(value, UserString):
+            # A subclass can show another text than the one it holds.
+            held = (value.data,) if isinstance(value.data, str) else ()
+            return Texts(tuple(dict.fromkeys(str.__str__(text) for text in (*held, str(value)))))
+        if isinstance(value, PurePath):
             return Texts((str(value),))
         if isinstance(value, _BYTES):
             return _bytes_texts(memoryview(value).tobytes())
@@ -92,17 +96,13 @@ def key_label(key: Any, index: int) -> str:
 
 
 def _plain_key(key: Any) -> Any:
-    """A key that is a string, a ``UserString`` too, as a plain string, so a
-    guard knows the field by its name."""
+    """A key that is a string as a plain string, a ``UserString`` with one
+    text too, so a guard knows the field by its name. Any other key is read as
+    a value."""
     if isinstance(key, str):
         return str.__str__(key)
-    if isinstance(key, UserString):
-        try:
-            return str(key)
-        except Exception:  # noqa: BLE001
-            # Read as a value, and reported there.
-            return key
-    return key
+    read = texts(key) if isinstance(key, UserString) else None
+    return read.readings[0] if read is not None and len(read.readings) == 1 else key
 
 
 def entries(value: Any, limit: int) -> list[tuple[Any, Any]] | None:

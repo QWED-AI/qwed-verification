@@ -360,20 +360,20 @@ class ConfigGuard:
                 types = dict.fromkeys(kind for text in read.readings for kind in self._types_in_value(text, name))
                 violations.extend(self._violations(types, where))
                 if not read.whole:
-                    unread.append({"path": where, "type": type(value).__name__})
+                    unread.append(self._unread(value, where))
                 continue
             if id(value) in seen:
                 continue
             seen[id(value)] = value
             held = entries(value, MAX_VALUES - nodes - len(stack)) if depth < MAX_DEPTH else None
             if held is None:
-                unread.append({"path": where, "type": type(value).__name__})
+                unread.append(self._unread(value, where))
                 continue
             children, found = self._children(held, where, depth + 1, in_keys)
             violations.extend(found)
             # A key that is not a string is a value to read too.
             if nodes + len(stack) + len(children) > MAX_VALUES:
-                unread.append({"path": where, "type": type(value).__name__})
+                unread.append(self._unread(value, where))
                 continue
             stack.extend(reversed(children))
         return violations, unread
@@ -409,6 +409,12 @@ class ConfigGuard:
         if name not in known:
             known[name] = self._types_in_value(name, None)
         return known[name]
+
+    def _unread(self, value: Any, where: str) -> Dict[str, str]:
+        """Where a part that was not read is, and its type, unless the type's
+        name holds a secret."""
+        kind = type(value).__name__
+        return {"path": where, "type": "object" if self._types_in_value(kind, None) else kind}
 
     @staticmethod
     def _violations(types: Iterable[str], where: str) -> List[Dict[str, str]]:
