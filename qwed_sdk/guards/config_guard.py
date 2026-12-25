@@ -4,11 +4,12 @@ Detects plaintext secrets in configuration data.
 """
 import re
 from itertools import pairwise
+from operator import itemgetter
 from typing import Dict, Any, Iterable, Iterator, List, Optional, Tuple
 
 from qwed_new.guards.canonical_text import json_readings, reading_copies
 from qwed_new.guards.run_search import RunSearch
-from qwed_sdk.guards._values import entries, is_a, item_label, key_label, texts, type_name
+from qwed_sdk.guards._values import entries, in_report_order, is_a, item_label, key_label, texts, type_name
 
 # A configuration deeper or larger than this is not read in full, so it is not
 # passed.
@@ -376,7 +377,8 @@ class ConfigGuard:
                 unread.append(self._unread(value, where))
                 continue
             stack.extend(reversed(children))
-        return violations, unread
+        path_of, type_of = itemgetter("path"), itemgetter("type")
+        return in_report_order(violations, path_of, type_of), in_report_order(unread, path_of, type_of)
 
     def _children(
         self, held: List[Tuple[Any, Any]], where: str, depth: int, in_keys: Dict[str, List[str]]

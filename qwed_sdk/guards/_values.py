@@ -10,7 +10,7 @@ from __future__ import annotations
 import codecs
 from array import array
 from collections import UserString
-from collections.abc import Mapping, Sequence, ValuesView
+from collections.abc import Callable, Mapping, Sequence, ValuesView
 from collections.abc import Set as AbstractSet
 from datetime import date, time, timedelta
 from itertools import islice
@@ -23,6 +23,7 @@ from uuid import UUID
 # item of a set, which has none (its order differs from process to process).
 ITEM = object()
 MEMBER = object()
+_IN_SET = "[*]"
 
 # Values with no text of their own (bool is a Number, datetime a date).
 _NO_TEXT = (type(None), Number, date, time, timedelta, UUID)
@@ -142,10 +143,7 @@ def entries(value: Any, limit: int) -> list[tuple[Any, Any]] | None:
         if is_a(value, Mapping):
             found = [(_plain_key(key), item) for key, item in islice(value.items(), limit + 1)]
         elif is_a(value, AbstractSet):
-            members = list(islice(value, limit + 1))
-            # Strings in their own order, so a report does not follow the set's.
-            members.sort(key=lambda item: (0, item) if type(item) is str else (1, ""))
-            found = [(MEMBER, item) for item in members]
+            found = [(MEMBER, item) for item in islice(value, limit + 1)]
         elif is_a(value, (Sequence, ValuesView)):
             found = [(ITEM, item) for item in islice(value, limit + 1)]
         else:
@@ -160,4 +158,12 @@ def item_label(key: Any, index: int) -> str | None:
     """How a report names an item with no key, or None if *key* is a key."""
     if key is ITEM:
         return f"[{index}]"
-    return "[*]" if key is MEMBER else None
+    return _IN_SET if key is MEMBER else None
+
+
+def in_report_order(found: list[Any], where: Callable[[Any], str], text: Callable[[Any], Any]) -> list[Any]:
+    """What was *found*, by place and text if a part of it is in a set, whose
+    own order differs from process to process; else as it was read."""
+    if any(_IN_SET in where(one) for one in found):
+        return sorted(found, key=lambda one: (where(one), text(one)))
+    return found

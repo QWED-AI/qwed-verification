@@ -497,13 +497,19 @@ def test_an_endless_container_is_not_read(monkeypatch):
 
 
 def test_a_set_is_reported_the_same_in_any_order():
-    items = [AWS, URL, INJECTION, "a", "b", "c"]
+    other = INJECTION.replace("previous", "prior")
+    items = [AWS, URL, INJECTION, "a", (1, URL), (AWS,), URL.encode(), (INJECTION, 5), (other,), other.encode(),
+             frozenset({(URL, "b")}), Slots("x"), (Slots("y"),), b"\xe9", FailingString(other)]
+    guard = MCPPoisonGuard(scan_parameters=False)
     reports = set()
     for start in range(len(items)):
         in_order = OrderedDict.fromkeys(items[start:] + items[:start]).keys()
         result = _config({"d": in_order})
-        assert {v["path"] for v in result["violations"]} == {"d[*]"}
-        reports.add((repr(result), repr(_tool(in_order))))
+        assert {v["path"] for v in result["violations"]} == {"d[*]", "d[*][0]", "d[*][1]", "d[*][*][0]"}
+        servers = [{"s": {"tools": in_order}}, {"s": {"command": in_order}}, {"s": {"tools": [{"name": "a", "x": in_order}]}}]
+        results = [guard.verify_server_config({"mcpServers": server}) for server in servers]
+        assert not any(one["verified"] for one in results)
+        reports.add((repr(result), repr(_tool(in_order)), repr(results)))
     assert len(reports) == 1
 
 
