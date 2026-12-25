@@ -214,8 +214,9 @@ def test_qwed_local_generic_ast_evaluator_rejects_unsupported_shapes():
     with pytest.raises(model_expression.DisallowedExpressionError, match="Unsupported unary operator"):
         model_expression._evaluate_unary_node(unsupported_unary, {})
 
+    unsupported_node = ast.parse("[1, 2]", mode="eval").body
     with pytest.raises(model_expression.DisallowedExpressionError, match="Unsupported AST node"):
-        model_expression._evaluate_validated_ast(ast.parse("[1, 2]", mode="eval").body, {})
+        model_expression._evaluate_validated_ast(unsupported_node, {})
 
 
 def test_qwed_local_math_answer_match_fallback_paths(monkeypatch):

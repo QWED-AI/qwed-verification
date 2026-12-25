@@ -230,12 +230,18 @@ def _format_sympy_result(value: Any) -> str:
 
 
 def raise_if_out_of_memory(error: Exception) -> None:
-    """Raise the ``MemoryError`` that *error* is or wraps: running out of
-    memory decides nothing, so it is not an answer that does not match."""
-    if isinstance(error, MemoryError):
-        raise error
-    if isinstance(error.__cause__, MemoryError):
-        raise error.__cause__
+    """Raise the ``MemoryError`` that *error* is, wraps or was raised while
+    handling: running out of memory decides nothing, so it is not an answer
+    that does not match."""
+    seen, chain = set(), [error]
+    while chain:
+        link = chain.pop()
+        if link is None or id(link) in seen:
+            continue
+        if isinstance(link, MemoryError):
+            raise link
+        seen.add(id(link))
+        chain += [link.__cause__, link.__context__]
 
 
 def _math_answers_match(llm_answer: str, verified_result: Any) -> bool:
@@ -367,12 +373,8 @@ def _collect_allowed_string_nodes(tree: ast.AST) -> set:
         fn = node.func
         name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
         if name in _SYMPY_SAFE_STRING_FUNCS:
-            for arg in node.args:
-                if _is_string_constant(arg):
-                    allowed.add(id(arg))
-            for kw in node.keywords:
-                if _is_string_constant(kw.value):
-                    allowed.add(id(kw.value))
+            arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+            allowed.update(id(argument) for argument in arguments if _is_string_constant(argument))
     return allowed
 
 

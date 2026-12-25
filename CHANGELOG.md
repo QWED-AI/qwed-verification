@@ -50,12 +50,15 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   expression kept the call running, and with it the caller's other threads.
   SymPy now runs in the maths worker process that the API server uses, which
   is stopped at the limit, and Z3 has a timeout. The new setting
-  `engine_timeout` is that limit in seconds (default 10). A run that does not
-  finish is not decided: the value is `UNKNOWN`, `evidence["consistent"]` is
-  `None`, and for maths `evidence["reason"]` says why. Other answers do not
-  change, and neither method reports `verified`, as before. The `error` for an
-  expression that is refused or fails now says so in QWED's own words, not
-  with the text of the Python or SymPy exception.
+  `engine_timeout` is the number of seconds (default 10) that SymPy or Z3 may
+  work. It is not a deadline for the whole check: the model's calls, starting
+  a maths worker, waiting for a busy one (at most as long again) and reading a
+  formula before Z3 gets it come on top. A run that does not finish is not
+  decided: the value is `UNKNOWN`, `evidence["consistent"]` is `None`, and for
+  maths `evidence["reason"]` says why. Other answers do not change, and
+  neither method reports `verified`, as before. When a maths expression is
+  refused or fails, `error` no longer has the text of the exception, except
+  what Python says about its syntax.
   - **Upgrading:** the first `verify_math` in a program starts a worker, which
     takes a second or two, and the program keeps up to two of them until it
     ends. `QWED_MATH_WORKERS` and, on Linux, `QWED_MATH_WORKER_MEMORY_MB` set

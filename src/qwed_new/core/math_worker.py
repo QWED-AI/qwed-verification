@@ -474,6 +474,8 @@ class _Worker:
         # has nothing to release.
         with contextlib.suppress(OSError):
             self.conn.close()
+        if self.process.pid is None:  # its start did not finish
+            return
         if self.process.is_alive():
             self.process.kill()
         self.process.join(timeout=5)
@@ -616,10 +618,10 @@ class MathWorkerPool:
         process = self._context.Process(
             target=_worker_process, args=(child, self._memory_mb), daemon=True, name="qwed-math-worker"
         )
-        _start_without_main(process)
-        child.close()
         worker = _Worker(process, parent)
         try:
+            with contextlib.closing(child):
+                _start_without_main(process)
             if not parent.poll(_START_SECONDS) or parent.recv() != "ready":
                 raise RuntimeError("math worker did not start")
         except BaseException:

@@ -9,6 +9,7 @@ neither consistent nor inconsistent.
 The model is stubbed; nothing is sent anywhere.
 """
 
+import faulthandler
 import os
 import subprocess
 import sys
@@ -46,6 +47,15 @@ def _answer(local, *replies):
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch):
     monkeypatch.setenv("QWED_QUIET", "1")
+
+
+@pytest.fixture(autouse=True)
+def an_end_if_the_limit_does_not_work():
+    """End the test process if a check runs on. pytest-timeout cannot: its
+    code needs the GIL, which a big integer power holds until it is done."""
+    faulthandler.dump_traceback_later(400, exit=True, file=sys.__stderr__)
+    yield
+    faulthandler.cancel_dump_traceback_later()
 
 
 @pytest.fixture(scope="module")
@@ -154,13 +164,42 @@ def test_a_worker_that_gives_no_result_decides_nothing(monkeypatch, reason, word
     assert words in result.error
 
 
-@pytest.mark.parametrize("error", [MemoryError(), ValueError("wrapped")], ids=["raised", "wrapped"])
-def test_out_of_memory_is_not_a_wrong_answer(monkeypatch, error):
-    if isinstance(error, ValueError):
-        error.__cause__ = MemoryError()
+def _raised():
+    raise MemoryError
 
+
+def _wrapped():
+    raise ValueError("wrapped") from MemoryError()
+
+
+def _raised_while_handling():
+    try:
+        _raised()
+    except MemoryError:
+        raise ValueError("a new error")
+
+
+def _raised_two_steps_later():
+    try:
+        _raised_while_handling()
+    except ValueError as error:
+        raise TypeError("another") from error
+
+
+def _with_the_context_hidden():
+    try:
+        _raised()
+    except MemoryError:
+        raise ValueError("a new error") from None
+
+
+OUT_OF_MEMORY = [_raised, _wrapped, _raised_while_handling, _raised_two_steps_later, _with_the_context_hidden]
+
+
+@pytest.mark.parametrize("raise_it", OUT_OF_MEMORY)
+def test_out_of_memory_is_not_a_wrong_answer(monkeypatch, raise_it):
     def fail(*args):
-        raise error
+        raise_it()
 
     monkeypatch.setattr(model_expression.sympy, "simplify", fail)
     with pytest.raises(MemoryError):
@@ -188,6 +227,12 @@ def test_the_evaluator_takes_only_allowed_names_of_sympy(expression):
         model_expression._evaluate_validated_ast(tree, namespace)
 
 
+def test_an_error_whose_chain_is_a_circle_is_still_an_error():
+    first, second = ValueError("first"), ValueError("second")
+    first.__cause__, second.__cause__ = second, first
+    assert model_expression.raise_if_out_of_memory(first) is None
+
+
 @pytest.mark.parametrize("seconds", [0, -1, float("nan"), float("inf"), 3601, None, "5", True, [1]])
 def test_a_limit_that_is_no_limit_is_refused(seconds):
     with pytest.raises(ValueError, match="engine_timeout"):
@@ -197,6 +242,19 @@ def test_a_limit_that_is_no_limit_is_refused(seconds):
 @pytest.mark.parametrize("seconds", [0.001, 1, 2.5, 3600])
 def test_a_limit_within_the_bounds_is_taken(seconds):
     assert _local(engine_timeout=seconds).engine_timeout == seconds
+
+
+@pytest.mark.parametrize("method, answer, module", [
+    ("verify_math", "4", "qwed_new.core.math_worker"),
+    ("verify_logic", "TRUE", "qwed_new.core.model_expression"),
+])
+def test_an_evaluator_that_cannot_be_loaded_verifies_nothing(monkeypatch, method, answer, module):
+    package, name = module.rsplit(".", 1)
+    monkeypatch.setitem(sys.modules, module, None)
+    monkeypatch.delattr(sys.modules[package], name)
+    result = getattr(_answer(_local(), answer, "True"), method)("q")
+    assert (result.verified, result.value) == (False, None)
+    assert "verification failed" in result.error
 
 
 # ------------------------------------------ in a program QWED did not write
@@ -224,7 +282,7 @@ def test_a_script_with_no_main_guard_runs_once(tmp_path, command):
 
     lines = run.stdout.splitlines()
     assert lines.count("the script runs") == 1, run.stderr
-    assert lines[1].startswith("4 True") and lines[2].startswith("4 False"), run.stderr
+    assert [line[:7].strip() for line in lines[1:]] == ["4 True", "4 False"], run.stderr
     assert run.returncode == 0
 
 
@@ -257,9 +315,33 @@ def test_the_way_processes_start_is_restored_when_one_does_not(monkeypatch):
         def start(self):
             raise OSError("no more processes")
 
+    process = Process()
     with pytest.raises(OSError):
-        math_worker._start_without_main(Process())
+        math_worker._start_without_main(process)
     assert spawn.get_preparation_data is original
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["before", "after"])
+def test_a_start_that_is_interrupted_leaves_nothing_open(monkeypatch, started):
+    pool = math_worker.MathWorkerPool(workers=1, max_waiting=0)
+    pipe, start, seen = pool._context.Pipe, math_worker._start_without_main, {}
+
+    def note_pipe():
+        seen["ends"] = pipe()
+        return seen["ends"]
+
+    def interrupted(process):
+        seen["process"] = process
+        if started:
+            start(process)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pool._context, "Pipe", note_pipe)
+    monkeypatch.setattr(math_worker, "_start_without_main", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        pool.run(math_worker.MODEL_EXPRESSION, ("4", "2 + 2"), time_limit=5)
+    assert all(end.closed for end in seen["ends"])
+    assert not seen["process"].is_alive()
 
 
 def test_a_frozen_program_does_not_start_workers_without_end(monkeypatch):
@@ -276,15 +358,15 @@ def test_an_interrupted_job_does_not_run_on():
     try:
         assert pool.run(math_worker.MODEL_EXPRESSION, ("4", "2 + 2"), time_limit=60)["consistent"]
         worker = pool._idle[0]
+        conn = worker.conn
 
         class Interrupted:
-            def __getattr__(self, name):
-                return getattr(conn, name)
+            send, recv, close = conn.send, conn.recv, conn.close
 
             def poll(self, seconds):
                 raise KeyboardInterrupt
 
-        conn, worker.conn = worker.conn, Interrupted()
+        worker.conn = Interrupted()
         with pytest.raises(KeyboardInterrupt):
             pool.run(math_worker.MODEL_EXPRESSION, ("1", COSTLY["a big integer power"]), time_limit=60)
         assert not worker.process.is_alive()
@@ -300,9 +382,9 @@ def _in_fork(queue):
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
 def test_a_forked_process_has_workers_of_its_own(warm):
-    import multiprocessing
+    from multiprocessing import get_context
 
-    context = multiprocessing.get_context("fork")
+    context = get_context("fork")
     queue = context.Queue()
     child = context.Process(target=_in_fork, args=(queue,))
     child.start()

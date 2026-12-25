@@ -127,8 +127,6 @@ try:
 except ImportError:
     Solver = None
 
-from qwed_new.core.model_expression import _safe_eval_z3_expr
-
 
 def _engine_timeout(seconds: Any) -> float:
     """The time limit for an engine; one that is no limit is refused."""
@@ -279,7 +277,10 @@ class QWEDLocal:
             cache: Enable smart caching (default: True)
             cache_ttl: Cache time-to-live in seconds (default: 24 hours)
             engine_timeout: Seconds SymPy or Z3 may work on a model's expression
-                (default: 10, at most 3600). It does not limit the model's calls.
+                (default: 10, at most 3600). Not a deadline for the whole check:
+                the model's calls, starting a maths worker, waiting for a busy
+                one (at most as long again) and reading a formula before Z3
+                gets it come on top.
             **kwargs: Additional arguments for LLM client
         
         Examples:
@@ -756,6 +757,8 @@ Z3 code:"""
                 # Validate and execute using AST-safe evaluation
                 # Uses _safe_eval_z3_expr which parses, validates, compiles
                 # from AST, and executes without raw eval() (fixes S5334)
+                from qwed_new.core.model_expression import _safe_eval_z3_expr
+
                 expr = _safe_eval_z3_expr(llm_expr, z3_namespace)
                 
                 # Use Z3 solver
