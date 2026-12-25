@@ -235,7 +235,8 @@ def test_a_subclass_of_a_number_is_its_number():
         __eq__, __hash__ = Odd.__eq__, Odd.__hash__
 
     for one in (Odd(1), OddFloat(1.0)):
-        assert values.json_equal(one, 1) and values.json_equal(1.0, one)
+        assert values.json_equal(one, 1)
+        assert values.json_equal(1.0, one)
         assert not values.all_different([one, 1])
         assert not values.json_equal(one, True)
     assert values.json_equal(OddFloat(1e23), 10**23)
@@ -330,8 +331,10 @@ def test_a_deep_value_is_read():
     assert _answer(_nest(900), {"const": _nest(900, True)}) == "invalid"
     assert values.all_different([_nest(100_000), _nest(99_999)])
     assert not values.all_different([_nest(100_000), _nest(100_000)])
-    # Deeper than the evidence can hold: not verified.
-    assert _answer([_nest(100_000)], unique) == "BLOCKED"
+    # How deep the evidence can go depends on Python and its stack. Past that it
+    # is BLOCKED, never a wrong answer.
+    assert _answer([_nest(100_000)], unique) in ("valid", "BLOCKED")
+    assert _answer([_nest(100_000), _nest(100_000)], unique) in ("invalid", "BLOCKED")
 
 
 def test_a_warning_in_a_branch_that_was_chosen_is_not_reported():
