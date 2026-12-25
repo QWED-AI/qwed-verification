@@ -192,19 +192,30 @@ def test_equality_and_uniqueness_agree_with_one_spelling(left, right):
     assert values.all_different([left, right]) == (not equal)
 
 
-@pytest.mark.parametrize("value", [{1}, frozenset({1}), Decimal(1), b"1", bytearray(b"1"), 1j, object(), date(2026, 1, 1)])
-def test_a_value_that_json_does_not_have_is_not_judged(value):
-    # The evidence would write a set as a list: the two are neither equal nor
-    # different here.
-    unique = {"type": "array", "uniqueItems": True}
+_NOT_JSON = [{1}, frozenset({1}), Decimal(1), b"1", bytearray(b"1"), 1j, object(), date(2026, 1, 1)]
+
+
+# The evidence would write a set as a list: the two are neither equal nor
+# different here.
+@pytest.mark.parametrize("value", _NOT_JSON)
+def test_a_value_that_json_does_not_have_is_not_compared(value):
     for schema in ({"const": [1]}, {"enum": [[1]]}, {"enum": [value]}, {"not": {"const": [1]}}):
         assert _answer(value, schema) == "BLOCKED"
-        assert _answer({"x": [value]}, {"not": {"const": {"x": [[1]]}}}) == "BLOCKED"
+    assert _answer({"x": [value]}, {"not": {"const": {"x": [[1]]}}}) == "BLOCKED"
+
+
+@pytest.mark.parametrize("value", _NOT_JSON)
+def test_a_value_that_json_does_not_have_is_not_taken_as_unique(value):
     for items in ([value, [1]], [{"x": value}, {"x": [1]}], [[value], [[1]]]):
-        result = _verify(items, unique)
-        assert result.status.value == "BLOCKED" or [
-            issue["type"] for issue in result.developer_fields["issues"]
-        ] == ["uniqueness_validation_error"]
+        with pytest.raises(TypeError, match="not a JSON value"):
+            values.all_different(items)
+        result = _verify(items, {"type": "array", "uniqueItems": True})
+        if isinstance(value, (set, frozenset)):
+            assert result.status.value == "VERIFIED"
+            assert result.developer_fields["is_valid"] is False
+            assert [issue["type"] for issue in result.developer_fields["issues"]] == ["uniqueness_validation_error"]
+        else:  # nor can the evidence hold it
+            assert result.status.value == "BLOCKED"
 
 
 def test_a_tuple_is_written_as_an_array():
@@ -287,6 +298,16 @@ def test_a_warning_in_a_branch_that_was_chosen_is_not_reported():
     assert _answer("2024-02-30", {"allOf": [wrong]}) == "warning"
     for schema in ({"anyOf": [wrong]}, {"oneOf": [wrong]}):  # as before
         assert _answer("2024-02-30", schema) == "valid"
+
+
+@pytest.mark.parametrize("text", [
+    "a" * 200_000 + " ", "a:" * 100_000 + " ", "a@" * 100_000, "a:" * 100_000 + "@", "[" + ":" * 200_000 + "]",
+    "[v1." + "a" * 200_000, "a/" + "b" * 200_000 + " ",
+], ids=["host", "colons", "ats", "user", "ipv6", "later", "path"])
+def test_a_long_uri_is_read_once(text):
+    started = time.perf_counter()
+    assert values.has_format(f"https://{text}", "uri") is False
+    assert time.perf_counter() - started < 1  # a few ms; reading it again from each character takes minutes
 
 
 # -------------------------------------------------------------------- bounds
@@ -374,11 +395,13 @@ _FORMAT_CASES = {
         [
             "https://qwedai.tech", "HTTP://example.com/a?b=c#d", "http://[::1]:8000/", "https://a.example/%20x",
             "https://user@example.com", "https://user:@example.com:8000/x@y:z", "https://example.com:", "http://a?b", "http://a#b",
+            "https://[v1.a]/", "https://[vF.a:b]:80", "https://[::ffff:1.2.3.4]", "https://user@[2001:db8::1]:80/x",
             "http://10.0.0.1:80", "https://xn--e1afmkfd.example/",
         ],
         [
             "https://", "https:///path", "https://?q", "https://#f", "https://user@/", "https://@", "https://@/x",
-            "https://:80", "https://user@:80/", "https://user:@?q", "https://[]/", "https://[::1", "https://::1/",
+            "https://:80", "https://user@:80/", "https://user:@?q", "https://[]/", "https://[:]/", "https://[1.2.3.4]/", "https://[1::2::3]/", "https://[12345::]/",
+            "https://[v1.]/", "https://[v.a]/", "https://[vg.a]/", "https://[1.a]/", "https://[::1%25eth0]/", "https://[v1.a", "https://[::1", "https://::1/",
             "https://a.example:80x/", "https://a.example:80:80", "https://a@b@c.example", "https://a.example:\uff18\uff10", "http//example.com", "example.com", " https://example.com",
             "https://example.com\n", "https://exa mple.com", "https://example.com/<a>", "https://example.com/a\\b",
             "https://ex\u0430mple.com", "https://example.com/\u200b", "",

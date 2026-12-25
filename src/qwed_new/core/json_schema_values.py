@@ -18,6 +18,7 @@ import re
 from calendar import monthrange
 from decimal import Decimal
 from fractions import Fraction
+from ipaddress import IPv6Address
 from math import isfinite
 from typing import Any, Callable, Dict, Hashable, Iterable, List, Mapping, Optional, Tuple
 
@@ -84,7 +85,8 @@ def _kind(value: Any) -> str:
 def json_equal(left: Any, right: Any) -> bool:
     """Whether two JSON values are equal: 1 and 1.0 are, 1 and true are not,
     at any depth. Each pair of containers is compared once, so values that
-    share parts, or hold themselves, end."""
+    share parts, or hold themselves, end. Raises TypeError for a value JSON
+    does not have."""
     pending: List[Tuple[Any, Any]] = [(left, right)]
     compared = set()
     while pending:
@@ -128,7 +130,8 @@ def is_one_of(value: Any, allowed: List[Any]) -> bool:
 
 
 def all_different(items: List[Any]) -> bool:
-    """Whether no two of *items* are equal as JSON values."""
+    """Whether no two of *items* are equal as JSON values. Raises TypeError
+    for a value JSON does not have, ValueError for one that holds itself."""
     numbers: Dict[int, int] = {}
     contents: Dict[Hashable, int] = {}
     seen = set()
@@ -179,12 +182,15 @@ def _number_containers(root: Any, numbers: Dict[int, int], contents: Dict[Hashab
 _FULL_DATE = r"(\d{4})-(\d{2})-(\d{2})"
 _FULL_TIME = r"(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))"
 _IPV4_PART = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
-# RFC 3986: [user@]host[:port], the host a name or an IPv6 address in brackets.
-_NAME = r"[a-zA-Z0-9._~!$&'()*+,;=%-]"
-_AUTHORITY = rf"(?:(?:{_NAME}|:)*@)?(?:\[[0-9a-fA-F:.]+\]|{_NAME}+)(?::[0-9]*)?"
+# RFC 3986: [user@]host[:port]. The host is a name, or in brackets an IPv6
+# address (read by ipaddress) or an address of a later version.
+_PLAIN = r"a-zA-Z0-9._~!$&'()*+,;=\-"
+_HOST = rf"(?:\[(?:[vV][0-9a-fA-F]+\.[{_PLAIN}:]+|(?P<ipv6>[0-9a-fA-F:.]+))\]|[{_PLAIN}%]+)"
+_AUTHORITY = rf"(?:[{_PLAIN}%:]*@)?{_HOST}(?::[0-9]*)?"
 _NO_SPACE = r"[^\x00-\x20\x7f-\U0010ffff\"<>\\^`{|}]"  # ASCII that a URI may hold
 
 _DATE = re.compile(_FULL_DATE, re.ASCII)
+_HTTP_URI = re.compile(rf"[Hh][Tt][Tt][Pp][Ss]?://{_AUTHORITY}(?:[/?#]{_NO_SPACE}*)?")
 _DATE_TIME = re.compile(f"{_FULL_DATE}[Tt]{_FULL_TIME}", re.ASCII)
 
 
@@ -217,6 +223,17 @@ def _is_date_time(text: str) -> bool:
     return (hour * 60 + minute - offset) % (24 * 60) == 23 * 60 + 59
 
 
+def _is_http_uri(text: str) -> bool:
+    match = _HTTP_URI.fullmatch(text)
+    if match is None or match["ipv6"] is None:
+        return match is not None
+    try:
+        IPv6Address(match["ipv6"])
+    except ValueError:
+        return False
+    return True
+
+
 def _whole(pattern: str) -> Callable[[str], bool]:
     """A check that the whole text, a last newline too, is *pattern*."""
     compiled = re.compile(pattern)
@@ -226,7 +243,7 @@ def _whole(pattern: str) -> Callable[[str], bool]:
 # The formats that are checked. Of ``uri`` only http and https are known.
 _FORMATS: Mapping[str, Callable[[str], bool]] = {
     "email": _whole(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"),
-    "uri": _whole(rf"[Hh][Tt][Tt][Pp][Ss]?://{_AUTHORITY}(?:[/?#]{_NO_SPACE}*)?"),
+    "uri": _is_http_uri,
     "date": _is_date,
     "date-time": _is_date_time,
     "uuid": _whole(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"),
