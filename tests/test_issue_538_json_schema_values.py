@@ -234,16 +234,57 @@ def test_a_subclass_of_a_number_is_its_number():
     class OddFloat(float):
         __eq__, __hash__ = Odd.__eq__, Odd.__hash__
 
-    class Name(str):
-        pass
-
     for one in (Odd(1), OddFloat(1.0)):
         assert values.json_equal(one, 1) and values.json_equal(1.0, one)
         assert not values.all_different([one, 1])
         assert not values.json_equal(one, True)
     assert values.json_equal(OddFloat(1e23), 10**23)
     assert values.is_multiple(OddFloat(0.3), 0.1)
-    assert values.is_one_of(Name("a"), ["a"])
+
+
+def test_a_subclass_of_a_string_is_its_text():
+    class Any(str):
+        def __eq__(self, other):
+            return True
+
+        __hash__ = str.__hash__
+
+    class Never(str):
+        def __eq__(self, other):
+            return False
+
+        def __hash__(self):
+            return 7
+
+    unique = {"type": "array", "uniqueItems": True}
+    for schema in ({"enum": [Any("x")]}, {"const": Any("x")}, {"enum": ["y", Any("x")]}):
+        assert _answer("other", schema) == "invalid"
+        assert _answer("x", schema) == "valid"
+    assert _answer(Any("x"), {"enum": ["other"]}) == "invalid"
+    assert _answer([Any("x")], {"const": ["other"]}) == "invalid"
+    assert _answer({Any("x"): 1}, {"const": {"other": 1}}) == "invalid"
+    assert _answer(Never("x"), {"enum": ["x"]}) == "valid"
+    assert _answer({Never("x"): 1}, {"const": {"x": 1}}) == "valid"
+    assert _answer([Never("x"), "x"], unique) == "invalid"
+    assert _answer([{Never("x"): 1}, {"x": 1}], unique) == "invalid"
+
+
+def test_enum_reads_each_value_until_one_is_equal():
+    assert _answer("a", {"enum": ["a", {1}]}) == "valid"
+    assert _answer("a", {"enum": [{1}]}) == "BLOCKED"
+    assert _answer("a", {"enum": [{1}, "a"]}) == "BLOCKED"
+
+
+def test_a_name_that_is_no_string_is_not_judged():
+    # The evidence would write 1 and "1" the same.
+    unique = {"type": "array", "uniqueItems": True}
+    for items in ([{1: "a"}, {"1": "a"}], [{True: 1}, {1: 1}], [{None: 1}, {"null": 1}]):
+        assert _answer(items, unique) == "BLOCKED"
+        assert _answer(items[0], {"not": {"const": items[1]}}) == "BLOCKED"
+        with pytest.raises(TypeError):
+            values.all_different(items)
+        with pytest.raises(TypeError):
+            values.json_equal(*items)
 
 
 def test_a_float_is_the_decimal_it_is_written_with():

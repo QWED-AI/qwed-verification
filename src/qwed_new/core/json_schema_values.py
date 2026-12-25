@@ -109,7 +109,16 @@ def json_equal(left: Any, right: Any) -> bool:
 
 
 def _scalar(kind: str, value: Any) -> Any:
-    return comparable(value) if kind == "number" else value
+    """*value* in a form that Python compares and hashes as JSON does."""
+    if kind == "number":
+        return comparable(value)
+    return _text(value) if kind == "string" else value
+
+
+def _text(value: str) -> str:
+    """*value* as a plain string: a subclass may compare in its own way.
+    Raises TypeError for a name in an object that is no string."""
+    return value if type(value) is str else str.__str__(value)
 
 
 def _parts(kind: str, a: Any, b: Any) -> Optional[Iterable[Tuple[Any, Any]]]:
@@ -119,13 +128,12 @@ def _parts(kind: str, a: Any, b: Any) -> Optional[Iterable[Tuple[Any, Any]]]:
         return None
     if kind == "array":
         return zip(a, b)
+    a, b = ({_text(name): part for name, part in value.items()} for value in (a, b))
     return [(a[name], b[name]) for name in a] if a.keys() == b.keys() else None
 
 
 def is_one_of(value: Any, allowed: List[Any]) -> bool:
     """Whether *value* is equal to one of the *allowed* JSON values."""
-    if isinstance(value, str):  # equal to no value of another type
-        return value in allowed
     return any(json_equal(value, other) for other in allowed)
 
 
@@ -172,7 +180,7 @@ def _number_containers(root: Any, numbers: Dict[int, int], contents: Dict[Hashab
             pending.extend(inner)
             continue
         keys = [_key(part, numbers) for part in parts]
-        content: Hashable = tuple(keys) if is_array else frozenset(zip(value, keys))
+        content: Hashable = tuple(keys) if is_array else frozenset(zip(map(_text, value), keys))
         numbers[id(value)] = contents.setdefault(content, len(contents))
 
 
