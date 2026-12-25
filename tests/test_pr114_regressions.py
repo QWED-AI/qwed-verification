@@ -11,6 +11,7 @@ import pytest
 import requests
 from sqlalchemy.exc import ArgumentError
 
+from qwed_new.core import model_expression
 from qwed_sdk import qwed_local as qwed_local_module
 from src.qwed_new.core.consensus_verifier import ConsensusVerifier, VerificationMode
 
@@ -148,16 +149,27 @@ def test_qwed_local_import_fallbacks_when_optional_deps_are_missing(monkeypatch)
     assert module.Solver is None
 
 
+def test_the_evaluator_loads_without_its_libraries_and_matches_nothing(monkeypatch):
+    fake_import = _blocked_module_importer({"sympy", "qwed_new.core.safe_parser"})
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    module = _load_module("model_expression_import_fallbacks_test", "src/qwed_new/core/model_expression.py")
+
+    assert module.sympy is None
+    assert module.safe_parse_expr is None
+    assert module._math_answers_match("4", 5) is False
+
+
 def test_qwed_local_safe_eval_helpers_run_through_code_guard():
-    assert qwed_local_module._safe_eval_sympy_expr("1 + 2", {}) == 3
-    assert qwed_local_module._safe_eval_z3_expr("True", {}) is True
+    assert model_expression._safe_eval_sympy_expr("1 + 2", {}) == 3
+    assert model_expression._safe_eval_z3_expr("True", {}) is True
 
     with patch("qwed_new.guards.code_guard.CodeGuard.verify_safety", return_value={
         "verified": False,
         "violations": ["Forbidden function call: eval()"],
     }):
         with pytest.raises(ValueError, match="Code blocked"):
-            qwed_local_module._safe_eval_sympy_expr("1 + 2", {})
+            model_expression._safe_eval_sympy_expr("1 + 2", {})
 
 
 def test_qwed_local_safe_eval_helpers_work_without_qwed_new(monkeypatch):
@@ -170,30 +182,30 @@ def test_qwed_local_safe_eval_helpers_work_without_qwed_new(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
 
-    assert qwed_local_module._safe_eval_sympy_expr("1 + 2", {}) == 3
-    assert qwed_local_module._safe_eval_z3_expr("True", {}) is True
+    assert model_expression._safe_eval_sympy_expr("1 + 2", {}) == 3
+    assert model_expression._safe_eval_z3_expr("True", {}) is True
 
 
 def test_qwed_local_safe_eval_sympy_supports_exact_division_and_tuple_calls():
     x = qwed_local_module.sympy.Symbol("x")
     namespace = {"sympy": qwed_local_module.sympy, "x": x}
 
-    exact_value = qwed_local_module._safe_eval_sympy_expr("1/10 + 2/10", namespace)
-    integral_value = qwed_local_module._safe_eval_sympy_expr("sympy.integrate(x, (x, 0, 1))", namespace)
+    exact_value = model_expression._safe_eval_sympy_expr("1/10 + 2/10", namespace)
+    integral_value = model_expression._safe_eval_sympy_expr("sympy.integrate(x, (x, 0, 1))", namespace)
 
     assert exact_value == qwed_local_module.sympy.Rational(3, 10)
     assert integral_value == qwed_local_module.sympy.Rational(1, 2)
 
 
 def test_qwed_local_math_answer_matching_preserves_exact_integers():
-    verified_result = qwed_local_module._safe_eval_sympy_expr("2 + 2", {"sympy": qwed_local_module.sympy})
+    verified_result = model_expression._safe_eval_sympy_expr("2 + 2", {"sympy": qwed_local_module.sympy})
 
-    assert qwed_local_module._format_sympy_result(verified_result) == "4"
-    assert qwed_local_module._math_answers_match("4", verified_result) is True
+    assert model_expression._format_sympy_result(verified_result) == "4"
+    assert model_expression._math_answers_match("4", verified_result) is True
 
 
 def test_qwed_local_safe_eval_sympy_rejects_keyword_unpacking():
-    assert qwed_local_module._is_safe_sympy_expr("sympy.integrate(x, **kw)") is False
+    assert model_expression._is_safe_sympy_expr("sympy.integrate(x, **kw)") is False
 
 
 def test_qwed_local_generic_ast_evaluator_rejects_unsupported_shapes():
@@ -202,33 +214,34 @@ def test_qwed_local_generic_ast_evaluator_rejects_unsupported_shapes():
         args=[ast.Constant(value=1)],
         keywords=[ast.keyword(arg=None, value=ast.Dict(keys=[], values=[]))],
     )
-    with pytest.raises(qwed_local_module.DisallowedExpressionError, match="Keyword unpacking"):
-        qwed_local_module._evaluate_call_node(kwargs_unpack, {"abs": abs})
+    with pytest.raises(model_expression.DisallowedExpressionError, match="Keyword unpacking"):
+        model_expression._evaluate_call_node(kwargs_unpack, {"abs": abs})
 
     unsupported_binop = ast.parse("1 << 2", mode="eval").body
-    with pytest.raises(qwed_local_module.DisallowedExpressionError, match="Unsupported operator"):
-        qwed_local_module._evaluate_binop_node(unsupported_binop, {})
+    with pytest.raises(model_expression.DisallowedExpressionError, match="Unsupported operator"):
+        model_expression._evaluate_binop_node(unsupported_binop, {})
 
     unsupported_unary = ast.parse("~1", mode="eval").body
-    with pytest.raises(qwed_local_module.DisallowedExpressionError, match="Unsupported unary operator"):
-        qwed_local_module._evaluate_unary_node(unsupported_unary, {})
+    with pytest.raises(model_expression.DisallowedExpressionError, match="Unsupported unary operator"):
+        model_expression._evaluate_unary_node(unsupported_unary, {})
 
-    with pytest.raises(qwed_local_module.DisallowedExpressionError, match="Unsupported AST node"):
-        qwed_local_module._evaluate_validated_ast(ast.parse("[1, 2]", mode="eval").body, {})
+    unsupported_node = ast.parse("[1, 2]", mode="eval").body
+    with pytest.raises(model_expression.DisallowedExpressionError, match="Unsupported AST node"):
+        model_expression._evaluate_validated_ast(unsupported_node, {})
 
 
 def test_qwed_local_math_answer_match_fallback_paths(monkeypatch):
-    with patch.object(qwed_local_module, "sympy", None):
-        assert qwed_local_module._coerce_sympy_literal_value(1.25) == 1.25
-        assert qwed_local_module._math_answers_match("3", 4) is False
+    with patch.object(model_expression, "sympy", None):
+        assert model_expression._coerce_sympy_literal_value(1.25) == 1.25
+        assert model_expression._math_answers_match("3", 4) is False
 
-    with patch.object(qwed_local_module, "safe_parse_expr", side_effect=ValueError("bad parse")):
-        assert qwed_local_module._math_answers_match("not-a-number", object()) is False
+    with patch.object(model_expression, "safe_parse_expr", side_effect=ValueError("bad parse")):
+        assert model_expression._math_answers_match("not-a-number", object()) is False
 
     # Parser unavailable (standalone SDK without qwed_new) fails closed —
     # except via the exact-equality fast path, which needs no parsing.
-    with patch.object(qwed_local_module, "safe_parse_expr", None):
-        assert qwed_local_module._math_answers_match("5", 4) is False
+    with patch.object(model_expression, "safe_parse_expr", None):
+        assert model_expression._math_answers_match("5", 4) is False
 
 
 def _catch_warnings_index():
@@ -252,7 +265,7 @@ def _catch_warnings_index():
     ],
 )
 def test_qwed_local_math_answer_match_benign_answers(answer, verified, expected):
-    assert qwed_local_module._math_answers_match(answer, verified) is expected
+    assert model_expression._math_answers_match(answer, verified) is expected
 
 
 def test_qwed_local_math_answer_rejects_injection_gadgets(tmp_path):
@@ -273,7 +286,7 @@ def test_qwed_local_math_answer_rejects_injection_gadgets(tmp_path):
         "getattr(os,'system')",
     ]
     for payload in payloads:
-        assert qwed_local_module._math_answers_match(payload, 4) is False
+        assert model_expression._math_answers_match(payload, 4) is False
     assert not marker.exists()
 
 

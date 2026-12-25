@@ -44,6 +44,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     digits, `/`, `+` or `=` in a row is now reported as a possible AWS secret
     key, as a value is, unless it is public by its shape (such as a digest
     after `sha256:`).
+- **`QWEDLocal` runs a model's maths and logic under a time limit (#716).**
+  `verify_math` evaluated the model's SymPy expression in the caller's process
+  and `verify_logic` ran Z3 on its formula, both with no limit, so a costly
+  expression kept the call running, and with it the caller's other threads.
+  SymPy now runs in the maths worker process that the API server uses, which
+  is stopped at the limit, and Z3 has a timeout. The new setting
+  `engine_timeout` is the number of seconds (default 10) that SymPy or Z3 may
+  work. It is not a deadline for the whole check: the model's calls, starting
+  a maths worker, waiting for a busy one (at most as long again) and reading a
+  formula before Z3 gets it come on top. A run that does not finish is not
+  decided: the value is `UNKNOWN`, `evidence["consistent"]` is `None`, and for
+  maths `evidence["reason"]` says why. Other answers do not change, and
+  neither method reports `verified`, as before. When a maths expression is
+  refused or fails, `error` no longer has the text of the exception, except
+  what Python says about its syntax.
+  - **Upgrading:** the first `verify_math` in a program starts a worker, which
+    takes a second or two, and the program keeps up to two of them until it
+    ends. `QWED_MATH_WORKERS` and, on Linux, `QWED_MATH_WORKER_MEMORY_MB` set
+    their number and their memory. A daemonic `multiprocessing` process cannot
+    start one, so the value is `UNKNOWN` there. A program frozen with
+    PyInstaller must call `multiprocessing.freeze_support()` first.
 
 ### Changed
 

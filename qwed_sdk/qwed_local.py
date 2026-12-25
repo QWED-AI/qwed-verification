@@ -37,7 +37,6 @@ import contextlib
 import os
 import sys
 from dataclasses import dataclass
-import operator
 
 logger = logging.getLogger(__name__)
 
@@ -128,463 +127,12 @@ try:
 except ImportError:
     Solver = None
 
-try:
-    # Hardened SymPy entry point for untrusted input (character allow-list,
-    # AST allow-list, builtins stripped, cost-bounded). qwed_new ships in
-    # the wheel alongside the SDK; a standalone SDK without it fails
-    # closed at every call site that needs safe parsing.
-    from qwed_new.core.safe_parser import safe_parse_expr
-except ImportError:
-    safe_parse_expr = None
 
-
-
-
-# Validators
-import ast
-
-
-class UnsafeExpressionError(ValueError):
-    """Raised when an expression fails AST safety validation."""
-
-
-class InvalidExpressionSyntaxError(UnsafeExpressionError):
-    """Raised when an expression is not valid Python syntax."""
-
-
-class DisallowedExpressionError(UnsafeExpressionError):
-    """Raised when an expression contains disallowed AST nodes."""
-
-
-def _verify_expr_with_code_guard(expr_str: str) -> None:
-    """Run CodeGuard on an expression when the full package is available."""
-    try:
-        from qwed_new.guards.code_guard import CodeGuard
-    except ImportError:
-        # The standalone SDK can still rely on AST validation if qwed_new is absent.
-        return
-
-    guard = CodeGuard()
-    result = guard.verify_safety(expr_str, language="python")
-    if not result.get("verified"):
-        raise ValueError(f"Code blocked: {result.get('violations', [])}")
-
-
-_BINARY_OPERATORS = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
-}
-
-_UNARY_OPERATORS = {
-    ast.USub: operator.neg,
-}
-
-_MISSING_LITERAL = object()
-
-
-def _evaluate_literal_node(node: ast.AST):
-    """Evaluate a literal AST node."""
-    if isinstance(node, ast.Constant):
-        return node.value
-    return _MISSING_LITERAL
-
-
-def _evaluate_name_node(node: ast.Name, namespace: dict):
-    """Resolve a named symbol from the restricted namespace."""
-    if node.id not in namespace:
-        raise DisallowedExpressionError(f"Unknown symbol: {node.id}")
-    return namespace[node.id]
-
-
-def _evaluate_call_node(node: ast.Call, namespace: dict):
-    """Evaluate a validated call expression."""
-    func = _evaluate_validated_ast(node.func, namespace)
-    args = [_evaluate_validated_ast(arg, namespace) for arg in node.args]
-    kwargs = {}
-    for keyword in node.keywords:
-        if keyword.arg is None:
-            raise DisallowedExpressionError("Keyword unpacking is not allowed")
-        kwargs[keyword.arg] = _evaluate_validated_ast(keyword.value, namespace)
-    return func(*args, **kwargs)
-
-
-def _evaluate_binop_node(node: ast.BinOp, namespace: dict):
-    """Evaluate a validated binary operation."""
-    op_type = type(node.op)
-    if op_type not in _BINARY_OPERATORS:
-        raise DisallowedExpressionError(f"Unsupported operator: {op_type.__name__}")
-    return _BINARY_OPERATORS[op_type](
-        _evaluate_validated_ast(node.left, namespace),
-        _evaluate_validated_ast(node.right, namespace),
-    )
-
-
-def _evaluate_unary_node(node: ast.UnaryOp, namespace: dict):
-    """Evaluate a validated unary operation."""
-    op_type = type(node.op)
-    if op_type not in _UNARY_OPERATORS:
-        raise DisallowedExpressionError(f"Unsupported unary operator: {op_type.__name__}")
-    return _UNARY_OPERATORS[op_type](_evaluate_validated_ast(node.operand, namespace))
-
-
-def _coerce_sympy_literal_value(value):
-    """Convert numeric literals to SymPy-native values when available."""
-    if sympy is None:
-        return value
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return sympy.Integer(value)
-    if isinstance(value, float):
-        return sympy.Float(str(value))
-    return value
-
-
-def _evaluate_sympy_literal_node(node: ast.AST):
-    """Evaluate a literal node for the SymPy-specific evaluator."""
-    literal_value = _evaluate_literal_node(node)
-    if literal_value is _MISSING_LITERAL:
-        return _MISSING_LITERAL
-    return _coerce_sympy_literal_value(literal_value)
-
-
-def _evaluate_sympy_call_node(node: ast.Call, namespace: dict):
-    """Evaluate a validated SymPy call expression."""
-    func = _evaluate_sympy_ast(node.func, namespace)
-    args = [_evaluate_sympy_ast(arg, namespace) for arg in node.args]
-    kwargs = {}
-    for keyword in node.keywords:
-        if keyword.arg is None:
-            raise DisallowedExpressionError("Keyword unpacking is not allowed")
-        kwargs[keyword.arg] = _evaluate_sympy_ast(keyword.value, namespace)
-    return func(*args, **kwargs)
-
-
-def _evaluate_sympy_binop_node(node: ast.BinOp, namespace: dict):
-    """Evaluate a validated SymPy binary operation."""
-    op_type = type(node.op)
-    if op_type not in _BINARY_OPERATORS:
-        raise DisallowedExpressionError(f"Unsupported operator: {op_type.__name__}")
-    return _BINARY_OPERATORS[op_type](
-        _evaluate_sympy_ast(node.left, namespace),
-        _evaluate_sympy_ast(node.right, namespace),
-    )
-
-
-def _evaluate_sympy_unary_node(node: ast.UnaryOp, namespace: dict):
-    """Evaluate a validated SymPy unary operation."""
-    op_type = type(node.op)
-    if op_type not in _UNARY_OPERATORS:
-        raise DisallowedExpressionError(f"Unsupported unary operator: {op_type.__name__}")
-    return _UNARY_OPERATORS[op_type](_evaluate_sympy_ast(node.operand, namespace))
-
-
-def _evaluate_sympy_ast(node: ast.AST, namespace: dict):
-    """Evaluate an already-validated SymPy AST using exact arithmetic."""
-    if isinstance(node, ast.Expression):
-        return _evaluate_sympy_ast(node.body, namespace)
-
-    literal_value = _evaluate_sympy_literal_node(node)
-    if literal_value is not _MISSING_LITERAL:
-        return literal_value
-    if isinstance(node, ast.Name):
-        return _evaluate_name_node(node, namespace)
-    if isinstance(node, ast.Attribute):
-        return getattr(_evaluate_sympy_ast(node.value, namespace), node.attr)
-    if isinstance(node, ast.Tuple):
-        return tuple(_evaluate_sympy_ast(element, namespace) for element in node.elts)
-    if isinstance(node, ast.List):
-        return [_evaluate_sympy_ast(element, namespace) for element in node.elts]
-    if isinstance(node, ast.Call):
-        return _evaluate_sympy_call_node(node, namespace)
-    if isinstance(node, ast.BinOp):
-        return _evaluate_sympy_binop_node(node, namespace)
-    if isinstance(node, ast.UnaryOp):
-        return _evaluate_sympy_unary_node(node, namespace)
-
-    raise DisallowedExpressionError(f"Unsupported AST node: {type(node).__name__}")
-
-
-def _evaluate_validated_ast(node: ast.AST, namespace: dict):
-    """Evaluate an already-validated AST using a restricted namespace."""
-    if isinstance(node, ast.Expression):
-        return _evaluate_validated_ast(node.body, namespace)
-
-    literal_value = _evaluate_literal_node(node)
-    if literal_value is not _MISSING_LITERAL:
-        return literal_value
-    if isinstance(node, ast.Name):
-        return _evaluate_name_node(node, namespace)
-    if isinstance(node, ast.Attribute):
-        return getattr(_evaluate_validated_ast(node.value, namespace), node.attr)
-    if isinstance(node, ast.Call):
-        return _evaluate_call_node(node, namespace)
-    if isinstance(node, ast.BinOp):
-        return _evaluate_binop_node(node, namespace)
-    if isinstance(node, ast.UnaryOp):
-        return _evaluate_unary_node(node, namespace)
-
-    raise DisallowedExpressionError(f"Unsupported AST node: {type(node).__name__}")
-
-
-def _format_sympy_result(value: Any) -> str:
-    """Format SymPy results without degrading exact values like integers/rationals."""
-    if sympy is not None and isinstance(value, sympy.Basic):
-        if getattr(value, "is_Integer", False) or getattr(value, "is_Rational", False):
-            return str(value)
-        if getattr(value, "is_Number", False):
-            return str(value.evalf())
-    return str(value)
-
-
-def _math_answers_match(llm_answer: str, verified_result: Any) -> bool:
-    """Compare LLM and verified answers without evaluating untrusted input.
-
-    The answer string is untrusted model output: it is parsed ONLY through
-    the hardened safe_parse_expr (character allow-list, AST allow-list, no
-    builtins, cost-bounded) — never raw sympy.sympify(), whose eval sink
-    executes dunder-traversal gadgets smuggled in the answer turn
-    (GHSA-xmm6-8r3x-j567). Anything unparseable, and any missing
-    dependency, fails closed to False.
-    """
-    normalized_llm = llm_answer.strip()
-    verified_text = _format_sympy_result(verified_result)
-    if normalized_llm == verified_text:
-        return True
-    if sympy is None or safe_parse_expr is None:
-        return False
-    try:
-        llm_expr = safe_parse_expr(normalized_llm)
-        return sympy.simplify(llm_expr - verified_result) == 0
-    except Exception:
-        return False
-
-def _is_string_constant(node: ast.AST) -> bool:
-    """True for a string literal node (ast.Constant(str))."""
-    return isinstance(node, ast.Constant) and isinstance(node.value, str)
-
-
-def _iter_string_constants(node: ast.AST):
-    """Yield every string-literal node anywhere in the subtree rooted at node."""
-    for child in ast.walk(node):
-        if _is_string_constant(child):
-            yield child
-
-
-def _has_string_arg(node: ast.Call) -> bool:
-    """True if ANY argument subtree contains a string literal.
-
-    Deep by design: a string nested inside a tuple/list/call argument (e.g.
-    ``simplify(("x",))``) reaches sympify() exactly like a direct string
-    argument would, so container-wrapped strings must be caught here too
-    (GHSA-4v5r-g7f4-vvgc — incomplete fix for GHSA-xmm6-8r3x-j567).
-    """
-    for arg in node.args:
-        if next(_iter_string_constants(arg), None) is not None:
-            return True
-    for kw in node.keywords:
-        if next(_iter_string_constants(kw.value), None) is not None:
-            return True
-    return False
-
-
-_ALLOWED_SYMPY_FUNCS = {
-    'simplify', 'expand', 'factor', 'diff', 'integrate',
-    'solve', 'limit', 'series', 'summation',
-    'sin', 'cos', 'tan', 'exp', 'log', 'sqrt',
-    'Symbol', 'symbols', 'Rational', 'Integer',
-    'pi', 'E', 'oo', 'zoo', 'nan',
-}
-
-_SAFE_SYMPY_NODE_TYPES = (
-    ast.Name, ast.Constant, ast.Expression,
-    ast.Load, ast.BinOp, ast.UnaryOp,
-    ast.keyword, ast.Tuple, ast.List, ast.Pow,
-    ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.USub,
-)
-
-# Builtins whitelisted in AST validation — must match _is_safe_sympy_call
-_SAFE_SYMPY_BUILTINS = {"abs": abs, "int": int}
-
-
-# Functions that execute/parse strings via sympify — must never receive string args.
-# Most sympy functions call sympify() internally, which uses eval().
-# Only Symbol/symbols/Rational/Integer/constants take string args safely.
-_SYMPY_SAFE_STRING_FUNCS = {'Symbol', 'symbols', 'Rational', 'Integer'}
-_SYMPY_FUNCS_REJECTING_STRING_ARGS = _ALLOWED_SYMPY_FUNCS - _SYMPY_SAFE_STRING_FUNCS
-
-
-def _is_safe_sympy_call(node: ast.Call) -> bool:
-    """Validate a single Call node against sympy allow-list."""
-    if any(keyword.arg is None for keyword in node.keywords):
-        return False
-    if isinstance(node.func, ast.Attribute):
-        if getattr(node.func.value, 'id', '') != 'sympy':
-            return False
-        if node.func.attr not in _ALLOWED_SYMPY_FUNCS:
-            return False
-        # Only reject string args for functions that evaluate strings
-        if node.func.attr in _SYMPY_FUNCS_REJECTING_STRING_ARGS:
-            return not _has_string_arg(node)
-    elif isinstance(node.func, ast.Name):
-        if node.func.id not in {'abs', 'int'}:
-            return False
-    else:
-        return False
-    return True
-
-
-def _is_safe_sympy_attribute(node: ast.Attribute) -> bool:
-    """Validate attribute access — only allow sympy.X for allowed functions."""
-    if not isinstance(node.value, ast.Name):
-        return False
-    return node.value.id == 'sympy' and node.attr in _ALLOWED_SYMPY_FUNCS
-
-
-def _is_safe_sympy_node(node: ast.AST) -> bool:
-    """Validate a single AST node for sympy expression safety."""
-    if isinstance(node, ast.Call):
-        return _is_safe_sympy_call(node)
-    if isinstance(node, ast.Attribute):
-        return _is_safe_sympy_attribute(node)
-    return isinstance(node, _SAFE_SYMPY_NODE_TYPES)
-
-
-def _collect_allowed_string_nodes(tree: ast.AST) -> set:
-    """Return the id()s of string literals that are DIRECT arguments of a
-    safe-string sympy call (Symbol/symbols/Rational/Integer).
-
-    These constructors take a string without routing it through sympify()'s
-    eval sink, so they are the only place a string literal may legally appear.
-    Every other string node is rejected by _is_safe_sympy_node.
-    """
-    allowed = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        fn = node.func
-        name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
-        if name in _SYMPY_SAFE_STRING_FUNCS:
-            for arg in node.args:
-                if _is_string_constant(arg):
-                    allowed.add(id(arg))
-            for kw in node.keywords:
-                if _is_string_constant(kw.value):
-                    allowed.add(id(kw.value))
-    return allowed
-
-
-def _is_safe_sympy_ast(tree: ast.AST) -> bool:
-    """Validate that an AST tree only contains allowed SymPy operations.
-
-    A string literal is allowed ONLY as the direct argument of a safe-string
-    constructor; any other string node (nested in a container, passed to a
-    sympify-backed function, or standing alone) is rejected. This is the
-    authoritative string gate — _has_string_arg stays as defense in depth.
-    """
-    allowed_strings = _collect_allowed_string_nodes(tree)
-    for node in ast.walk(tree):
-        if _is_string_constant(node) and id(node) not in allowed_strings:
-            return False
-        if not _is_safe_sympy_node(node):
-            return False
-    return True
-
-
-def _is_safe_sympy_expr(expr_str: str) -> bool:
-    """
-    Validate that expression only contains allowed SymPy operations.
-    Strictly whitelists safe functions to prevent code injection.
-    """
-    try:
-        tree = ast.parse(expr_str, mode='eval')
-        return _is_safe_sympy_ast(tree)
-    except SyntaxError:
-        return False
-
-
-def _safe_eval_sympy_expr(expr_str: str, local_vars: dict):
-    """Safely evaluate a SymPy expression using a validated AST walker."""
-    stripped = expr_str.strip()
-
-    try:
-        tree = ast.parse(stripped, mode='eval')
-    except SyntaxError as exc:
-        raise InvalidExpressionSyntaxError(str(exc)) from exc
-    if not _is_safe_sympy_ast(tree):
-        raise DisallowedExpressionError
-    # Layered defense: AST allow-list first, then CodeGuard, then restricted builtins.
-    _verify_expr_with_code_guard(stripped)
-
-    # Layered defense: AST allow-list first, then optional CodeGuard, then restricted namespace.
-    restricted_ns = {k: v for k, v in local_vars.items() if k != "__builtins__"}
-    restricted_ns.update(_SAFE_SYMPY_BUILTINS)
-
-    return _evaluate_sympy_ast(tree, restricted_ns)
-
-
-_ALLOWED_Z3_NAMES = {'Bool', 'And', 'Or', 'Not', 'Implies'}
-
-_SAFE_Z3_NODE_TYPES = (ast.Constant, ast.Expression, ast.Load)
-
-
-def _is_safe_z3_node(node: ast.AST) -> bool:
-    """Validate a single AST node for Z3 expression safety."""
-    if isinstance(node, ast.Call):
-        return isinstance(node.func, ast.Name) and node.func.id in _ALLOWED_Z3_NAMES
-    if isinstance(node, ast.Name):
-        return node.id in _ALLOWED_Z3_NAMES
-    return isinstance(node, _SAFE_Z3_NODE_TYPES)
-
-
-def _is_safe_z3_ast(tree: ast.AST) -> bool:
-    """Validate that an AST tree only contains allowed Z3 operations."""
-    return all(_is_safe_z3_node(node) for node in ast.walk(tree))
-
-
-def _is_safe_z3_expr(expr_str: str) -> bool:
-    """Validate that expression string only contains allowed Z3 operations.
-    
-    Backward-compatible wrapper around _is_safe_z3_ast.
-    """
-    try:
-        tree = ast.parse(expr_str, mode='eval')
-        return _is_safe_z3_ast(tree)
-    except SyntaxError:
-        return False
-
-
-def _safe_eval_z3_expr(expr_str: str, z3_namespace: dict):
-    """Safely evaluate a Z3 expression using AST compilation.
-    
-    Instead of eval(), this function:
-    1. Parses the expression into an AST (once)
-    2. Validates all nodes against the allow-list
-    3. Compiles the validated AST into a code object
-    4. Executes the compiled code in a restricted namespace (no builtins)
-    
-    This eliminates the eval() call that triggers S5334.
-    """
-    stripped = expr_str.strip()
-    
-    # Parse once and validate the AST
-    try:
-        tree = ast.parse(stripped, mode='eval')
-    except SyntaxError as exc:
-        raise InvalidExpressionSyntaxError(str(exc)) from exc
-    if not _is_safe_z3_ast(tree):
-        raise DisallowedExpressionError
-    # Layered defense: AST allow-list first, then CodeGuard, then restricted builtins.
-    _verify_expr_with_code_guard(stripped)
-    
-    # Layered defense: AST allow-list first, then optional CodeGuard, then restricted namespace.
-    restricted_ns = {k: v for k, v in z3_namespace.items() if k != "__builtins__"}
-    
-    return _evaluate_validated_ast(tree, restricted_ns)
+def _engine_timeout(seconds: Any) -> float:
+    """The time limit for an engine; one that is no limit is refused."""
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds <= 3600:
+        raise ValueError("engine_timeout must be a number of seconds above 0 and at most 3600")
+    return float(seconds)
 
 
 def _version_of(module: Any) -> Any:
@@ -714,6 +262,7 @@ class QWEDLocal:
         cache_ttl: int = 86400,  # 24 hours
         mask_pii: bool = False,  # NEW: Enable PII masking
         pii_entities: Optional[List[str]] = None,  # NEW: Custom PII types
+        engine_timeout: float = 10.0,
         **kwargs
     ):
         """
@@ -727,6 +276,11 @@ class QWEDLocal:
                 QWED names no default model.
             cache: Enable smart caching (default: True)
             cache_ttl: Cache time-to-live in seconds (default: 24 hours)
+            engine_timeout: Seconds SymPy or Z3 may work on a model's expression
+                (default: 10, at most 3600). Not a deadline for the whole check:
+                the model's calls, starting a maths worker, waiting for a busy
+                one (at most as long again) and reading a formula before Z3
+                gets it come on top.
             **kwargs: Additional arguments for LLM client
         
         Examples:
@@ -750,6 +304,7 @@ class QWEDLocal:
                 "QWEDLocal needs a model: pass model='...' with a model your "
                 "provider serves. QWED names no default model."
             )
+        self.engine_timeout = _engine_timeout(engine_timeout)
         self.provider = provider
         self.model = model
         self.api_key = api_key
@@ -944,6 +499,44 @@ class QWEDLocal:
         # For now, try math verification
         return self.verify_math(query)
     
+    def _check_math(self, answer: str, expression: str) -> Dict[str, Any]:
+        """Check a model's *answer* against its *expression* in a maths
+        worker: ``value`` and ``consistent``, the ``error`` that stopped it,
+        or a ``reason`` and ``message`` if it did not finish (#716)."""
+        from qwed_new.core import math_worker
+
+        result = math_worker.run_math(
+            math_worker.MODEL_EXPRESSION, (answer, expression), time_limit=self.engine_timeout
+        )
+        if isinstance(result, dict):
+            return result
+        reason = result.developer_fields["constraint_id"]
+        message = {
+            math_worker.MATH_TIMEOUT: f"SymPy did not finish the model's own expression in {self.engine_timeout:g} seconds",
+            math_worker.MATH_OUT_OF_MEMORY: "SymPy ran out of memory on the model's own expression",
+            math_worker.MATH_CAPACITY: "every maths worker was busy",
+        }.get(reason, "the maths worker process failed")
+        return {"reason": reason, "message": message}
+
+    @staticmethod
+    def _undecided_math(answer: str, expression: str, check: Dict[str, Any]) -> VerificationResult:
+        """The result when SymPy did not finish: neither consistent nor not."""
+        if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
+            _status(f"{QWED.WARNING}\u26a0  NOT VERIFIED{QWED.RESET} ({check['message']})")
+        return VerificationResult(
+            verified=False,
+            value="UNKNOWN",
+            error=f"Not verified: {check['message']}.",
+            evidence={
+                "llm_answer": answer,
+                "sympy_expr": expression.strip(),
+                "method": "sympy_eval_safe",
+                "consistent": None,
+                "reason": check["reason"],
+                "translation_verified": False,
+            }
+        )
+
     def verify_math(self, query: str) -> VerificationResult:
         """
         Check a model's answer to a maths question against its own expression.
@@ -955,6 +548,9 @@ class QWEDLocal:
         ``verified`` (GHSA-r9hc). When they disagree, the model contradicted
         its own expression (``evidence["consistent"]`` is False). To verify
         an equation you wrote yourself, send it to /verify/math.
+        SymPy runs in a worker process, for at most ``engine_timeout``
+        seconds. If it does not finish, nothing was decided: the value is
+        ``UNKNOWN`` and ``evidence["consistent"]`` is None.
         Checks cache first to save API costs.
         """
         if not self.has_sympy:
@@ -1002,23 +598,18 @@ SymPy code:"""
             
             llm_expr = self._call_llm(expr_prompt)
             
-            # Step 3: Verify with SymPy
-            # Parse and evaluate the expression
-            # (In production, use safe eval with restricted namespace)
-            local_vars = {"sympy": sympy, "x": sympy.Symbol('x')}
-            
+            # Step 3: Verify with SymPy, in a worker process with a time limit
             try:
-                # Use safe eval with AST whitelist (module-level validator)
+                check = self._check_math(llm_answer, llm_expr)
+                if "reason" in check:
+                    return self._undecided_math(llm_answer, llm_expr, check)
+                if "error" in check:
+                    raise ValueError(check["error"])
+                verified_value = check["value"]
 
-                # AST-validated eval via _safe_eval_sympy_expr (fixes S5334)
-                verified_result = _safe_eval_sympy_expr(llm_expr, local_vars)
-                
-                verified_value = _format_sympy_result(verified_result)
-                
-                # Compare LLM answer with the computed result. Agreement is
-                # not verification: the expression is the model's own
-                # reading of the query.
-                is_correct = _math_answers_match(llm_answer, verified_result)
+                # Agreement is not verification: the expression is the
+                # model's own reading of the query.
+                is_correct = check["consistent"]
                 
                 result = VerificationResult(
                     verified=False,
@@ -1098,6 +689,8 @@ SymPy code:"""
         never ``verified`` (GHSA-8fwp). When they disagree, the model
         contradicted its own formula (``evidence["consistent"]`` is False).
         To verify a formula you wrote yourself, use ``LogicVerifier``.
+        Z3 stops after ``engine_timeout`` seconds; then nothing was decided:
+        the value is ``UNKNOWN`` and ``evidence["consistent"]`` is None.
         Checks cache first to save API costs.
         """
         if not self.has_z3:
@@ -1164,10 +757,13 @@ Z3 code:"""
                 # Validate and execute using AST-safe evaluation
                 # Uses _safe_eval_z3_expr which parses, validates, compiles
                 # from AST, and executes without raw eval() (fixes S5334)
+                from qwed_new.core.model_expression import _safe_eval_z3_expr
+
                 expr = _safe_eval_z3_expr(llm_expr, z3_namespace)
                 
                 # Use Z3 solver
                 solver = Solver()
+                solver.set("timeout", max(1, int(self.engine_timeout * 1000)))
                 solver.add(expr)
                 
                 # Check satisfiability
