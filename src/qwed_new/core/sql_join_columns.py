@@ -25,6 +25,7 @@ known to have no protected column.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -86,24 +87,29 @@ class _Qualifiers:
         }
 
 
+def _of(nodes: list[exp.Expression], *types: type[exp.Expression]) -> Iterator[Any]:
+    """What ``find_all`` of the tree gives, from the *nodes* of one walk."""
+    return (node for node in nodes if isinstance(node, types))
+
+
 def _others(sources: set[int], table: int) -> bool:
     return len(sources) > (table in sources)
 
 
-def _array_paths(parsed: exp.Expression, protected: set[str], dialect: str) -> set[str]:
+def _array_paths(nodes: list[exp.Expression], protected: set[str], dialect: str) -> set[str]:
     """The protected names in a table's name that starts with the name of
     another source: ``FROM u.password`` next to or inside ``FROM users u``.
     Where there are array paths, one may start with a column's name too:
     ``FROM password.items`` next to or inside ``FROM users``."""
     sources: dict[str, set[int]] = {}
-    for alias in parsed.find_all(exp.TableAlias):
+    for alias in _of(nodes, exp.TableAlias):
         if isinstance(alias.parent, exp.CTE):  # counts where it is read, as a table
             continue
         # BigQuery's alias of an array path is kept as the name of its column.
         for name in (alias.name, *(column.name for column in alias.columns)):
             sources.setdefault(name.lower(), set()).add(id(alias.parent))
     paths = []
-    for table in parsed.find_all(exp.Table):
+    for table in _of(nodes, exp.Table):
         if not table.alias:
             sources.setdefault(table.name.lower(), set()).add(id(table))
         names = [part.name.lower() for part in table.parts]
@@ -127,19 +133,19 @@ def _in_a_column(dot: exp.Dot) -> bool:
     return isinstance(node, exp.Column)
 
 
-def _misread_names(parsed: exp.Expression, protected: set[str]) -> list[tuple[str, str]]:
+def _misread_names(nodes: list[exp.Expression], protected: set[str]) -> list[tuple[str, str]]:
     """The protected names that SQLGlot keeps as a parameter in an array's
     index, or as the unit of a date function. A bound parameter written
     ``arr[:password]`` or ``arr[$password]`` looks the same as the slice, so it
     is refused too."""
     found = [
         (name.name.lower(), "An array index")
-        for bracket in parsed.find_all(exp.Bracket)
+        for bracket in _of(nodes, exp.Bracket)
         for index in bracket.expressions
         for name in index.find_all(exp.Placeholder)
         if isinstance(name.this, str)  # not %(password)s or {password: UInt32}
     ]
-    for node in parsed.find_all(exp.Var, exp.Literal):
+    for node in _of(nodes, exp.Var, exp.Literal):
         # The word after INTERVAL '1' is never a column.
         if (node.arg_key == "unit" and not isinstance(node.parent, exp.Interval)) or (
             node.arg_key == "this" and isinstance(node.parent, exp.Extract)
@@ -154,22 +160,23 @@ def unnamed_reads(parsed: exp.Expression, protected: set[str], dialect: str) -> 
     """(protected column, how it is read) for each one *parsed* names in a
     USING, after a dot, before the field of a column, in an array path,
     in an array's index or as the unit of a date function."""
+    nodes = list(parsed.walk())
     found = [
         (name, "A join with USING")
-        for join in parsed.find_all(exp.Join)
+        for join in _of(nodes, exp.Join)
         for name in sorted(_joined_names(join) & protected)
     ]
-    found.extend((name, "An array path in FROM") for name in sorted(_array_paths(parsed, protected, dialect)))
-    found.extend(_misread_names(parsed, protected))
+    found.extend((name, "An array path in FROM") for name in sorted(_array_paths(nodes, protected, dialect)))
+    found.extend(_misread_names(nodes, protected))
     # A table's own name can have a dot in it (``a.b.c.password``).
     in_table_names = {
         id(dot)
-        for table in parsed.find_all(exp.Table)
+        for table in _of(nodes, exp.Table)
         for part in (table.this, table.args.get("db"), table.args.get("catalog"))
         if isinstance(part, exp.Dot)
         for dot in part.find_all(exp.Dot)
     }
-    for dot in parsed.find_all(exp.Dot):
+    for dot in _of(nodes, exp.Dot):
         if id(dot) not in in_table_names:
             parts = [dot.expression]
             if isinstance(dot.this, exp.Identifier) and _in_a_column(dot):
@@ -179,7 +186,7 @@ def unnamed_reads(parsed: exp.Expression, protected: set[str], dialect: str) -> 
                 if isinstance(part, exp.Identifier) and part.name.lower() in protected
             )
     qualified = [
-        column for column in parsed.find_all(exp.Column)
+        column for column in _of(nodes, exp.Column)
         if any(part.name.lower() in protected for part in column.parts[:-1])
     ]
     if qualified:
