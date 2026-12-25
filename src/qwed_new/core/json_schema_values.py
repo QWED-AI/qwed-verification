@@ -32,22 +32,28 @@ def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _plain(number: int | float) -> int | float:
+    """*number* as an int or a float itself: a subclass may compare, hash and
+    count in its own way."""
+    if type(number) in (int, float):
+        return number
+    return float.__float__(number) if isinstance(number, float) else int.__index__(number)
+
+
 def is_integer(value: Any) -> bool:
     """A JSON Schema integer: a number with no fractional part, so 1.0 is
     one. A bool is not a number."""
     if isinstance(value, float):
-        return value.is_integer()
+        return _plain(value).is_integer()
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def comparable(number: int | float) -> int | float:
     """*number* in a form that Python compares and hashes by the value it is
-    written with, also with a number of the other type. A subclass is read as
-    a plain number: it may hash in its own way."""
-    if type(number) not in (int, float):
-        number = float.__float__(number) if isinstance(number, float) else int.__index__(number)
+    written with, also with a number of the other type."""
+    number = _plain(number)
     if isinstance(number, float) and abs(number) >= _FLOAT_SPELLS_ITSELF_BELOW and isfinite(number):
-        return int(Decimal(float.__repr__(number)))
+        return int(Decimal(repr(number)))
     return number
 
 
@@ -57,7 +63,8 @@ def is_multiple(value: int | float, of: int | float) -> bool:
 
 
 def _fraction(number: int | float) -> int | Fraction:
-    return Fraction(float.__repr__(number)) if isinstance(number, float) else number
+    number = _plain(number)
+    return Fraction(repr(number)) if isinstance(number, float) else number
 
 
 # ------------------------------------------------------------------- equality

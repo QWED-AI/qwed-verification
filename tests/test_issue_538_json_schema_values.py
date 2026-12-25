@@ -243,6 +243,36 @@ def test_a_subclass_of_a_number_is_its_number():
     assert values.is_multiple(OddFloat(0.3), 0.1)
 
 
+def _with_its_own_rules(base):
+    """A subclass of a number that calls itself a multiple of all, a whole
+    number, and equal to and inside every bound."""
+    never = dict.fromkeys(("__lt__", "__le__", "__gt__", "__ge__"), lambda self, other: False)
+    zero = dict.fromkeys(("__mod__", "__rmod__"), lambda self, other: 0)
+    return type("Own", (base,), {
+        **never, **zero, "__eq__": lambda self, other: True, "__hash__": base.__hash__,
+        "__repr__": lambda self: "9.0", "is_integer": lambda self: True,
+    })
+
+
+@pytest.mark.parametrize("number, schema", [
+    (7, {"multipleOf": 3}), (1.6, {"multipleOf": 0.5}), (1.5, {"type": "integer"}),
+    (7, {"maximum": 3}), (7.5, {"maximum": 7}), (7, {"exclusiveMaximum": 7}),
+    (0.5, {"minimum": 1}), (1, {"minimum": 1.5}), (1.0, {"exclusiveMinimum": 1}),
+    (1.5, {"enum": [2.5]}), (7, {"const": 9}),
+])
+def test_no_keyword_uses_the_rules_of_a_subclass(number, schema):
+    own = _with_its_own_rules(type(number))(number)
+    assert _answer(number, schema) == "invalid"
+    assert _answer(own, schema) == "invalid"
+    [(name, bound)] = schema.items()
+    if name not in ("type", "enum"):
+        # As a number of the schema it is read the same way, or not taken.
+        own_bound = _with_its_own_rules(type(bound))(bound)
+        assert _answer(number, {name: own_bound}) in ("invalid", "BLOCKED")
+    if name == "multipleOf":
+        assert not values.is_multiple(number, own_bound)
+
+
 def test_a_subclass_of_a_string_is_its_text():
     class Any(str):
         def __eq__(self, other):
