@@ -1,6 +1,6 @@
 [package]
 name = "qwed"
-version = "18.0.1"
+version = "19.0.0"
 edition = "2021"
 authors = ["QWED-AI"]
 description = "Rust SDK for QWED: open-source verification for LLM and AI-agent output."

@@ -63,7 +63,7 @@ from qwed_new.core.verification_context import (
     is_valid_document,
 )
 
-__version__ = "18.0.1"
+__version__ = "19.0.0"
 __all__ = [
     "QWEDClient",
     "QWEDAsyncClient",
