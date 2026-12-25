@@ -4,9 +4,10 @@ SymPy can run for minutes, or without end, on input the static cost gates in
 ``safe_parser`` accept: a factor that cancels while parsing hides an exponent
 from them, and ``simplify`` on a high-degree power is slow however it is
 written. A thread cannot be stopped, so /verify/math, the math items of
-/verify/batch, and the maths of /verify/natural_language, agent verification
-and /verify/consensus (ENGINE_MATH) run the SymPy work here, in a small pool
-of worker processes:
+/verify/batch, the maths of /verify/natural_language, agent verification
+and /verify/consensus (ENGINE_MATH), and ``QWEDLocal.verify_math``
+(MODEL_EXPRESSION, #716) run the SymPy work here, in a small pool of worker
+processes:
 
 - each job has a wall-clock limit. A worker that passes it is killed and
   replaced, so the CPU it was using is freed, and the request gets an
@@ -32,6 +33,9 @@ A value the worker cannot use (not a number, not finite, out of range, a
 fraction for a count, or a time limit over an hour) raises MathSettingError
 at import, naming the setting, so the server does not start with it.
 
+A worker does not run the caller's main script, and a forked process gets a
+pool of its own: ``QWEDLocal`` runs in programs QWED did not write.
+
 Attestation stays in the calling process: a worker returns the
 DiagnosticResult, and the route signs it as before.
 """
@@ -47,10 +51,12 @@ import math
 import multiprocessing
 import os
 import re
+import signal
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from multiprocessing import spawn
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from qwed_new.core.math_context import (
@@ -344,12 +350,22 @@ def engine_verify_math(expression: str, expected: Any) -> Dict[str, Any]:
     return _engine.verify_math(expression, expected)
 
 
+def model_expression(answer: str, expression: str) -> Dict[str, Any]:
+    """``QWEDLocal.verify_math``'s check of a model's answer against its own
+    expression (#716)."""
+    from qwed_new.core.model_expression import check_math_expression
+
+    return check_math_expression(answer, expression)
+
+
 ENGINE_MATH = "engine_math"
+MODEL_EXPRESSION = "model_expression"
 
 _JOBS: Dict[str, Callable[..., Any]] = {
     "request": verify_math_request,
     "batch": verify_batch_math,
     ENGINE_MATH: engine_verify_math,
+    MODEL_EXPRESSION: model_expression,
 }
 
 
@@ -410,7 +426,42 @@ def _worker_main(conn, memory_mb: int) -> None:
         conn.send(result)
 
 
+def _worker_process(conn, memory_mb: int) -> None:
+    """A worker process. Ctrl+C in a terminal goes to every process in it;
+    the caller handles it, and stops this one."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _worker_main(conn, memory_mb)
+
+
 # ---------------------------------------------------------- pool (parent side)
+
+
+_start_lock = threading.Lock()
+
+
+def _start_without_main(process: multiprocessing.process.BaseProcess) -> None:
+    """Start *process* without the caller's main script in it. A spawned
+    process runs that script again unless it is guarded by
+    ``if __name__ == "__main__"``: a script that calls ``QWEDLocal`` would
+    repeat its own work, model calls included, and the worker would not
+    start. A worker needs nothing from it. The change is for this thread
+    only, so a process another thread starts meanwhile is not affected."""
+    starter = threading.get_ident()
+    with _start_lock:
+        original = spawn.get_preparation_data
+
+        def without_main(name: str) -> Dict[str, Any]:
+            data = original(name)
+            if threading.get_ident() == starter:
+                data.pop("init_main_from_name", None)
+                data.pop("init_main_from_path", None)
+            return data
+
+        spawn.get_preparation_data = without_main
+        try:
+            process.start()
+        finally:
+            spawn.get_preparation_data = original
 
 
 class _Worker:
@@ -508,6 +559,11 @@ class MathWorkerPool:
             # The worker died mid-job (for example killed by the kernel).
             worker.stop()
             return _worker_error_result()
+        except BaseException:
+            # Interrupted (Ctrl+C, or a notebook's stop button): the job must
+            # not run on with nobody waiting for it.
+            worker.stop()
+            raise
         if isinstance(result, DiagnosticResult) and result.developer_fields.get("constraint_id") == MATH_OUT_OF_MEMORY:
             # The worker ends after an out-of-memory job; never reuse it.
             worker.stop()
@@ -551,16 +607,24 @@ class MathWorkerPool:
         return self._start_worker()
 
     def _start_worker(self) -> _Worker:
+        if spawn.is_forking(sys.argv):
+            # A frozen program (PyInstaller) that does not call
+            # multiprocessing.freeze_support() runs in whole in each process
+            # it spawns: it would start workers without end.
+            raise RuntimeError("call multiprocessing.freeze_support() first")
         parent, child = self._context.Pipe()
         process = self._context.Process(
-            target=_worker_main, args=(child, self._memory_mb), daemon=True, name="qwed-math-worker"
+            target=_worker_process, args=(child, self._memory_mb), daemon=True, name="qwed-math-worker"
         )
-        process.start()
+        _start_without_main(process)
         child.close()
         worker = _Worker(process, parent)
-        if not parent.poll(_START_SECONDS) or parent.recv() != "ready":
+        try:
+            if not parent.poll(_START_SECONDS) or parent.recv() != "ready":
+                raise RuntimeError("math worker did not start")
+        except BaseException:
             worker.stop()
-            raise RuntimeError("math worker did not start")
+            raise
         return worker
 
     def close(self) -> None:
@@ -590,6 +654,22 @@ def get_pool() -> MathWorkerPool:
             _pool = MathWorkerPool()
             atexit.register(_pool.close)
         return _pool
+
+
+def _forget_pool_after_fork() -> None:
+    """In a forked process: the pool's workers and pipes are the parent's.
+    Two processes reading one pipe could each get the other's result, so this
+    one starts its own pool. The locks are new, as another thread may have
+    held one when the process forked."""
+    global _pool, _pool_lock, _start_lock, _executor, _executor_lock
+    if _pool is not None:
+        atexit.unregister(_pool.close)
+    _pool = _executor = None
+    _pool_lock, _start_lock, _executor_lock = threading.Lock(), threading.Lock(), threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):  # not on Windows, which has no fork
+    os.register_at_fork(after_in_child=_forget_pool_after_fork)
 
 
 def run_math(kind: str, args: Tuple, time_limit: Optional[float] = None, deadline: Optional[float] = None) -> JobResult:

@@ -6,7 +6,8 @@ import os
 # Adjust path to allow imports from qwed_sdk if not installed as package
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from qwed_sdk.qwed_local import _is_safe_sympy_expr, _is_safe_z3_expr, QWEDLocal
+from qwed_new.core.model_expression import _is_safe_sympy_expr, _is_safe_z3_expr
+from qwed_sdk.qwed_local import QWEDLocal
 from unittest.mock import MagicMock, patch
 
 def _has_attestation_deps():
