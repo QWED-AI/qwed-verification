@@ -245,14 +245,14 @@ def test_a_limit_within_the_bounds_is_taken(seconds):
 
 
 @pytest.mark.parametrize("method, answer, module", [
-    ("verify_math", "4", "qwed_new.core.math_worker"),
-    ("verify_logic", "TRUE", "qwed_new.core.model_expression"),
+    (QWEDLocal.verify_math, "4", "qwed_new.core.math_worker"),
+    (QWEDLocal.verify_logic, "TRUE", "qwed_new.core.model_expression"),
 ])
 def test_an_evaluator_that_cannot_be_loaded_verifies_nothing(monkeypatch, method, answer, module):
     package, name = module.rsplit(".", 1)
     monkeypatch.setitem(sys.modules, module, None)
     monkeypatch.delattr(sys.modules[package], name)
-    result = getattr(_answer(_local(), answer, "True"), method)("q")
+    result = method(_answer(_local(), answer, "True"), "q")
     assert (result.verified, result.value) == (False, None)
     assert "verification failed" in result.error
 
