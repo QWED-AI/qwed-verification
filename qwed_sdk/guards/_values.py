@@ -3,7 +3,9 @@
 A guard that answers ``verified`` for a value has to have read it. These
 functions give the text of a value, and what a container holds. What they
 cannot read, the guard reports as not read. The values are the caller's
-objects, whose own methods may fail: that is not read either.
+objects, whose own methods may fail: that is not read either. They may also
+answer differently the next time, so each is read once: what was read is kept
+as ``Texts``, ``Held`` or ``Key``, which these functions take in its place.
 """
 from __future__ import annotations
 
@@ -28,15 +30,40 @@ _IN_SET = "[*]"
 # Values with no text of their own (bool is a Number, datetime a date).
 _NO_TEXT = (type(None), Number, date, time, timedelta, UUID)
 _BYTES = (bytes, bytearray, memoryview, array)
+# The UTF-32 marks first: the little-endian one starts with that of UTF-16.
 _BOMS = (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
 _WIDE = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
 
 
 class Texts(NamedTuple):
-    """The readings of one value, and whether they are all it can say."""
+    """The readings of one value, whether they are all it can say, and the
+    name of its type if it stands in for the value."""
 
     readings: tuple[str, ...]
     whole: bool = True
+    kind: str = ""
+
+
+class Held(NamedTuple):
+    """What a container that was read holds, as ``entries`` gives it."""
+
+    found: list[tuple[Any, Any]]
+
+
+class Key:
+    """A mapping's key that is not a string, for a dict that must not call the
+    key's own ``__hash__`` and ``__eq__``."""
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+
+def dict_key(key: Any) -> Any:
+    return key if type(key) is str else Key(key)
+
+
+def key_value(key: Any) -> Any:
+    return key.value if type(key) is Key else key
 
 
 def is_a(value: Any, types: Any) -> bool:
@@ -51,12 +78,16 @@ def is_a(value: Any, types: Any) -> bool:
 
 def type_name(value: Any) -> str:
     """The name of the type of *value*, whatever its metaclass answers."""
+    if type(value) is Texts:
+        return value.kind
     return str.__str__(type.__dict__["__name__"].__get__(type(value)))
 
 
 def texts(value: Any) -> Texts | None:
     """The text of *value*: no reading for a number, a date or None, several
     for bytes. None when it is not a value with a text."""
+    if type(value) is Texts:
+        return value
     if is_a(value, str):
         return Texts((str.__str__(value),))  # not a subclass's own __str__
     if is_a(value, _NO_TEXT):
@@ -89,10 +120,8 @@ def _bytes_texts(data: bytes) -> Texts:
         data.replace(b"\0", b"").decode("utf-8", "ignore"),
         *(data.decode(encoding, "ignore") for encoding in _WIDE),
     ]
-    whole = _decodes(data, "utf-8") or any(
-        data.startswith(bom) and _decodes(data, "utf-32" if len(bom) == 4 else "utf-16") for bom in _BOMS
-    )
-    return Texts(tuple(dict.fromkeys(readings)), whole)
+    marked = next(("utf-32" if len(bom) == 4 else "utf-16" for bom in _BOMS if data.startswith(bom)), "utf-8")
+    return Texts(tuple(dict.fromkeys(readings)), whole=_decodes(data, marked))
 
 
 def _decodes(data: bytes, encoding: str) -> bool:
@@ -117,21 +146,24 @@ def _is_short(value: Any) -> bool:
 
 
 def name_label(name: Any) -> Any:
-    """How a report names a thing whose *name* may be any value: the name if
-    it is a string or a short number. ``str`` of another value may fail or not
-    end."""
-    plain = _plain_key(name)
-    return plain if is_a(plain, str) or _is_short(plain) else "<name is not a string>"
+    """How a report names a thing whose *name*, as ``plain`` gives it, may be
+    any value: the name if it is a string or a short number. ``str`` of another
+    value may fail or not end."""
+    return name if type(name) is str or _is_short(name) else "<name is not a string>"
 
 
-def _plain_key(key: Any) -> Any:
-    """A key that is a string as a plain string, a ``UserString`` with one
-    text too, so a guard knows the field by its name. Any other key is read as
-    a value."""
-    if is_a(key, str):
-        return str.__str__(key)
-    read = texts(key) if is_a(key, UserString) else None
-    return read.readings[0] if read is not None and read.whole and len(read.readings) == 1 else key
+def plain(value: Any) -> Any:
+    """A string as a plain string, a ``UserString`` with one text too, so a
+    guard knows a field by its name. A ``UserString`` with more to say, or that
+    fails, is given as its ``Texts``, and any other value as it is."""
+    if is_a(value, str):
+        return str.__str__(value)
+    if not is_a(value, UserString):
+        return value
+    read = texts(value)
+    if read.whole and len(read.readings) == 1:
+        return read.readings[0]
+    return read._replace(kind=type_name(value))
 
 
 def entries(value: Any, limit: int) -> list[tuple[Any, Any]] | None:
@@ -139,9 +171,11 @@ def entries(value: Any, limit: int) -> list[tuple[Any, Any]] | None:
     keys as plain strings. None when it is something else, holds more than
     *limit* items or fails when it is read. An iterator is not read: that
     would take its items from the caller."""
+    if type(value) is Held:
+        return value.found
     try:
         if is_a(value, Mapping):
-            found = [(_plain_key(key), item) for key, item in islice(value.items(), limit + 1)]
+            found = [(plain(key_value(key)), item) for key, item in islice(value.items(), limit + 1)]
         elif is_a(value, AbstractSet):
             found = [(MEMBER, item) for item in islice(value, limit + 1)]
         elif is_a(value, (Sequence, ValuesView)):

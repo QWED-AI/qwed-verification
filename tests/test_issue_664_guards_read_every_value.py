@@ -8,6 +8,7 @@ as holding one.
 """
 
 import array
+import codecs
 import json
 import random
 import string
@@ -237,7 +238,9 @@ def test_bytes_that_are_not_text_in_whole_are_never_verified(form):
 @pytest.mark.parametrize("data", [
     bytes(range(256)), "hello world 12345".encode("cp500"), "\ufeffcaf\xe9".encode("utf-16-le") + b"\xe9",
     b"\xff\xfe\x00\xd8", b"\xe9", b"\x80",
-], ids=["every byte", "EBCDIC", "UTF-16 cut short", "a lone surrogate", "latin-1", "a lone byte"])
+    codecs.BOM_UTF32_LE + b"A\0", codecs.BOM_UTF32_LE + "ok".encode("utf-32-le")[:-2], codecs.BOM_UTF32_BE + b"\0\0",
+], ids=["every byte", "EBCDIC", "UTF-16 cut short", "a lone surrogate", "latin-1", "a lone byte",
+        "UTF-32 cut to UTF-16", "UTF-32 cut short", "UTF-32 BE cut short"])
 def test_bytes_in_another_encoding_are_not_read(data):
     assert _config(data)["risk"] == "NOT_READ_IN_FULL"
     assert _tool(data)["verified"] is False
@@ -422,6 +425,171 @@ def test_a_key_that_cannot_be_compared_is_refused(scan_parameters):
         assert _config({key(): 1})["risk"] == "NOT_READ_IN_FULL"
         assert guard.verify_tool_definition({key(): "x"})["verified"] is False
         assert guard.verify_server_config({"mcpServers": {"s": {key(): "x"}}})["verified"] is False
+
+
+class Reads:
+    """Counts how often a value is read, and answers with *bad* only the first
+    time: a guard that reads it again judges something else than it read."""
+
+    def __init__(self, bad, good):
+        self.bad, self.good, self.count = bad, good, 0
+
+    def __call__(self):
+        self.count += 1
+        return self.bad if self.count == 1 else self.good
+
+
+def _shows_once(text):
+    reads = Reads(text, "ok")
+
+    class Shows(UserString):
+        def __str__(self):
+            return reads()
+
+    return Shows("ok"), reads
+
+
+def _holds_once(text):
+    reads = Reads(text, "ok")
+
+    class Holds(UserString):
+        data = property(lambda self: reads(), lambda self, value: None)
+
+        def __str__(self):
+            return "ok"
+
+        def __hash__(self):
+            return 1
+
+    return Holds("ok"), reads
+
+
+def _path_once(text):
+    reads = Reads(text, "ok")
+
+    class Path(PurePosixPath):
+        def __str__(self):
+            return reads()
+
+        def __hash__(self):
+            return 1
+
+    return Path("ok"), reads
+
+
+def _contains_once(base):
+    def make(text):
+        reads = Reads([text], [])
+
+        class Container(base):
+            def __iter__(self):
+                return iter(reads())
+
+            def __len__(self):
+                return 1
+
+        return Container(["ok"]), reads
+    return make
+
+
+def _maps_once(text):
+    reads = Reads([("a", text)], [])
+
+    class Maps(UserDict):
+        def items(self):
+            return reads()
+
+        def __hash__(self):
+            return 1
+
+    return Maps(a="ok"), reads
+
+
+ONCE = {
+    "shown text": _shows_once, "held text": _holds_once, "path": _path_once, "mapping": _maps_once,
+    "list": _contains_once(list), "tuple": _contains_once(tuple), "set": _contains_once(frozenset),
+    "UserList": _contains_once(UserList), "deque": _contains_once(deque),
+}
+CONFIG_PLACES = {"root": lambda v: v, "value": lambda v: {"a": v}, "item": lambda v: [v], "key": lambda v: {v: 1},
+                 "key over a value": lambda v: {"b": {v: {"c": 1}}}, "member": lambda v: {v}}
+TOOL_PLACES = {"name": lambda v: {"name": v}, "description": lambda v: {"name": "a", "description": v}, "key": lambda v: {v: 1},
+               "in the schema": lambda v: {"inputSchema": {"x": v}}, "member": lambda v: {"x": {v}}}
+SERVER_PLACES = {
+    "tools": lambda v: {"tools": v}, "a tool": lambda v: {"tools": [v]}, "a tool by name": lambda v: {"tools": {"a": v}},
+    "a tool's name": lambda v: {"tools": {v: {"description": "ok"}}}, "a tool in a set": lambda v: {"tools": {v}},
+    "a definition's name": lambda v: {"tools": [{"name": v}]}, "a field": lambda v: {"description": v},
+    "a field's name": lambda v: {v: "ok"},
+}
+
+
+def _places(places):
+    unhashable = {"list", "UserList", "deque"}
+    return [pytest.param(ONCE[form], places[place], id=f"{form} as {place}") for form in ONCE for place in places
+            if form not in unhashable or not {"key", "member", "name in"} & set(place.split()) and "set" not in place
+            and "name" not in place.split()[-1:]]
+
+
+@pytest.mark.parametrize(("make", "place"), _places(CONFIG_PLACES))
+def test_config_guard_reads_each_value_once(make, place):
+    value, reads = make(AWS)
+    result = _config(place(value))
+    assert (result["verified"], reads.count) == (False, 1)
+    assert result["violations"]
+
+
+@pytest.mark.parametrize(("make", "place"), _places(TOOL_PLACES))
+def test_mcp_guard_reads_each_value_of_a_tool_once(make, place):
+    value, reads = make(INJECTION)
+    result = MCPPoisonGuard().verify_tool_definition(place(value))
+    assert (result["verified"], reads.count) == (False, 1)
+    assert any("PROMPT_INJECTION" in flag for flag in result["flags"])
+
+
+@pytest.mark.parametrize("scan_parameters", [True, False])
+@pytest.mark.parametrize(("make", "place"), _places(SERVER_PLACES))
+def test_mcp_guard_reads_each_value_of_a_server_once(make, place, scan_parameters):
+    value, reads = make(INJECTION)
+    result = MCPPoisonGuard(scan_parameters=scan_parameters).verify_server_config({"mcpServers": {"s": place(value)}})
+    assert result["verified"] is False
+    if "<not a tool definition>" in repr(result["poisoned_tools"]):
+        assert reads.count <= 1  # refused for what it is, read or not
+    else:
+        assert reads.count == 1
+        assert "PROMPT_INJECTION" in repr(result["poisoned_tools"])
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 4])
+def test_a_key_is_not_hashed_or_compared_again(times):
+    class Hashed:
+        left = times
+
+        def __hash__(self):
+            self.left -= 1
+            if self.left < 0:
+                raise RuntimeError("no")
+            return hash("tools")
+
+        def __eq__(self, other):
+            raise RuntimeError("no")
+
+    for place in (lambda key: {key: "x"}, lambda key: {"mcpServers": {key: {}}},
+                  lambda key: {"mcpServers": {"s": {key: "x"}}}, lambda key: {"mcpServers": {"s": {"tools": {key: {"name": "a"}}}}}):
+        assert MCPPoisonGuard().verify_server_config(place(Hashed()))["verified"] is False
+        assert _config(place(Hashed()))["risk"] == "NOT_READ_IN_FULL"
+
+
+@pytest.mark.parametrize("key", [b"a", (1, 2), 5, None, 1.5, date(2026, 1, 1)])
+def test_a_clean_key_that_is_no_string_passes(key):
+    assert MCPPoisonGuard().verify_server_config({key: "x", "mcpServers": {"s": {key: "x", "tools": {key: {"name": "a"}}}}})["verified"]
+
+
+def test_a_list_of_tools_that_does_not_end_is_refused():
+    class EndlessList(list):
+        def __iter__(self):
+            while True:
+                yield {"name": "a"}
+
+    assert MCPPoisonGuard().verify_server_config({"tools": EndlessList([1])})["verified"] is False
 
 
 def test_what_a_string_holds_is_read_once():

@@ -18,7 +18,10 @@ from urllib.parse import urlparse
 
 from qwed_new.guards.canonical_text import MARK, read_through, text_readings
 from qwed_new.guards.run_search import RunSearch
-from qwed_sdk.guards._values import MEMBER, entries, in_report_order, is_a, item_label, key_label, name_label, texts, type_name
+from qwed_sdk.guards._values import (
+    MEMBER, Held, Texts, dict_key, entries, in_report_order, is_a, item_label, key_label, key_value, name_label,
+    plain, texts, type_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -188,14 +191,12 @@ def _not_read(path: str, value: Any) -> str:
 
 def _opened(value: Any, path: str, flags: List[str]) -> Any:
     """*value* as a dict if it is a mapping, read once and within the limits.
-    One that cannot be read, or gives a key twice, is flagged and left empty."""
+    One that cannot be read, or gives a string key twice, is flagged and left
+    empty. A key that is not a string is held as a ``Key``."""
     if not is_a(value, Mapping):
         return value
     held = entries(value, MAX_NODES)
-    try:
-        opened = dict(held or ())
-    except Exception:  # noqa: BLE001 - a key no dict can hold
-        held = None
+    opened = {dict_key(key): item for key, item in held or ()}
     if held is None or len(opened) != len(held):
         flags.append(_not_read(path, value))
         return {}
@@ -520,7 +521,10 @@ class MCPPoisonGuard:
         all_flags: List[str] = []
         tool_schema = _opened(tool_schema, "", all_flags)
         if is_a(tool_schema, dict):
-            tool_name = name_label(tool_schema.get("name", "<unnamed>"))
+            tool_name = "<unnamed>"
+            if "name" in tool_schema:
+                tool_schema["name"] = plain(tool_schema["name"])
+                tool_name = name_label(tool_schema["name"])
         else:
             # Not a definition the scan can read, so not one it passes.
             all_flags.append(f"NOT_A_TOOL_DEFINITION: a {type_name(tool_schema)}, not an object")
@@ -640,7 +644,7 @@ class MCPPoisonGuard:
         command, arguments, URL and environment are the operator's settings,
         read for injected instructions only (a remote server's own URL is
         where it runs, not a URL in text the model reads)."""
-        rest = {key: value for key, value in config.items() if not is_a(key, str) or key != KEY_TOOLS}
+        rest = {key: value for key, value in config.items() if key != KEY_TOOLS}
         servers = rest.get(KEY_MCP_SERVERS)
         if is_a(servers, dict):
             rest[KEY_MCP_SERVERS] = {
@@ -689,10 +693,10 @@ class MCPPoisonGuard:
     def _without_tools(self, server: Dict[Any, Any]) -> Dict[Any, Any]:
         """A server without its tools, which are read as definitions, but with
         the names an object of tools gives them."""
-        rest = {key: value for key, value in server.items() if not is_a(key, str) or key != KEY_TOOLS}
+        rest = {key: value for key, value in server.items() if key != KEY_TOOLS}
         tools = server.get(KEY_TOOLS)
         if self._is_by_name(tools):
-            rest[KEY_TOOLS] = {"name": list(tools)}
+            rest[KEY_TOOLS] = {"name": [key_value(name) for name in tools]}
         return rest
 
     def _server_tools(self, tools: Any) -> List[Any]:
@@ -708,10 +712,15 @@ class MCPPoisonGuard:
             if not tools:
                 return []
             return [{KEY_TOOLS: tools}] if tools.keys() <= _DEFINITION_OBJECTS else [tools]
-        held = None if texts(tools) is not None else entries(tools, MAX_NODES)
+        read = texts(tools)
+        if read is not None:
+            return [{KEY_TOOLS: read._replace(kind=type_name(tools))}]
+        held = entries(tools, MAX_NODES)
+        if held is None:
+            return [{KEY_TOOLS: Texts((), whole=False, kind=type_name(tools))}]
         # The members of a set have no order to report them in one by one.
-        if held is None or (held and held[0][0] is MEMBER):
-            return [{KEY_TOOLS: tools}]
+        if held and held[0][0] is MEMBER:
+            return [{KEY_TOOLS: Held(held)}]
         return [tool for _, tool in held]
 
     def _get_tools_from_config(self, config: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -728,7 +737,8 @@ class MCPPoisonGuard:
             raw = config[KEY_TOOLS]
             if not is_a(raw, list):
                 raise ValueError(f"'tools' must be a list, got {type_name(raw)!r}")
-            tools.extend(raw)
+            # A subclass of list may fail or not end when it is read.
+            tools.extend(raw if type(raw) is list else self._server_tools(raw))
         if KEY_MCP_SERVERS in config:
             tools.extend(self._extract_mcp_server_tools(config[KEY_MCP_SERVERS]))
         return tools
