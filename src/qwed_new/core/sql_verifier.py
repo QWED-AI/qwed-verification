@@ -36,6 +36,7 @@ from .sql_extension_operators import extension_operators
 from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, built_in_only_elsewhere
 from .sql_join_columns import natural_join_reads, unnamed_reads
 from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
+from .sql_set_operations import order_modifiers
 from .sql_star_columns import aliases_to_tables, star_reads
 from .sql_statement_bodies import nested_statements
 from .sql_work_bounds import (
@@ -1302,6 +1303,7 @@ class SQLVerifier:
 
         if tree_too_large(parsed_query, self.max_ast_nodes):
             return too_large("syntax tree nodes", self.max_ast_nodes)
+        order_modifiers(parsed_query)  # the evidence holds the tree
 
         # 2..7 Analysis — unexpected failures fail closed as execution errors.
         try:

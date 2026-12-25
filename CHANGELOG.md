@@ -10,6 +10,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **SQL: the `proof_ref` of a `UNION` with `ORDER BY` and `LIMIT` is the same
+  in every process (#863).** For a set operation (`UNION`, `INTERSECT`,
+  `EXCEPT`) followed by two or more of `ORDER BY`, `LIMIT` and `OFFSET`, it
+  followed the order of a Python set inside sqlglot, which differs from one
+  process to the next. `/verification-context/from-diagnostic` could then
+  refuse a genuine verdict after a restart or on another worker. The order is
+  fixed now, also in a CTE or a subquery. With sqlglot 30 this covers the
+  clauses it moves in Hive, Spark, T-SQL and ClickHouse too. No verdict
+  changes. No other query's `proof_ref` changes, except where the last part of
+  a set operation is `VALUES`, a `FROM` without a `SELECT`, or an `INTERSECT`,
+  and these clauses are not written in the order above.
+  - **Upgrading:** a stored `proof_ref` of such a query may not be the one it
+    has now, as it may not have been in another process before.
+
+### Changed
+
+- **SQL checks walk the query fewer times.** The checks added in 19.0.0 do
+  about half the work they did there. Their answers do not change.
+
 ## [19.0.0] - 2026-12-25
 
 A major release. It fixes one advisory found in the project's own review:
