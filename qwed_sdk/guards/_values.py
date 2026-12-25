@@ -45,18 +45,20 @@ def texts(value: Any) -> Texts | None:
         return Texts((str.__str__(value),))  # not a subclass's own __str__
     if isinstance(value, _NO_TEXT):
         return Texts(())
+    held: tuple[str, ...] = ()
     try:
         if isinstance(value, UserString):
             # A subclass can show another text than the one it holds.
-            held = (value.data,) if isinstance(value.data, str) else ()
-            return Texts(tuple(dict.fromkeys(str.__str__(text) for text in (*held, str(value)))))
+            if isinstance(value.data, str):
+                held = (str.__str__(value.data),)
+            return Texts(tuple(dict.fromkeys((*held, str.__str__(str(value))))))
         if isinstance(value, PurePath):
             return Texts((str(value),))
         if isinstance(value, _BYTES):
             return _bytes_texts(memoryview(value).tobytes())
     except Exception:  # noqa: BLE001
-        # It fails when it is read.
-        return Texts((), whole=False)
+        # It fails when it is read: what it holds is still searched.
+        return Texts(held, whole=False)
     return None
 
 
@@ -90,9 +92,19 @@ def key_label(key: Any, index: int) -> str:
     a secret or fail."""
     if isinstance(key, str):
         return str.__str__(key)
-    if key is None or type(key) in (bool, float) or (type(key) is int and key.bit_length() <= 64):
-        return str(key)
-    return f"<key {index}>"
+    return str(key) if _is_short(key) else f"<key {index}>"
+
+
+def _is_short(value: Any) -> bool:
+    return value is None or type(value) in (bool, float) or (type(value) is int and value.bit_length() <= 64)
+
+
+def name_label(name: Any) -> Any:
+    """How a report names a thing whose *name* may be any value: the name if
+    it is a string or a short number. ``str`` of another value may fail or not
+    end."""
+    plain = _plain_key(name)
+    return plain if isinstance(plain, str) or _is_short(plain) else "<name is not a string>"
 
 
 def _plain_key(key: Any) -> Any:
@@ -102,7 +114,7 @@ def _plain_key(key: Any) -> Any:
     if isinstance(key, str):
         return str.__str__(key)
     read = texts(key) if isinstance(key, UserString) else None
-    return read.readings[0] if read is not None and len(read.readings) == 1 else key
+    return read.readings[0] if read is not None and read.whole and len(read.readings) == 1 else key
 
 
 def entries(value: Any, limit: int) -> list[tuple[Any, Any]] | None:

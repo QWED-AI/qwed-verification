@@ -177,9 +177,12 @@ NOT_READ = {
     "object as a key": lambda s: {Slots(s): 1},
     "mapping that fails": lambda s: Fails(u=s),
     "released memoryview": _released,
-    "UserString that fails": FailingString,
     "path that fails": lambda s: FailingPath("a"),
-    "key that fails": lambda s: {FailingString(s): 1},
+}
+# What the string holds is searched, though it fails when it is shown.
+FAILS = {
+    "value": FailingString, "key": lambda s: {FailingString(s): 1}, "member": lambda s: {FailingString(s)},
+    "key over a value": lambda s: {FailingString("a"): s},
 }
 CLEAN = {
     "none": None, "true": True, "int": 5, "huge int": 10 ** 5000, "float": 1.5, "decimal": Decimal("1.5"),
@@ -278,6 +281,47 @@ def test_a_report_does_not_repeat_a_secret_key(key):
 def test_a_report_does_not_repeat_a_secret_class_name():
     result = _config([type(AWS, (), {})(), Settings("x")])
     assert result["unread"] == [{"path": "[0]", "type": "object"}, {"path": "[1]", "type": "Settings"}]
+
+
+def _shared():
+    value = ["x"]
+    for _ in range(60):
+        value = [value, value]
+    return value
+
+
+class FailingFormat(str):
+    def __format__(self, spec):
+        raise RuntimeError("no")
+
+    __str__ = __repr__ = __format__
+
+
+@pytest.mark.parametrize(("name", "shown", "verified"), [
+    (FailingString("x"), "<name is not a string>", False), (_shared(), "<name is not a string>", False),
+    (10 ** 5000, "<name is not a string>", True), (["x"], "<name is not a string>", True),
+    (FailingFormat("search"), "search", True), (UserString("search"), "search", True),
+    ("search", "search", True), ("", "", True), (5, 5, True), (None, None, True),
+], ids=["fails", "shared", "long number", "list", "format fails", "UserString", "string", "empty", "number", "null"])
+def test_a_tools_name_cannot_stop_the_result(name, shown, verified):
+    result = MCPPoisonGuard().verify_tool_definition({"name": name, "description": "Finds a page"})
+    assert (result["verified"], result["tool_name"]) == (verified, shown)
+    assert f"'{shown}'" in result["message"]
+    config = {"mcpServers": {"s": {"tools": [{"name": name}]}}}
+    assert MCPPoisonGuard().verify_server_config(config)["verified"] is verified
+
+
+@pytest.mark.parametrize("form", FAILS)
+def test_what_a_string_that_fails_holds_is_searched(form):
+    result = _config({"a": FAILS[form](AWS)})
+    assert (result["risk"], len(result["violations"]), len(result["unread"])) == ("PLAINTEXT_SECRET", 1, 1)
+    result = _config({"a": FAILS[form]("nothing in it")})
+    assert (result["risk"], result["violations"], len(result["unread"])) == ("NOT_READ_IN_FULL", [], 1)
+
+    flags = _tool(FAILS[form](INJECTION))["flags"]
+    assert any("PROMPT_INJECTION" in flag for flag in flags)
+    assert any("NOT_READ_IN_FULL" in flag for flag in flags)
+    assert _tool(FAILS[form]("nothing in it"))["verified"] is False
 
 
 def test_an_iterator_is_left_to_the_caller():

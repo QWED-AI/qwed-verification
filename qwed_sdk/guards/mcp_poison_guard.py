@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from qwed_new.guards.canonical_text import MARK, read_through, text_readings
 from qwed_new.guards.run_search import RunSearch
-from qwed_sdk.guards._values import entries, item_label, key_label, texts
+from qwed_sdk.guards._values import entries, item_label, key_label, name_label, texts
 
 logger = logging.getLogger(__name__)
 
@@ -517,7 +517,7 @@ class MCPPoisonGuard:
         all_flags: List[str] = []
         tool_schema = _opened(tool_schema, "", all_flags)
         if isinstance(tool_schema, dict):
-            tool_name = tool_schema.get("name", "<unnamed>")
+            tool_name = name_label(tool_schema.get("name", "<unnamed>"))
         else:
             # Not a definition the scan can read, so not one it passes.
             all_flags.append(f"NOT_A_TOOL_DEFINITION: a {type(tool_schema).__name__}, not an object")

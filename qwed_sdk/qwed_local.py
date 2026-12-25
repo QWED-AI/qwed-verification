@@ -1468,15 +1468,7 @@ Z3 code:"""
         
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
             _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Config Security Engine{QWED.RESET}")
-            if result["verified"]:
-                _status(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
-            else:
-                if result["violations"]:
-                    _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result['violations'])}{QWED.RESET}")
-                if result.get("unread"):
-                    _status(f"{QWED.ERROR}❌ NOT READ: {len(result['unread'])} part(s){QWED.RESET}")
-                for v in result.get("violations", [])[:3]:
-                    _status(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
+            self._show_config_result(result)
         
         if result["verified"]:
             value = "CLEAN"
@@ -1488,6 +1480,18 @@ Z3 code:"""
             confidence=1.0,
             evidence=result
         )
+
+    @staticmethod
+    def _show_config_result(result: Dict[str, Any]) -> None:
+        if result["verified"]:
+            _status(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
+            return
+        if result["violations"]:
+            _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result['violations'])}{QWED.RESET}")
+        if result.get("unread"):
+            _status(f"{QWED.ERROR}❌ NOT READ: {len(result['unread'])} part(s){QWED.RESET}")
+        for v in result["violations"][:3]:
+            _status(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
 
 
 # Convenience function
