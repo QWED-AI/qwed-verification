@@ -60,7 +60,7 @@ def _answer(data, schema):
     (9007199254740993, 2.0, "invalid"),
     (10**400 + 1, 5.0, "invalid"),
     # The reverse of it: refused before.
-    (9007199254740993, 3.0, "valid" if 9007199254740993 % 3 == 0 else "invalid"),
+    (9007199254740993, 3.0, "valid"),
 ])
 def test_multiple_of_is_exact(value, of, answer):
     assert _answer(value, {"type": "number", "multipleOf": of}) == answer
@@ -192,38 +192,101 @@ def test_equality_and_uniqueness_agree_with_one_spelling(left, right):
     assert values.all_different([left, right]) == (not equal)
 
 
-def test_uniqueness_of_what_json_does_not_have():
-    assert _answer([(1, 2), [1, 2]], {"type": "array", "uniqueItems": True}) == "invalid"  # written alike
-    result = _verify([bytearray(b"a"), 1], {"type": "array", "uniqueItems": True})
-    assert result.status.value == "BLOCKED"
-    with pytest.raises(TypeError):
-        values.all_different([bytearray(b"a")])
+@pytest.mark.parametrize("value", [{1}, frozenset({1}), Decimal(1), b"1", bytearray(b"1"), 1j, object(), date(2026, 1, 1)])
+def test_a_value_that_json_does_not_have_is_not_judged(value):
+    # The evidence would write a set as a list: the two are neither equal nor
+    # different here.
+    unique = {"type": "array", "uniqueItems": True}
+    for schema in ({"const": [1]}, {"enum": [[1]]}, {"enum": [value]}, {"not": {"const": [1]}}):
+        assert _answer(value, schema) == "BLOCKED"
+        assert _answer({"x": [value]}, {"not": {"const": {"x": [[1]]}}}) == "BLOCKED"
+    for items in ([value, [1]], [{"x": value}, {"x": [1]}], [[value], [[1]]]):
+        result = _verify(items, unique)
+        assert result.status.value == "BLOCKED" or [
+            issue["type"] for issue in result.developer_fields["issues"]
+        ] == ["uniqueness_validation_error"]
+
+
+def test_a_tuple_is_written_as_an_array():
+    assert _answer([(1, 2), [1, 2]], {"type": "array", "uniqueItems": True}) == "invalid"
+    assert _answer((1,), {"const": [1]}) == "valid"
+
+
+def test_a_subclass_of_a_number_is_its_number():
+    class Odd(int):
+        def __eq__(self, other):
+            return False
+
+        def __hash__(self):
+            return 7
+
+    class OddFloat(float):
+        __eq__, __hash__ = Odd.__eq__, Odd.__hash__
+
+    class Name(str):
+        pass
+
+    for one in (Odd(1), OddFloat(1.0)):
+        assert values.json_equal(one, 1) and values.json_equal(1.0, one)
+        assert not values.all_different([one, 1])
+        assert not values.json_equal(one, True)
+    assert values.json_equal(OddFloat(1e23), 10**23)
+    assert values.is_multiple(OddFloat(0.3), 0.1)
+    assert values.is_one_of(Name("a"), ["a"])
+
+
+def test_a_float_is_the_decimal_it_is_written_with():
+    # The text it came from is not known: this one is the same float as 0.3.
+    assert _answer(json.loads("0.30000000000000001"), {"multipleOf": 0.1}) == "valid"
+    assert _answer(json.loads("0.30000000000000004"), {"multipleOf": 0.1}) == "invalid"
+
+
+def _nest(depth, value=1):
+    for _ in range(depth):
+        value = [value]
+    return value
 
 
 def test_parts_that_are_shared_or_hold_themselves_end():
-    def nest(depth):
+    def shared(depth):
         value = [1]
         for _ in range(depth):
-            value = [value, value]
+            value = [value, {"a": value, "b": value}]
         return value
 
     started = time.perf_counter()
-    assert values.json_equal(nest(200), nest(200))
-    assert not values.json_equal(nest(200), nest(199))
-    assert not values.all_different([nest(200), nest(200)])
+    assert values.json_equal(shared(200), shared(200))
+    assert not values.json_equal(shared(200), shared(199))
+    assert not values.all_different([shared(200), shared(200)])
+    assert values.all_different([shared(200), shared(199)])
     first, second = [], []
     first.append(first)
     second.append(second)
     assert values.json_equal(first, second)
+    for value in (first, [[1, first]], {"a": {"b": first}}):
+        with pytest.raises(ValueError, match="holds itself"):
+            values.all_different([value])
     assert time.perf_counter() - started < 5
     assert _answer(first, {"const": second}) == "BLOCKED"  # the evidence cannot hold it
+    assert _answer([first], {"type": "array", "uniqueItems": True}) == "BLOCKED"
 
 
-def test_a_deep_value_is_not_verified():
-    deep = []
-    for _ in range(100_000):
-        deep = [deep]
-    assert _answer([deep], {"type": "array", "uniqueItems": True}) == "BLOCKED"
+def test_a_deep_value_is_read():
+    unique = {"type": "array", "uniqueItems": True}
+    assert _answer([_nest(900), _nest(901)], unique) == "valid"  # as before
+    assert _answer([_nest(900), _nest(900, 1.0)], unique) == "invalid"
+    assert _answer(_nest(900), {"const": _nest(900, True)}) == "invalid"
+    assert values.all_different([_nest(100_000), _nest(99_999)])
+    assert not values.all_different([_nest(100_000), _nest(100_000)])
+    # Deeper than the evidence can hold: not verified.
+    assert _answer([_nest(100_000)], unique) == "BLOCKED"
+
+
+def test_a_warning_in_a_branch_that_was_chosen_is_not_reported():
+    wrong = {"type": "string", "format": "date"}
+    assert _answer("2024-02-30", {"allOf": [wrong]}) == "warning"
+    for schema in ({"anyOf": [wrong]}, {"oneOf": [wrong]}):  # as before
+        assert _answer("2024-02-30", schema) == "valid"
 
 
 # -------------------------------------------------------------------- bounds
@@ -310,10 +373,13 @@ _FORMAT_CASES = {
     "uri": (
         [
             "https://qwedai.tech", "HTTP://example.com/a?b=c#d", "http://[::1]:8000/", "https://a.example/%20x",
-            "https://user@example.com",
+            "https://user@example.com", "https://user:@example.com:8000/x@y:z", "https://example.com:", "http://a?b", "http://a#b",
+            "http://10.0.0.1:80", "https://xn--e1afmkfd.example/",
         ],
         [
-            "https://", "https:///path", "https://?q", "http//example.com", "example.com", " https://example.com",
+            "https://", "https:///path", "https://?q", "https://#f", "https://user@/", "https://@", "https://@/x",
+            "https://:80", "https://user@:80/", "https://user:@?q", "https://[]/", "https://[::1", "https://::1/",
+            "https://a.example:80x/", "https://a.example:80:80", "https://a@b@c.example", "https://a.example:\uff18\uff10", "http//example.com", "example.com", " https://example.com",
             "https://example.com\n", "https://exa mple.com", "https://example.com/<a>", "https://example.com/a\\b",
             "https://ex\u0430mple.com", "https://example.com/\u200b", "",
             "mailto:a@b.co",  # a URI, but of the format only http and https are known, as before
