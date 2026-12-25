@@ -149,6 +149,17 @@ def test_qwed_local_import_fallbacks_when_optional_deps_are_missing(monkeypatch)
     assert module.Solver is None
 
 
+def test_the_evaluator_loads_without_its_libraries_and_matches_nothing(monkeypatch):
+    fake_import = _blocked_module_importer({"sympy", "qwed_new.core.safe_parser"})
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    module = _load_module("model_expression_import_fallbacks_test", "src/qwed_new/core/model_expression.py")
+
+    assert module.sympy is None
+    assert module.safe_parse_expr is None
+    assert module._math_answers_match("4", 5) is False
+
+
 def test_qwed_local_safe_eval_helpers_run_through_code_guard():
     assert model_expression._safe_eval_sympy_expr("1 + 2", {}) == 3
     assert model_expression._safe_eval_z3_expr("True", {}) is True
