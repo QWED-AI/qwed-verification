@@ -139,10 +139,15 @@ def test_public_shapes_pass_in_a_config_tree():
     assert ConfigGuard().verify_config_safety(config)["verified"] is True
 
 
-def test_a_tree_reads_no_key_but_uses_and_integrity():
-    # Keys are not scanned, as on main: only a value under "uses" or
-    # "integrity" is read with its key.
-    assert ConfigGuard().verify_config_safety({"A" * 45: "short", "x" * 41: {"y": "z"}})["verified"] is True
+def test_a_tree_reads_its_keys_as_the_text_does():
+    # A key is read alone (#664), and only a value under "uses" or "integrity"
+    # is read with its key.
+    config = {"A" * 45: "short", "x" * 41: {"y": "z"}}
+    result = ConfigGuard().verify_config_safety(config)
+    assert [(v["type"], v["path"]) for v in result["violations"]] == [
+        ("AWS_SECRET_KEY", "<key 0>"), ("AWS_SECRET_KEY", "<key 1>")]
+    assert _types(json.dumps(config)) == {"AWS_SECRET_KEY"}
+    assert ConfigGuard().verify_config_safety({f"sha256:{SHA256}": "a digest"})["verified"] is True
 
 
 @pytest.mark.parametrize("config", [

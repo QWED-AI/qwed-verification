@@ -1458,7 +1458,8 @@ Z3 code:"""
             config_data: Dict, list, or string to scan for secrets.
         
         Returns:
-            VerificationResult with verified=False if secrets found.
+            VerificationResult with verified=False if secrets are found, or
+            if a part of the configuration could not be read.
         """
         from .guards.config_guard import ConfigGuard
         
@@ -1467,19 +1468,30 @@ Z3 code:"""
         
         if HAS_COLOR and os.getenv("QWED_QUIET") != "1":
             _status(f"\n{QWED.BRAND}🔬 QWED Verification{QWED.RESET} {QWED.INFO}| Config Security Engine{QWED.RESET}")
-            if result["verified"]:
-                _status(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
-            else:
-                _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result.get('violations', []))}{QWED.RESET}")
-                for v in result.get("violations", [])[:3]:
-                    _status(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
+            self._show_config_result(result)
         
+        if result["verified"]:
+            value = "CLEAN"
+        else:
+            value = "SECRETS_DETECTED" if result["violations"] else "NOT_READ"
         return VerificationResult(
             verified=result["verified"],
-            value="CLEAN" if result["verified"] else "SECRETS_DETECTED",
+            value=value,
             confidence=1.0,
             evidence=result
         )
+
+    @staticmethod
+    def _show_config_result(result: Dict[str, Any]) -> None:
+        if result["verified"]:
+            _status(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
+            return
+        if result["violations"]:
+            _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result['violations'])}{QWED.RESET}")
+        if result.get("unread"):
+            _status(f"{QWED.ERROR}❌ NOT READ: {len(result['unread'])} part(s){QWED.RESET}")
+        for v in result["violations"][:3]:
+            _status(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
 
 
 # Convenience function
