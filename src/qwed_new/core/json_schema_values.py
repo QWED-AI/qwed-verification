@@ -67,7 +67,8 @@ _KINDS: Mapping[type, str] = {
 }
 _SETS = (set, frozenset)
 _PLAIN_SCALARS = frozenset({str, int, float, bool, type(None)})
-_PLAIN_CONTAINERS = frozenset({dict, list})
+# How to list the parts of each, and the type of their places.
+_PLAIN_CONTAINERS: Mapping[type, Tuple[Callable[[Any], Any], type]] = {dict: (dict.items, str), list: (enumerate, int)}
 _CONTAINERS = frozenset({"array", "object"})
 
 
@@ -83,72 +84,89 @@ def _kind(value: Any) -> str:
     raise TypeError(f"not a JSON value: {type(value).__name__}")
 
 
-def _is_plain(value: Any) -> bool:
-    """Whether *value* is made of plain dicts with string names, lists,
-    strings, numbers, booleans and None, and of no subclass of them."""
-    pending, seen = [[value]], set()
+def _copy_if_plain(value: Any) -> Optional[List[Any]]:
+    """A list that holds a copy of *value*, if that is made of plain dicts with
+    string names, lists, strings, numbers, booleans and None, as parsed JSON
+    is. None if there is anything else in it, also a subclass of those."""
+    result = [value]
+    pending: List[Any] = [result]
+    copies: Dict[int, Any] = {}
+    originals = []  # so that no id is used again
     for node in pending:  # which grows as containers are found
-        if type(node) is dict:
-            for name in node:
-                if type(name) is not str:
-                    return False
-            node = node.values()
-        for part in node:
-            if type(part) not in _PLAIN_SCALARS:
-                if type(part) not in _PLAIN_CONTAINERS:
-                    return False
-                if id(part) not in seen:
-                    seen.add(id(part))
-                    pending.append(part)
-    return True
+        items, place_type = _PLAIN_CONTAINERS[type(node)]
+        for place, part in items(node):
+            if type(part) in _PLAIN_SCALARS and type(place) is place_type:
+                continue
+            if type(part) not in _PLAIN_CONTAINERS or type(place) is not place_type:
+                return None
+            if id(part) not in copies:
+                copies[id(part)] = part.copy()
+                originals.append(part)
+                pending.append(copies[id(part)])
+            node[place] = copies[id(part)]
+    return result
 
 
 def as_json(value: Any) -> Any:
-    """*value* in plain dicts, lists, strings and numbers: itself if it is made
-    of those alone, as parsed JSON is, or else a copy. In the copy a tuple
-    becomes a list and a set a sorted list, as the evidence writes them, and a
-    subclass loses the methods it brought: it may compare, count or list its
-    items in its own way.
+    """A copy of *value* in plain dicts, lists, strings and numbers, which no
+    one else can change between a check and the evidence. A tuple becomes a
+    list and a set a sorted list, as the evidence writes them, and a subclass
+    loses the methods it brought: it may compare, count or list its items in
+    its own way.
 
     Raises TypeError for what JSON does not have, wherever it is: a Decimal, a
     date, a name that is no string. A part that is used many times is copied
     once, and one that holds itself gives a copy that does; in a set, that or
     too many sets in each other raises RecursionError."""
-    if _is_plain(value):
-        return value
-    copies: Dict[int, Any] = {}
+    plain = _copy_if_plain(value)
+    if plain is not None:
+        return plain[0]
+    copies: Dict[int, Tuple[Any, Any]] = {}
     pending: List[Tuple[Any, Any]] = []
 
     def copy(part: Any) -> Any:
         if type(part) in _PLAIN_SCALARS:
             return part
         kind = _kind(part)
-        if kind == "string":
-            return str.__str__(part)
-        if kind == "number":
-            return float.__float__(part) if isinstance(part, float) else int.__index__(part)
+        if kind not in _CONTAINERS:
+            return _plain_scalar(kind, part)
         if id(part) not in copies:
-            copies[id(part)] = [] if kind == "array" else {}
-            pending.append((part, copies[id(part)]))
-        return copies[id(part)]
+            copies[id(part)] = part, [] if kind == "array" else {}
+            pending.append(copies[id(part)])
+        return copies[id(part)][1]
 
     result = copy(value)
     while pending:
         source, target = pending.pop()
         if isinstance(source, dict):
-            for name, part in dict.items(source):
-                target[str.__str__(name)] = copy(part)  # TypeError for no string
-            if len(target) != dict.__len__(source):
-                raise TypeError("two names in an object are the same text")
-        elif isinstance(source, _SETS):
-            # Sorted by the plain members: the repr of a frozenset is in the
-            # order of this process.
-            base = set if isinstance(source, set) else frozenset
-            target.extend(sorted(map(as_json, base.__iter__(source)), key=repr))
+            _copy_object(source, target, copy)
         else:
-            base = list if isinstance(source, list) else tuple
-            target.extend(copy(part) for part in base.__iter__(source))
+            target.extend(_array_parts(source, copy))
     return result
+
+
+def _plain_scalar(kind: str, value: Any) -> Any:
+    """What a subclass of str, int or float holds, without its methods."""
+    if kind == "string":
+        return str.__str__(value)
+    return float.__float__(value) if isinstance(value, float) else int.__index__(value)
+
+
+def _copy_object(source: Any, target: Dict[str, Any], copy: Callable[[Any], Any]) -> None:
+    for name, part in dict.items(source):
+        target[str.__str__(name)] = copy(part)  # TypeError for no string
+    if len(target) != dict.__len__(source):
+        raise TypeError("two names in an object are the same text")
+
+
+def _array_parts(source: Any, copy: Callable[[Any], Any]) -> List[Any]:
+    """The copied parts of a list, tuple or set, in the evidence's order."""
+    base = next(base for base in (list, tuple, set, frozenset) if isinstance(source, base))
+    if base not in _SETS:
+        return [copy(part) for part in base.__iter__(source)]
+    # Sorted by the plain members: the repr of a frozenset is in the order of
+    # this process.
+    return sorted(map(as_json, base.__iter__(source)), key=repr)
 
 
 def json_equal(left: Any, right: Any) -> bool:

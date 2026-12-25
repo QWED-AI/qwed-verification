@@ -1466,7 +1466,7 @@ class TestEvidenceNormalization:
         real = _evidence_proof_data
         calls = []
 
-        def fail_on_ucp_evidence(evidence, plain=()):
+        def fail_on_ucp_evidence(evidence, plain):
             calls.append(evidence)
             if len(calls) == 1:
                 return real(evidence, plain)

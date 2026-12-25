@@ -416,15 +416,59 @@ def test_no_key_of_an_array_has_a_hash_known_outside_the_process():
     assert all(type(number) is str for number in numbers.values())
 
 
-def test_plain_data_is_not_copied():
-    for value in (None, 1, "a", [], {}, [1, "a", None, True, 1.5], {"a": [{"b": []}], "c": {}}):
-        assert values.as_json(value) is value
-    class Name(str):
-        pass
+@pytest.mark.parametrize("name", [1, 1.5, True, None, (1,)])
+@pytest.mark.parametrize("value", ["a", [], {}, (), {"b": [1]}])
+def test_a_name_is_checked_whatever_it_names(name, value):
+    odd = {name: value}
+    for data in (odd, [odd], {"a": 1, "b": odd}):
+        assert _answer(data, {}) == "BLOCKED"
+        assert _answer({}, {"enum": [data]}) == "BLOCKED"
 
-    for odd in ((), {1}, Name("a"), {Name("a"): 1}, _with_its_own_rules(int)(1), _with_its_own_rules(dict)(), _with_its_own_rules(list)()):
-        for value in (odd, [1, odd], {"a": 1, "b": odd}, [[{"a": [odd]}]], [[], {}, {"a": {"b": odd}}]):
-            assert values.as_json(value) is not value
+
+@pytest.mark.parametrize("odd", [None, (), {1}])
+def test_the_copy_shares_no_container_with_the_data(odd):
+    shared = {"z": [1]}
+    data = [shared, {"a": [shared, [], {}], "b": odd}, "a", 1.5, True, None]
+    copy = values.as_json(data)
+    if odd is None:
+        assert copy == data
+        assert list(copy[1]) == ["a", "b"]
+    assert copy[0] is copy[1]["a"][0]  # used twice, copied once
+    written = json.dumps(copy)
+    shared["z"].append(2)
+    shared["y"] = 1
+    data[1]["a"][1].append(3)
+    data[1]["a"][2]["x"] = 1
+    data[1]["c"] = 1
+    data.append(4)
+    assert json.dumps(copy) == written
+    itself = [1]
+    itself.append(itself)
+    copy = values.as_json(itself)
+    assert copy is not itself and copy[1] is copy
+
+
+@pytest.mark.parametrize("ucp", [False, True])
+def test_the_evidence_holds_what_was_checked_if_the_data_changes_meanwhile(ucp):
+    class Changing(SchemaVerifier):
+        def _validate_node(self, data, schema, path, *rest):
+            super()._validate_node(data, schema, path, *rest)
+            if path == "$":  # as another thread may do it
+                given["total"] = 999
+                given["items"].append(1)
+                rules["const"]["total"] = 999
+
+    def transaction():
+        return {"subtotal": 11, "total": 11, "items": []}
+
+    def check(verifier, data, schema):
+        return verifier.verify_ucp_transaction(data) if ucp else verifier.verify(data, schema)
+
+    given, rules = transaction(), {"const": transaction()}
+    result = check(Changing(), given, rules)
+    assert given["total"] == 999
+    assert result.developer_fields["is_valid"] is True
+    assert result.proof_ref == check(SchemaVerifier(), transaction(), {"const": transaction()}).proof_ref
 
 
 def test_sets_that_hold_themselves_or_are_too_deep_are_not_judged():

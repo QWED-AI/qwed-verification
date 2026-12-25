@@ -77,7 +77,8 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - A number with no fractional part is an `integer`, so 1.0 is one.
   - `enum`, `const` and `uniqueItems` tell `true` from 1 and `false` from 0,
     also inside lists and objects. `uniqueItems` finds `[0]` and `[0.0]` equal.
-  - Data and schema are read as the JSON that the evidence holds. A tuple is
+  - Data and schema are copied once, and the checks and the evidence read
+    that copy: a change made meanwhile is in neither. A tuple is
     an array, and a set is one sorted by the `repr` of its items, so `{2, 10}`
     is `[10, 2]`: `type: array` refused both, and `maxItems` and `uniqueItems`
     did not look at them. An array whose items
