@@ -458,8 +458,7 @@ def _holds_once(text):
         def __str__(self):
             return "ok"
 
-        def __hash__(self):
-            return 1
+        __eq__, __hash__ = object.__eq__, object.__hash__  # neither reads the value
 
     return Holds("ok"), reads
 
@@ -471,8 +470,7 @@ def _path_once(text):
         def __str__(self):
             return reads()
 
-        def __hash__(self):
-            return 1
+        __eq__, __hash__ = object.__eq__, object.__hash__  # neither reads the value
 
     return Path("ok"), reads
 
@@ -499,8 +497,7 @@ def _maps_once(text):
         def items(self):
             return reads()
 
-        def __hash__(self):
-            return 1
+        __eq__, __hash__ = object.__eq__, object.__hash__  # neither reads the value
 
     return Maps(a="ok"), reads
 
@@ -558,24 +555,28 @@ def test_mcp_guard_reads_each_value_of_a_server_once(make, place, scan_parameter
         assert "PROMPT_INJECTION" in repr(result["poisoned_tools"])
 
 
-@pytest.mark.parametrize("times", [1, 2, 3, 4])
-def test_a_key_is_not_hashed_or_compared_again(times):
-    class Hashed:
-        left = times
+@pytest.mark.parametrize("place", [
+    lambda key: {key: "x"}, lambda key: {"mcpServers": {key: {}}}, lambda key: {"mcpServers": {"s": {key: "x"}}},
+    lambda key: {"mcpServers": {"s": {"tools": {key: {"name": "a"}}}}},
+], ids=["config", "servers", "server", "tools"])
+@pytest.mark.parametrize("check", [MCPPoisonGuard().verify_server_config, MCPPoisonGuard().verify_tool_definition, _config],
+                         ids=["server", "tool", "config guard"])
+def test_a_key_is_not_hashed_or_compared_again(check, place):
+    calls = []
 
+    class Key:
         def __hash__(self):
-            self.left -= 1
-            if self.left < 0:
-                raise RuntimeError("no")
+            calls.append("hash")
             return hash("tools")
 
         def __eq__(self, other):
-            raise RuntimeError("no")
+            calls.append("eq")
+            return self is other
 
-    for place in (lambda key: {key: "x"}, lambda key: {"mcpServers": {key: {}}},
-                  lambda key: {"mcpServers": {"s": {key: "x"}}}, lambda key: {"mcpServers": {"s": {"tools": {key: {"name": "a"}}}}}):
-        assert MCPPoisonGuard().verify_server_config(place(Hashed()))["verified"] is False
-        assert _config(place(Hashed()))["risk"] == "NOT_READ_IN_FULL"
+    value = place(Key())
+    calls.clear()  # the dict above has hashed it
+    assert check(value)["verified"] is False
+    assert calls == []
 
 
 @pytest.mark.parametrize("key", [b"a", (1, 2), 5, None, 1.5, date(2026, 1, 1)])
