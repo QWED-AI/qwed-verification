@@ -192,130 +192,166 @@ def test_equality_and_uniqueness_agree_with_one_spelling(left, right):
     assert values.all_different([left, right]) == (not equal)
 
 
-_NOT_JSON = [{1}, frozenset({1}), Decimal(1), b"1", bytearray(b"1"), 1j, object(), date(2026, 1, 1)]
-
-
-# The evidence would write a set as a list: the two are neither equal nor
-# different here.
-@pytest.mark.parametrize("value", _NOT_JSON)
-def test_a_value_that_json_does_not_have_is_not_compared(value):
-    for schema in ({"const": [1]}, {"enum": [[1]]}, {"enum": [value]}, {"not": {"const": [1]}}):
-        assert _answer(value, schema) == "BLOCKED"
-    assert _answer({"x": [value]}, {"not": {"const": {"x": [[1]]}}}) == "BLOCKED"
+_NOT_JSON = [Decimal(1), b"1", bytearray(b"1"), 1j, object(), date(2026, 1, 1)]
 
 
 @pytest.mark.parametrize("value", _NOT_JSON)
-def test_a_value_that_json_does_not_have_is_not_taken_as_unique(value):
-    for items in ([value, [1]], [{"x": value}, {"x": [1]}], [[value], [[1]]]):
-        with pytest.raises(TypeError, match="not a JSON value"):
-            values.all_different(items)
-        result = _verify(items, {"type": "array", "uniqueItems": True})
-        if isinstance(value, (set, frozenset)):
-            assert result.status.value == "VERIFIED"
-            assert result.developer_fields["is_valid"] is False
-            assert [issue["type"] for issue in result.developer_fields["issues"]] == ["uniqueness_validation_error"]
-        else:  # nor can the evidence hold it
-            assert result.status.value == "BLOCKED"
-
-
-def test_a_tuple_is_written_as_an_array():
-    assert _answer([(1, 2), [1, 2]], {"type": "array", "uniqueItems": True}) == "invalid"
-    assert _answer((1,), {"const": [1]}) == "valid"
-
-
-def test_a_subclass_of_a_number_is_its_number():
-    class Odd(int):
-        def __eq__(self, other):
-            return False
-
-        def __hash__(self):
-            return 7
-
-    class OddFloat(float):
-        __eq__, __hash__ = Odd.__eq__, Odd.__hash__
-
-    for one in (Odd(1), OddFloat(1.0)):
-        assert values.json_equal(one, 1)
-        assert values.json_equal(1.0, one)
-        assert not values.all_different([one, 1])
-        assert not values.json_equal(one, True)
-    assert values.json_equal(OddFloat(1e23), 10**23)
-    assert values.is_multiple(OddFloat(0.3), 0.1)
-
-
-def _with_its_own_rules(base):
-    """A subclass of a number that calls itself a multiple of all, a whole
-    number, and equal to and inside every bound."""
-    never = dict.fromkeys(("__lt__", "__le__", "__gt__", "__ge__"), lambda self, other: False)
-    zero = dict.fromkeys(("__mod__", "__rmod__"), lambda self, other: 0)
-    return type("Own", (base,), {
-        **never, **zero, "__eq__": lambda self, other: True, "__hash__": base.__hash__,
-        "__repr__": lambda self: "9.0", "is_integer": lambda self: True,
-    })
-
-
-@pytest.mark.parametrize("number, schema", [
-    (7, {"multipleOf": 3}), (1.6, {"multipleOf": 0.5}), (1.5, {"type": "integer"}),
-    (7, {"maximum": 3}), (7.5, {"maximum": 7}), (7, {"exclusiveMaximum": 7}),
-    (0.5, {"minimum": 1}), (1, {"minimum": 1.5}), (1.0, {"exclusiveMinimum": 1}),
-    (1.5, {"enum": [2.5]}), (7, {"const": 9}),
-])
-def test_no_keyword_uses_the_rules_of_a_subclass(number, schema):
-    own = _with_its_own_rules(type(number))(number)
-    assert _answer(number, schema) == "invalid"
-    assert _answer(own, schema) == "invalid"
-    [(name, bound)] = schema.items()
-    if name not in ("type", "enum"):
-        # As a number of the schema it is read the same way, or not taken.
-        own_bound = _with_its_own_rules(type(bound))(bound)
-        assert _answer(number, {name: own_bound}) in ("invalid", "BLOCKED")
-    if name == "multipleOf":
-        assert not values.is_multiple(number, own_bound)
-
-
-def test_a_subclass_of_a_string_is_its_text():
-    class Any(str):
-        def __eq__(self, other):
-            return True
-
-        __hash__ = str.__hash__
-
-    class Never(str):
-        def __eq__(self, other):
-            return False
-
-        def __hash__(self):
-            return 7
-
+def test_what_json_does_not_have_is_not_judged(value):
     unique = {"type": "array", "uniqueItems": True}
-    for schema in ({"enum": [Any("x")]}, {"const": Any("x")}, {"enum": ["y", Any("x")]}):
-        assert _answer("other", schema) == "invalid"
-        assert _answer("x", schema) == "valid"
-    assert _answer(Any("x"), {"enum": ["other"]}) == "invalid"
-    assert _answer([Any("x")], {"const": ["other"]}) == "invalid"
-    assert _answer({Any("x"): 1}, {"const": {"other": 1}}) == "invalid"
-    assert _answer(Never("x"), {"enum": ["x"]}) == "valid"
-    assert _answer({Never("x"): 1}, {"const": {"x": 1}}) == "valid"
-    assert _answer([Never("x"), "x"], unique) == "invalid"
-    assert _answer([{Never("x"): 1}, {"x": 1}], unique) == "invalid"
-
-
-def test_enum_reads_each_value_until_one_is_equal():
-    assert _answer("a", {"enum": ["a", {1}]}) == "valid"
-    assert _answer("a", {"enum": [{1}]}) == "BLOCKED"
-    assert _answer("a", {"enum": [{1}, "a"]}) == "BLOCKED"
+    for data in (value, [value], {"a": value, "b": 0}, {"b": 0, "a": value}, [[{"x": (value,)}]]):
+        for schema in (
+            {}, {"type": "array"}, {"const": [1]}, {"enum": [1, [1]]}, unique, {"maxItems": 0},
+            {"not": {"const": {"a": [1], "b": 1}}}, {"not": unique}, {"not": {"type": "array"}},
+        ):
+            assert _answer(data, schema) == "BLOCKED"
+    for schema in ({"const": value}, {"enum": ["a", value]}, {"not": {"const": {"x": value}}}):
+        assert _answer("a", schema) == "BLOCKED"
+    with pytest.raises(TypeError, match="not a JSON value"):
+        values.as_json([{"x": value}])
 
 
 def test_a_name_that_is_no_string_is_not_judged():
     # The evidence would write 1 and "1" the same.
-    unique = {"type": "array", "uniqueItems": True}
-    for items in ([{1: "a"}, {"1": "a"}], [{True: 1}, {1: 1}], [{None: 1}, {"null": 1}]):
-        assert _answer(items, unique) == "BLOCKED"
-        assert _answer(items[0], {"not": {"const": items[1]}}) == "BLOCKED"
-        with pytest.raises(TypeError):
-            values.all_different(items)
-        with pytest.raises(TypeError):
-            values.json_equal(*items)
+    for value in ({1: "a"}, {True: 1}, {None: 1}, {1.5: 1}, {(1,): 1}, {b"a": 1}):
+        for data in (value, [value], {"a": [value]}):
+            assert _answer(data, {}) == "BLOCKED"
+            assert _answer(data, {"not": {"const": 1}}) == "BLOCKED"
+            assert _answer(1, {"not": {"const": data}}) == "BLOCKED"
+
+
+def test_a_set_is_the_sorted_array_that_the_evidence_writes():
+    names = frozenset(f"n{i}" for i in range(20))
+    for schema, one, two in [
+        ({"type": "array"}, {2, 1}, frozenset()),
+        ({"not": {"uniqueItems": True}}, None, [frozenset({1})]),
+        ({"const": [1, 2]}, {2, 1}, {1, 3}),
+        ({"not": {"const": {"a": [1], "b": 1}}}, {"a": {1}, "b": 0}, {"a": {1}, "b": 1}),
+        ({"uniqueItems": True}, [{1}, [2]], [{1}, [1]]),
+        ({"uniqueItems": True}, [{"x": frozenset({1})}, {"x": [2]}], [{"x": frozenset({1})}, {"x": [1]}]),
+        ({"maxItems": 2}, {1, 2}, {1, 2, 3}),
+        ({"const": [sorted(names)]}, {names}, {names | {"z"}}),
+        ({"prefixItems": [{"const": [1, 2]}]}, {(1, 2)}, {(1, 3)}),
+    ]:
+        if one is not None:
+            assert _answer(one, schema) == "valid"
+        assert _answer(two, schema) == ("valid" if two == frozenset() else "invalid")
+    assert _verify({2, 1, 3}, {}).proof_ref == _verify([1, 2, 3], {}).proof_ref
+    assert values.as_json({(2, "b"), (1, names)}) == [[1, sorted(names)], [2, "b"]]
+
+
+def test_a_tuple_is_the_array_that_the_evidence_writes():
+    for schema, one, two in [
+        ({"type": "array", "uniqueItems": True}, (1, 1), (1, 2)),
+        ({"const": [1, 1], "uniqueItems": True}, (1, 1), None),
+        ({"maxItems": 1}, (1, 1), (1,)),
+        ({"items": {"type": "integer"}}, (1, "a"), (1, 2)),
+        ({"properties": {"x": {"type": "array", "minItems": 1}}}, {"x": ()}, {"x": (1,)}),
+        ({"not": {"type": "array"}}, (1,), None),
+    ]:
+        assert _answer(one, schema) == "invalid"
+        if two is not None:
+            assert _answer(two, schema) == "valid"
+        for data in (one, two):
+            assert _verify(data, schema).proof_ref == _verify(json.loads(json.dumps(data)), schema).proof_ref
+    assert _answer([(1, 2), [1, 2]], {"uniqueItems": True}) == "invalid"
+    assert _answer([1], {"const": (1,)}) == "valid"
+
+
+def _with_its_own_rules(base):
+    """A subclass that calls itself equal to all, inside every bound, a
+    multiple of all and a whole number, and that shows no items."""
+    no, yes = (lambda self, *other: False), (lambda self, *other: True)
+    own = dict.fromkeys(("__lt__", "__le__", "__gt__", "__ge__"), no)
+    own |= {"__eq__": yes, "__ne__": no, "__hash__": lambda self: 7, "__repr__": lambda self: "9.0", "__str__": lambda self: "9"}
+    if base in (int, float):
+        own |= dict.fromkeys(("__mod__", "__rmod__"), lambda self, other: 0) | {"is_integer": yes}
+    else:
+        own |= {"__len__": lambda self: 1, "__iter__": lambda self: iter(()), "__contains__": yes}
+    if base is dict:
+        own |= dict.fromkeys(("items", "keys", "values"), lambda self: iter(())) | {"get": lambda self, *name: None}
+    return type("Own", (base,), own)
+
+
+class _Name(str):
+    """A name that is equal to no other, itself included."""
+
+    def __eq__(self, other):
+        return False
+
+    def __hash__(self):
+        return 7
+
+
+def _own(value):
+    """*value* with each number, text, list and dict in such a subclass."""
+    if isinstance(value, dict):
+        return _with_its_own_rules(dict)({_Name(name): _own(part) for name, part in value.items()})
+    if isinstance(value, list):
+        return _with_its_own_rules(list)([_own(part) for part in value])
+    return value if value is None or isinstance(value, bool) else _with_its_own_rules(type(value))(value)
+
+
+@pytest.mark.parametrize("data, schema", [
+    (7, {"multipleOf": 3}), (1.6, {"multipleOf": 0.5}), (1.5, {"type": "integer"}),
+    (7, {"maximum": 3}), (7.5, {"maximum": 7}), (7, {"exclusiveMaximum": 7}),
+    (0.5, {"minimum": 1}), (1, {"minimum": 1.5}), (1.0, {"exclusiveMinimum": 1}),
+    (1.5, {"enum": [2.5]}), (7, {"const": 9}), ("x", {"enum": ["y", "z"]}), ("x", {"const": "y"}),
+    ("abc", {"maxLength": 2}), ("abc", {"pattern": "^b"}), (["x"], {"const": ["y"]}), ({"x": 1}, {"const": {"y": 1}}),
+    ([1, 2, 3], {"maxItems": 2}), (["x", "x"], {"uniqueItems": True}), ([{"x": 1}, {"x": 1.0}], {"uniqueItems": True}),
+    ({"x": "a"}, {"properties": {"x": {"type": "integer"}}}), ({"x": 1}, {"required": ["y"]}), ([1, "a"], {"items": {"type": "integer"}}),
+])
+def test_no_check_uses_the_rules_of_a_subclass(data, schema):
+    assert _answer(data, schema) == "invalid"
+    assert _answer(_own(data), schema) == "invalid"
+    assert _verify(_own(data), schema).proof_ref == _verify(data, schema).proof_ref
+    own_schema = {name: _own(value) for name, value in schema.items()}
+    assert _answer(data, own_schema) in ("invalid", "BLOCKED")
+
+
+@given(_JSON)
+@settings(max_examples=200, deadline=None)
+def test_a_plain_copy_is_written_the_same(value):
+    for one in (value, _own(value)):
+        plain = values.as_json(one)
+        assert json.dumps(plain, sort_keys=True) == json.dumps(value, sort_keys=True)
+        assert values.json_equal(plain, value)
+        pending = [plain]
+        while pending:
+            part = pending.pop()
+            assert type(part) in (dict, list, str, int, float, bool, type(None))
+            pending.extend(part.values() if type(part) is dict else part if type(part) is list else ())
+
+
+@pytest.mark.parametrize("base", [list, tuple, set, frozenset])
+def test_a_subclass_of_an_array_does_not_hide_its_items(base):
+    own = _with_its_own_rules(base)((2, 1))
+    assert _answer(own, {"items": {"type": "string"}}) == "invalid"
+    assert _verify(own, {}).proof_ref == _verify(base((2, 1)), {}).proof_ref
+
+
+def test_two_objects_with_other_values_are_different():
+    class Once(dict):
+        def values(self):
+            return iter(super().values())
+
+    assert _answer([Once(x=1), Once(x=2)], {"uniqueItems": True}) == "valid"
+    assert _answer([Once(x=1), Once(x=1.0)], {"uniqueItems": True}) == "invalid"
+
+
+def test_names_that_are_the_same_text_are_not_judged():
+    assert _answer({_Name("x"): 1}, {"const": {"x": 1}}) == "valid"
+    assert _answer({_Name("x"): 1, "x": 2}, {}) == "BLOCKED"
+
+
+def test_the_verdict_holds_the_data_it_checked():
+    class Changing(dict):
+        def items(self):
+            self["x"] = 2
+            return super().items()
+
+    result = _verify(Changing(x=1), {"const": {"x": 1}})
+    assert result.developer_fields["is_valid"] is True
+    assert result.proof_ref == _verify({"x": 1}, {"const": {"x": 1}}).proof_ref
 
 
 def test_a_float_is_the_decimal_it_is_written_with():
@@ -376,8 +412,8 @@ def test_a_warning_in_a_branch_that_was_chosen_is_not_reported():
 
 @pytest.mark.parametrize("text", [
     "a" * 200_000 + " ", "a:" * 100_000 + " ", "a@" * 100_000, "a:" * 100_000 + "@", "[" + ":" * 200_000 + "]",
-    "[v1." + "a" * 200_000, "a/" + "b" * 200_000 + " ",
-], ids=["host", "colons", "ats", "user", "ipv6", "later", "path"])
+    "[v1." + "a" * 200_000, "a/" + "b" * 200_000 + " ", "%41" * 70_000 + "%", "a/" + "%41" * 70_000 + "%",
+], ids=["host", "colons", "ats", "user", "ipv6", "later", "path", "encoded", "encoded-path"])
 def test_a_long_uri_is_read_once(text):
     started = time.perf_counter()
     assert values.has_format(f"https://{text}", "uri") is False
@@ -467,13 +503,14 @@ _FORMAT_CASES = {
     ),
     "uri": (
         [
-            "https://qwedai.tech", "HTTP://example.com/a?b=c#d", "http://[::1]:8000/", "https://a.example/%20x",
+            "https://qwedai.tech", "HTTP://example.com/a?b=c#d", "http://[::1]:8000/", "https://a.example/%20x", "https://a%41.example/%C3%A9?q=%23#%5b", "https://us%40er@a.example", "https://a.example/a:@/?b/?#c/?",
             "https://user@example.com", "https://user:@example.com:8000/x@y:z", "https://example.com:", "http://a?b", "http://a#b",
             "https://[v1.a]/", "https://[vF.a:b]:80", "https://[::ffff:1.2.3.4]", "https://user@[2001:db8::1]:80/x",
             "http://10.0.0.1:80", "https://xn--e1afmkfd.example/",
         ],
         [
-            "https://", "https:///path", "https://?q", "https://#f", "https://user@/", "https://@", "https://@/x",
+            "https://%/", "https://a%4.example", "https://a.example/%GG", "https://a.example/100%", "https://a.example/?%2", "https://a.example/#%",
+            "https://u%@a.example", "https://a.example/#b#c", "https://a.example/?a[]=1", "https://", "https:///path", "https://?q", "https://#f", "https://user@/", "https://@", "https://@/x",
             "https://:80", "https://user@:80/", "https://user:@?q", "https://[]/", "https://[:]/", "https://[1.2.3.4]/", "https://[1::2::3]/", "https://[12345::]/",
             "https://[v1.]/", "https://[v.a]/", "https://[vg.a]/", "https://[1.a]/", "https://[::1%25eth0]/", "https://[v1.a", "https://[::1", "https://::1/",
             "https://a.example:80x/", "https://a.example:80:80", "https://a@b@c.example", "https://a.example:\uff18\uff10", "http//example.com", "example.com", " https://example.com",

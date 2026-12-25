@@ -77,14 +77,20 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   - A number with no fractional part is an `integer`, so 1.0 is one.
   - `enum`, `const` and `uniqueItems` tell `true` from 1 and `false` from 0,
     also inside lists and objects. `uniqueItems` finds `[0]` and `[0.0]` equal.
-    A Python value that JSON does not have, such as a set, is not judged by
-    these keywords: the result is `BLOCKED`, or an error for `uniqueItems`.
+  - Data and schema are read as the JSON that the evidence holds. A tuple is
+    an array, and a set is a sorted one: `type: array` refused both, and
+    `maxItems` and `uniqueItems` did not look at them. An array whose items
+    could not be compared got a `uniqueness_validation_error`, which made
+    `not: {uniqueItems: true}` valid. It is `BLOCKED` now, or compared if it
+    holds sets. A subclass of a Python type is read as that type.
   - The formats `date` and `date-time` check the calendar, the time and the
     zone (RFC 3339), and `ipv4` the range of each part. `email`, `uuid` and
     `ipv4` no longer take a last newline, nor `ipv4` digits of other scripts,
-    and `uri` needs a host. A format is still advisory: a wrong one is a
-    `WARNING`, and the data stays valid. As before, a warning is not reported
-    from a branch of `anyOf` or `oneOf` that the data matches.
+    and `uri` is read by RFC 3986, for `http` and `https`: it needs a host,
+    and a space, `[`, or a `%` that starts no `%20` or the like is not taken.
+    A format is still advisory: a wrong one is a `WARNING`, and the data stays
+    valid. As before, a warning is not reported from a branch of `anyOf` or
+    `oneOf` that the data matches.
   - **Upgrading:** data with 1.0 where the schema says `integer` is valid now,
     and so is no longer a match for `not: {type: integer}`. Data with 1 where
     `enum` or `const` says `true` (or 0 for `false`, and the reverse) is not

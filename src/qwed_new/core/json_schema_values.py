@@ -10,8 +10,9 @@ A float is read as the decimal that Python writes for it, in JSON and in the
 evidence: 0.3 is three tenths, and 1e23 is 10**23. The text it was parsed from
 is not known here, so 0.30000000000000001, which is the same float, is 0.3.
 
-A value that JSON does not have (a set, a Decimal) is refused with TypeError:
-the evidence would write a set as a list, and the two are not equal here.
+``as_json`` turns Python data into what the evidence will hold of it, so that
+the check and the evidence read the same thing. The other functions take what
+it returns.
 """
 
 import re
@@ -32,26 +33,17 @@ def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _plain(number: int | float) -> int | float:
-    """*number* as an int or a float itself: a subclass may compare, hash and
-    count in its own way."""
-    if type(number) in (int, float):
-        return number
-    return float.__float__(number) if isinstance(number, float) else int.__index__(number)
-
-
 def is_integer(value: Any) -> bool:
     """A JSON Schema integer: a number with no fractional part, so 1.0 is
     one. A bool is not a number."""
     if isinstance(value, float):
-        return _plain(value).is_integer()
+        return value.is_integer()
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def comparable(number: int | float) -> int | float:
     """*number* in a form that Python compares and hashes by the value it is
     written with, also with a number of the other type."""
-    number = _plain(number)
     if isinstance(number, float) and abs(number) >= _FLOAT_SPELLS_ITSELF_BELOW and isfinite(number):
         return int(Decimal(repr(number)))
     return number
@@ -63,7 +55,6 @@ def is_multiple(value: int | float, of: int | float) -> bool:
 
 
 def _fraction(number: int | float) -> int | Fraction:
-    number = _plain(number)
     return Fraction(repr(number)) if isinstance(number, float) else number
 
 
@@ -72,14 +63,15 @@ def _fraction(number: int | float) -> int | Fraction:
 
 _KINDS: Mapping[type, str] = {
     bool: "boolean", int: "number", float: "number", str: "string", list: "array", tuple: "array", dict: "object",
-    type(None): "null",
+    type(None): "null", set: "array", frozenset: "array",
 }
+_SETS = (set, frozenset)
 _CONTAINERS = frozenset({"array", "object"})
 
 
 def _kind(value: Any) -> str:
-    """The JSON type of *value*, with one kind for all numbers. A tuple is
-    written as an array."""
+    """The JSON type of *value*, with one kind for all numbers. A tuple
+    and a set are written as an array."""
     kind = _KINDS.get(type(value))
     if kind is not None:
         return kind
@@ -87,6 +79,50 @@ def _kind(value: Any) -> str:
         if isinstance(value, base):
             return name
     raise TypeError(f"not a JSON value: {type(value).__name__}")
+
+
+def as_json(value: Any) -> Any:
+    """A copy of *value* in plain dicts, lists, strings and numbers. A tuple
+    becomes a list and a set a sorted list, as the evidence writes them, and a
+    subclass loses the methods it brought: it may compare, count or list its
+    items in its own way.
+
+    Raises TypeError for what JSON does not have, wherever it is: a Decimal, a
+    date, a name that is no string. A part that is used many times is copied
+    once, and one that holds itself gives a copy that does."""
+    copies: Dict[int, Any] = {}
+    pending: List[Tuple[Any, Any]] = []
+
+    def copy(part: Any) -> Any:
+        if part is None or type(part) in (str, int, float, bool):
+            return part
+        kind = _kind(part)
+        if kind == "string":
+            return str.__str__(part)
+        if kind == "number":
+            return float.__float__(part) if isinstance(part, float) else int.__index__(part)
+        if id(part) not in copies:
+            copies[id(part)] = [] if kind == "array" else {}
+            pending.append((part, copies[id(part)]))
+        return copies[id(part)]
+
+    result = copy(value)
+    while pending:
+        source, target = pending.pop()
+        if isinstance(source, dict):
+            for name, part in dict.items(source):
+                target[str.__str__(name)] = copy(part)  # TypeError for no string
+            if len(target) != dict.__len__(source):
+                raise TypeError("two names in an object are the same text")
+        elif isinstance(source, _SETS):
+            # Sorted by the plain members: the repr of a frozenset is in the
+            # order of this process.
+            base = set if isinstance(source, set) else frozenset
+            target.extend(sorted(map(as_json, base.__iter__(source)), key=repr))
+        else:
+            base = list if isinstance(source, list) else tuple
+            target.extend(copy(part) for part in base.__iter__(source))
+    return result
 
 
 def json_equal(left: Any, right: Any) -> bool:
@@ -117,15 +153,7 @@ def json_equal(left: Any, right: Any) -> bool:
 
 def _scalar(kind: str, value: Any) -> Any:
     """*value* in a form that Python compares and hashes as JSON does."""
-    if kind == "number":
-        return comparable(value)
-    return _text(value) if kind == "string" else value
-
-
-def _text(value: str) -> str:
-    """*value* as a plain string: a subclass may compare in its own way.
-    Raises TypeError for a name in an object that is no string."""
-    return value if type(value) is str else str.__str__(value)
+    return comparable(value) if kind == "number" else value
 
 
 def _parts(kind: str, a: Any, b: Any) -> Optional[Iterable[Tuple[Any, Any]]]:
@@ -135,7 +163,6 @@ def _parts(kind: str, a: Any, b: Any) -> Optional[Iterable[Tuple[Any, Any]]]:
         return None
     if kind == "array":
         return zip(a, b)
-    a, b = ({_text(name): part for name, part in value.items()} for value in (a, b))
     return [(a[name], b[name]) for name in a] if a.keys() == b.keys() else None
 
 
@@ -187,7 +214,7 @@ def _number_containers(root: Any, numbers: Dict[int, int], contents: Dict[Hashab
             pending.extend(inner)
             continue
         keys = [_key(part, numbers) for part in parts]
-        content: Hashable = tuple(keys) if is_array else frozenset(zip(map(_text, value), keys))
+        content: Hashable = tuple(keys) if is_array else frozenset(zip(value, keys))
         numbers[id(value)] = contents.setdefault(content, len(contents))
 
 
@@ -197,15 +224,17 @@ def _number_containers(root: Any, numbers: Dict[int, int], contents: Dict[Hashab
 _FULL_DATE = r"(\d{4})-(\d{2})-(\d{2})"
 _FULL_TIME = r"(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))"
 _IPV4_PART = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
-# RFC 3986: [user@]host[:port]. The host is a name, or in brackets an IPv6
-# address (read by ipaddress) or an address of a later version.
+# RFC 3986: [user@]host[:port], then a path, ?query and #fragment. The host is
+# a name, or in brackets an IPv6 address (read by ipaddress) or an address of a
+# later version. A % is only the start of %20 and the like.
 _PLAIN = r"a-zA-Z0-9._~!$&'()*+,;=\-"
-_HOST = rf"(?:\[(?:[vV][0-9a-fA-F]+\.[{_PLAIN}:]+|(?P<ipv6>[0-9a-fA-F:.]+))\]|[{_PLAIN}%]+)"
-_AUTHORITY = rf"(?:[{_PLAIN}%:]*@)?{_HOST}(?::[0-9]*)?"
-_NO_SPACE = r"[^\x00-\x20\x7f-\U0010ffff\"<>\\^`{|}]"  # ASCII that a URI may hold
+_ENCODED = r"%[0-9a-fA-F]{2}"
+_HOST = rf"(?:\[(?:[vV][0-9a-fA-F]+\.[{_PLAIN}:]+|(?P<ipv6>[0-9a-fA-F:.]+))\]|(?:[{_PLAIN}]|{_ENCODED})+)"
+_AUTHORITY = rf"(?:(?:[{_PLAIN}:]|{_ENCODED})*@)?{_HOST}(?::[0-9]*)?"
+_REST = rf"(?:[{_PLAIN}:@/?]|{_ENCODED})*"
 
 _DATE = re.compile(_FULL_DATE, re.ASCII)
-_HTTP_URI = re.compile(rf"[Hh][Tt][Tt][Pp][Ss]?://{_AUTHORITY}(?:[/?#]{_NO_SPACE}*)?")
+_HTTP_URI = re.compile(rf"[Hh][Tt][Tt][Pp][Ss]?://{_AUTHORITY}(?:[/?]{_REST})?(?:#{_REST})?")
 _DATE_TIME = re.compile(f"{_FULL_DATE}[Tt]{_FULL_TIME}", re.ASCII)
 
 

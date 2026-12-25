@@ -285,11 +285,11 @@ class TestArrayValidation:
     def test_unique_items_uncheckable_fails_closed(self, verifier):
         """If uniqueness cannot be proven, validation must fail closed."""
         schema = {"type": "array", "uniqueItems": True}
-        result = verifier.verify([{"bad": {1, 2}}, {"bad": {3, 4}}], schema)
+        result = verifier.verify([{"bad": object()}, {"bad": object()}], schema)
 
-        assert_invalid(result)
-        assert result.developer_fields["issues"][0]["type"] == "uniqueness_validation_error"
-        assert "uniqueItems could not be verified deterministically" in result.developer_fields["issues"][0]["message"]
+        # Not "invalid": that would make ``not: {uniqueItems: true}`` valid.
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.constraint_id == "schema_verifier.validation_error"
 
     def test_items_schema(self, verifier):
         """Array items validated against item schema."""

@@ -32,7 +32,7 @@ import json
 from qwed_new.core.diagnostics import DiagnosticResult
 from qwed_new.core.currency_minor_units import MINOR_UNITS, minor_units
 from qwed_new.core.json_schema_values import (
-    all_different, comparable, has_format, is_integer, is_multiple, is_number, is_one_of, json_equal,
+    all_different, as_json, comparable, has_format, is_integer, is_multiple, is_number, is_one_of, json_equal,
 )
 
 from .verification_context import VerificationContextDocument
@@ -491,7 +491,10 @@ class SchemaVerifier:
             - BLOCKED (constraint_id schema_verifier.parse_error) when the
               schema cannot be parsed as a schema object.
             - BLOCKED (constraint_id schema_verifier.validation_error) when
-              an unexpected error occurs during validation.
+              an unexpected error occurs during validation, or the data or
+              the schema holds what JSON does not have (a date, a name that
+              is no string). A tuple is read as a list and a set as a sorted
+              list, as the evidence writes them.
             - UNVERIFIABLE (constraint_id schema_verifier.unknown_currency)
               when ``currency`` is not None and names no listed currency
               (text that is not a listed code, or a value that is not text).
@@ -537,6 +540,8 @@ class SchemaVerifier:
         stats = {"paths_checked": 0, "constraints_checked": 0}
 
         try:
+            # The check and the evidence below read the same plain copy.
+            data, schema = as_json(data), as_json(schema)
             self._validate_node(data, schema, "$", issues, stats, strict, currency)
             if currency is not None:
                 self._check_amounts_in_minor_units(data, issues, stats, currency)
@@ -1416,25 +1421,13 @@ class SchemaVerifier:
         # uniqueItems
         if schema.get("uniqueItems"):
             stats["constraints_checked"] += 1
-            try:
-                if not all_different(data):
-                    issues.append(SchemaIssue(
-                        path=path,
-                        issue_type="uniqueness_violation",
-                        expected="unique items",
-                        actual="duplicate found",
-                        message="Array contains duplicate items"
-                    ))
-            except (TypeError, ValueError) as exc:
+            if not all_different(data):
                 issues.append(SchemaIssue(
                     path=path,
-                    issue_type="uniqueness_validation_error",
-                    expected="provably unique items",
-                    actual="uniqueness check could not be completed",
-                    message=(
-                        "uniqueItems could not be verified deterministically: "
-                        f"{exc}"
-                    )
+                    issue_type="uniqueness_violation",
+                    expected="unique items",
+                    actual="duplicate found",
+                    message="Array contains duplicate items"
                 ))
 
         # prefixItems (tuple validation) - validates the leading elements.
