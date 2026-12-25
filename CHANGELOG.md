@@ -25,6 +25,22 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   and these clauses are not written in the order above.
   - **Upgrading:** a stored `proof_ref` of such a query may not be the one it
     has now, as it may not have been in another process before.
+- **`ConfigGuard` and `MCPPoisonGuard` do not pass a value they have not read
+  (#664).** `ConfigGuard.verify_config_safety` and `QWEDLocal.verify_config`
+  answered `verified: True` for a secret in a mapping's key, a tuple, a set,
+  bytes or a mapping that is not a `dict`, and for any other object.
+  `MCPPoisonGuard` did so for text in bytes, in a mapping that is not a `dict`
+  and in other objects, and for a server's `tools` when they were not a list.
+  Both read all of these containers now, and bytes as text. A value of any
+  other type, such as a dataclass or a generator, is not read and not
+  verified. `ConfigGuard` then lists where it is under a new field, `unread`,
+  with the risk `NOT_READ_IN_FULL` if it found no secret in the rest, and
+  `QWEDLocal.verify_config` gives the value `NOT_READ`. A report no longer
+  repeats a secret that is a key. The Action's secret scan and `scan_string`
+  read text, so they were not affected.
+  - **Upgrading:** pass an object as a dict (`dataclasses.asdict`,
+    `model_dump()`). A key of 40 or more letters, digits, `/`, `+` or `=` in a
+    row is now reported as a possible AWS secret key, as a value is.
 
 ### Changed
 

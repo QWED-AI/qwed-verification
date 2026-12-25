@@ -4,10 +4,16 @@ Detects plaintext secrets in configuration data.
 """
 import re
 from itertools import pairwise
-from typing import Dict, Any, Iterator, List, Optional, Tuple
+from typing import Dict, Any, Iterable, Iterator, List, Optional, Tuple
 
 from qwed_new.guards.canonical_text import json_readings, reading_copies
 from qwed_new.guards.run_search import RunSearch
+from qwed_sdk.guards._values import NO_KEY, entries, key_label, texts
+
+# A configuration deeper or larger than this is not read in full, so it is not
+# passed.
+MAX_DEPTH = 1_000
+MAX_VALUES = 1_000_000
 
 # Default patterns re would retry at every position of a long run, in
 # quadratic time: searched without repeating a failed attempt along the run
@@ -297,45 +303,113 @@ class ConfigGuard:
         path: str = ""
     ) -> Dict[str, Any]:
         """
-        Recursively scan configuration data for plaintext secrets.
-        
+        Scan configuration data for plaintext secrets.
+
+        Reads the keys and values of mappings, the items of sequences and
+        sets, strings, bytes and paths. Numbers, dates, UUIDs and None hold no
+        text. A value of any other type is not read, and the answer is then
+        not verified (#664).
+
         Args:
-            config_data: Dict, list, or string to scan.
+            config_data: The configuration to scan.
             path: Current path in the config tree (for error reporting).
-        
+
         Returns:
-            {"verified": True/False, "violations": [...]}
+            ``{"verified": True, "message": str}``, or ``{"verified": False,
+            "risk": str, "violations": [...], "message": str}``. When a part
+            was not read, ``"unread"`` lists where and what it is; the risk is
+            ``NOT_READ_IN_FULL`` if no secret was found in the rest.
         """
-        violations = []
-        
-        def scan(data: Any, current_path: str, name: Any = None):
-            if isinstance(data, dict):
-                for key, value in data.items():
-                    new_path = f"{current_path}.{key}" if current_path else key
-                    scan(value, new_path, key)
-            elif isinstance(data, list):
-                for idx, item in enumerate(data):
-                    scan(item, f"{current_path}[{idx}]")
-            elif isinstance(data, str):
-                for secret_type in self._types_in_value(data, name):
-                    violations.append({
-                        "type": secret_type,
-                        "path": current_path,
-                        "message": f"Possible {secret_type} detected at '{current_path}'."
-                    })
-        
-        scan(config_data, path)
-        
+        violations, unread = self._scan(config_data, path)
+        if not violations and not unread:
+            return {"verified": True, "message": "No secrets detected in configuration."}
+
+        messages = []
         if violations:
-            return {
-                "verified": False,
-                "risk": "PLAINTEXT_SECRET",
-                "violations": violations,
-                "message": f"Found {len(violations)} potential secret(s) in configuration."
-            }
-        
-        return {"verified": True, "message": "No secrets detected in configuration."}
-    
+            messages.append(f"Found {len(violations)} potential secret(s) in configuration.")
+        if unread:
+            messages.append(
+                f"{len(unread)} part(s) of the configuration were not read. "
+                "Pass them as a dict, a list or a string."
+            )
+        result = {
+            "verified": False,
+            "risk": "PLAINTEXT_SECRET" if violations else "NOT_READ_IN_FULL",
+            "violations": violations,
+            "message": " ".join(messages),
+        }
+        if unread:
+            result["unread"] = unread
+        return result
+
+    def _scan(self, config_data: Any, path: str) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+        """The secrets in *config_data*, and the parts of it that were not
+        read. A container used in several places is read once, at the first."""
+        violations: List[Dict[str, str]] = []
+        unread: List[Dict[str, str]] = []
+        seen: Dict[int, Any] = {}  # kept, so that no other object gets its id
+        in_keys: Dict[str, List[str]] = {}  # a key's types, so a repeated key is read once
+        stack: List[Tuple[Any, str, Any, int]] = [(config_data, path, None, 0)]
+        nodes = 0
+        while stack:
+            value, where, name, depth = stack.pop()
+            nodes += 1
+            read = texts(value)
+            if read is not None:
+                types = dict.fromkeys(kind for text in read for kind in self._types_in_value(text, name))
+                violations.extend(self._violations(types, where))
+                continue
+            if id(value) in seen:
+                continue
+            seen[id(value)] = value
+            held = entries(value, MAX_VALUES - nodes - len(stack)) if depth < MAX_DEPTH else None
+            if held is None:
+                unread.append({"path": where, "type": type(value).__name__})
+                continue
+            children, found = self._children(held, where, depth + 1, in_keys)
+            violations.extend(found)
+            stack.extend(reversed(children))
+        return violations, unread
+
+    def _children(
+        self, held: List[Tuple[Any, Any]], where: str, depth: int, in_keys: Dict[str, List[str]]
+    ) -> Tuple[List[Tuple[Any, str, Any, int]], List[Dict[str, str]]]:
+        """What a container holds, as ``_scan`` stack items, and the secrets
+        in a mapping's string keys."""
+        children: List[Tuple[Any, str, Any, int]] = []
+        violations: List[Dict[str, str]] = []
+        for index, (key, item) in enumerate(held):
+            if key is NO_KEY:
+                children.append((item, f"{where}[{index}]", None, depth))
+                continue
+            name = key if isinstance(key, str) else None
+            types = self._types_in_key(name, in_keys)
+            # A report names a key that holds a secret by its place, so it
+            # does not repeat the secret.
+            label = f"<key {index}>" if types else key_label(key, index)
+            below = f"{where}.{label}" if where else label
+            violations.extend(self._violations(types, below))
+            if name is None:
+                children.append((key, below, None, depth))
+            children.append((item, below, name, depth))
+        return children, violations
+
+    def _types_in_key(self, name: Optional[str], known: Dict[str, List[str]]) -> List[str]:
+        """The secret types in a string key, read once and kept in *known*."""
+        if name is None:
+            return []
+        if name not in known:
+            known[name] = self._types_in_value(name, None)
+        return known[name]
+
+    @staticmethod
+    def _violations(types: Iterable[str], where: str) -> List[Dict[str, str]]:
+        """A violation at *where* for each secret type."""
+        return [
+            {"type": kind, "path": where, "message": f"Possible {kind} detected at '{where}'."}
+            for kind in types
+        ]
+
     def _types_in_value(self, value: str, name: Any) -> List[str]:
         """The secret types found in a string *value* under the key *name*,
         as written and as a reader sees it (GHSA-v3m4). The built-in AWS

@@ -1458,7 +1458,8 @@ Z3 code:"""
             config_data: Dict, list, or string to scan for secrets.
         
         Returns:
-            VerificationResult with verified=False if secrets found.
+            VerificationResult with verified=False if secrets are found, or
+            if a part of the configuration could not be read.
         """
         from .guards.config_guard import ConfigGuard
         
@@ -1470,13 +1471,15 @@ Z3 code:"""
             if result["verified"]:
                 _status(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
             else:
-                _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result.get('violations', []))}{QWED.RESET}")
+                _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result['violations'])}{QWED.RESET}")
+                if result.get("unread"):
+                    _status(f"{QWED.ERROR}❌ NOT READ: {len(result['unread'])} part(s){QWED.RESET}")
                 for v in result.get("violations", [])[:3]:
                     _status(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
         
         return VerificationResult(
             verified=result["verified"],
-            value="CLEAN" if result["verified"] else "SECRETS_DETECTED",
+            value="CLEAN" if result["verified"] else "SECRETS_DETECTED" if result["violations"] else "NOT_READ",
             confidence=1.0,
             evidence=result
         )
