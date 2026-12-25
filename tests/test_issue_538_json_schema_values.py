@@ -445,7 +445,8 @@ def test_the_copy_shares_no_container_with_the_data(odd):
     itself = [1]
     itself.append(itself)
     copy = values.as_json(itself)
-    assert copy is not itself and copy[1] is copy
+    assert copy is not itself
+    assert copy[1] is copy
 
 
 @pytest.mark.parametrize("ucp", [False, True])
