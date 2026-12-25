@@ -20,7 +20,9 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   refuse a genuine verdict after a restart or on another worker. The order is
   fixed now, also in a CTE or a subquery. With sqlglot 30 this covers the
   clauses it moves in Hive, Spark, T-SQL and ClickHouse too. No verdict
-  changes, and no other query's `proof_ref`.
+  changes, and no other query's `proof_ref`, except where a `UNION` ends in
+  `VALUES`, a `FROM` without a `SELECT`, or an `INTERSECT`, and these clauses
+  are not written in the order above.
   - **Upgrading:** a stored `proof_ref` of such a query may not be the one it
     has now, as it may not have been in another process before.
 

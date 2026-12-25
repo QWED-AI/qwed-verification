@@ -19,11 +19,24 @@ MODIFIERS = (
 )
 
 
+def _in_written_order(node: exp.SetOperation) -> bool:
+    """Whether the modifiers follow a last operand in brackets. sqlglot then
+    reads them as the set operation's own, in the order they are written:
+    ``SELECT 1 UNION (SELECT 2) OFFSET 2 LIMIT 5``.
+
+    Not so for brackets around an INTERSECT: sqlglot 30 adds them itself to
+    ``SELECT 1 UNION SELECT 2 INTERSECT SELECT 3``, and moves the modifiers."""
+    last = node.expression
+    return isinstance(last, exp.Subquery) and not isinstance(last.this, exp.Intersect)
+
+
 def order_modifiers(parsed: exp.Expression) -> None:
-    """Put the modifiers of each set operation in *parsed* in the order of
-    MODIFIERS, in the places they have among its other arguments. The query
-    they stand for does not change, and no other node is touched."""
+    """Put the modifiers that sqlglot moves to a set operation in *parsed* in
+    the order of MODIFIERS, in the places they have among its other arguments.
+    The query they stand for does not change, and no other node is touched."""
     for node in parsed.find_all(exp.SetOperation):
+        if _in_written_order(node):
+            continue
         present = [name for name in MODIFIERS if name in node.args]
         if len(present) > 1:
             in_order = iter(present)

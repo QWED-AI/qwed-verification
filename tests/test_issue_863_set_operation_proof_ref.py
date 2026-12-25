@@ -36,12 +36,14 @@ UNSTABLE = [
     "SELECT a FROM t WHERE a IN (SELECT a FROM t UNION SELECT b FROM u ORDER BY 1 LIMIT 5 OFFSET 2)",
     "(SELECT a FROM t UNION SELECT b FROM u ORDER BY 1 LIMIT 5 OFFSET 2) UNION SELECT 3 ORDER BY 1 LIMIT 5 OFFSET 2",
 ]
-# Without that: nothing to put in order.
+# Without that, or with modifiers that follow brackets and are read as written.
 STABLE = [
     "SELECT a FROM t UNION SELECT b FROM u",
     "SELECT a FROM t UNION SELECT b FROM u ORDER BY 1",
     "SELECT a FROM t UNION SELECT b FROM u LIMIT 5",
     "SELECT a FROM t ORDER BY a LIMIT 5 OFFSET 2",
+    "SELECT a FROM t UNION (SELECT b FROM u) OFFSET 2 LIMIT 5",
+    "SELECT a FROM (SELECT a FROM t EXCEPT (SELECT b FROM u) OFFSET 2 LIMIT 5) AS s",
     "(SELECT a FROM t ORDER BY a LIMIT 5 OFFSET 2) UNION (SELECT b FROM u ORDER BY b LIMIT 5 OFFSET 2)",
 ]
 
@@ -95,14 +97,13 @@ def test_the_proof_ref_is_the_same_in_every_process(first):
 
 
 def _in_every_order(query: str, dialect: str = "postgres"):
-    """*query* as sqlglot may read it: a tree for each order of the modifiers
-    of its set operations."""
+    """*query* as sqlglot may read it in one process or another: a tree for
+    each order in which it may take the names from its set."""
+    parser = sqlglot.Dialect.get_or_raise(dialect).parser_class
     for order in permutations(MODIFIERS[:3]):
-        tree = parse_one(query, read=dialect)
-        for node in tree.find_all(exp.SetOperation):
-            moved = {name: node.args.pop(name) for name in order if name in node.args}
-            node.args.update(moved)
-        yield tree
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(parser, "SET_OP_MODIFIERS", order)
+            yield parse_one(query, read=dialect)
 
 
 @pytest.mark.parametrize("query", UNSTABLE)
@@ -116,6 +117,49 @@ def test_every_order_gives_one_dump_of_the_same_query(query):
 
     assert len({json.dumps(tree.dump()) for tree in trees}) == 1
     assert {tree.sql("postgres") for tree in trees} == {text}
+
+
+# A last operand, and whether a proof_ref that was stable may change after it:
+# where sqlglot does not say that it read the modifiers as written.
+LAST = {
+    "SELECT b FROM u": False,
+    "(SELECT b FROM u)": False,
+    "((SELECT b FROM u))": False,
+    "(SELECT b FROM u LIMIT 1)": False,
+    "(SELECT b FROM u) UNION ALL SELECT 3": False,
+    "SELECT 3 UNION ALL (SELECT b FROM u)": False,
+    "(SELECT 3 UNION ALL SELECT 4)": False,
+    "WITH c AS (SELECT 1) SELECT * FROM c": False,
+    "SELECT 3 INTERSECT DISTINCT SELECT 4": False,
+    "(SELECT 3 INTERSECT DISTINCT SELECT 4)": True,
+    "SELECT 3 INTERSECT DISTINCT (SELECT 4)": True,
+    "VALUES (1)": True,
+    "FROM u": True,
+}
+WRITTEN = [
+    " ".join(words) for size in (2, 3) for words in permutations(["ORDER BY 1", "LIMIT 5", "OFFSET 2"], size)
+]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "bigquery", "duckdb", "spark", "tsql"])
+@pytest.mark.parametrize("last", LAST)
+def test_one_dump_whatever_the_last_operand_is(last, dialect):
+    """However the modifiers are written: one dump, and the one there was if
+    there was one."""
+    if (last, dialect) == ("VALUES (1)", "bigquery"):
+        pytest.skip("BigQuery has no VALUES outside FROM")
+    for written in WRITTEN:
+        trees = list(_in_every_order(f"SELECT a FROM t UNION ALL {last} {written}", dialect))
+        before = {json.dumps(tree.dump()) for tree in trees}
+
+        for tree in trees:
+            order_modifiers(tree)
+        after = {json.dumps(tree.dump()) for tree in trees}
+
+        assert len(after) == 1, written
+        if not LAST[last]:
+            assert after <= before, written
+            assert len(before) > 1 or after == before, written
 
 
 @pytest.mark.parametrize("query", STABLE)

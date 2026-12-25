@@ -96,11 +96,8 @@ def _others(sources: set[int], table: int) -> bool:
     return len(sources) > (table in sources)
 
 
-def _array_paths(nodes: list[exp.Expression], protected: set[str], dialect: str) -> set[str]:
-    """The protected names in a table's name that starts with the name of
-    another source: ``FROM u.password`` next to or inside ``FROM users u``.
-    Where there are array paths, one may start with a column's name too:
-    ``FROM password.items`` next to or inside ``FROM users``."""
+def _sources(nodes: list[exp.Expression]) -> dict[str, set[int]]:
+    """The tables and subqueries that each name in FROM stands for, by id."""
     sources: dict[str, set[int]] = {}
     for alias in _of(nodes, exp.TableAlias):
         if isinstance(alias.parent, exp.CTE):  # counts where it is read, as a table
@@ -108,10 +105,20 @@ def _array_paths(nodes: list[exp.Expression], protected: set[str], dialect: str)
         # BigQuery's alias of an array path is kept as the name of its column.
         for name in (alias.name, *(column.name for column in alias.columns)):
             sources.setdefault(name.lower(), set()).add(id(alias.parent))
-    paths = []
     for table in _of(nodes, exp.Table):
         if not table.alias:
             sources.setdefault(table.name.lower(), set()).add(id(table))
+    return sources
+
+
+def _array_paths(nodes: list[exp.Expression], protected: set[str], dialect: str) -> set[str]:
+    """The protected names in a table's name that starts with the name of
+    another source: ``FROM u.password`` next to or inside ``FROM users u``.
+    Where there are array paths, one may start with a column's name too:
+    ``FROM password.items`` next to or inside ``FROM users``."""
+    sources = _sources(nodes)
+    paths = []
+    for table in _of(nodes, exp.Table):
         names = [part.name.lower() for part in table.parts]
         if len(names) > 1 and protected.intersection(names):
             paths.append((id(table), names))
