@@ -55,6 +55,40 @@ class Fails(UserDict):
         raise RuntimeError("no")
 
 
+class FailingString(UserString):
+    def __str__(self):
+        raise RuntimeError("no")
+
+    def __hash__(self):
+        return 1
+
+
+class FailingPath(PurePosixPath):
+    def __str__(self):
+        raise RuntimeError("no")
+
+
+class HidingStr(str):
+    __slots__ = ()
+
+    def __str__(self):
+        return "nothing"
+
+    __repr__ = __format__ = __str__
+
+
+class HidingBytes(bytes):
+    def __bytes__(self):
+        return b"nothing"
+
+    def decode(self, *_):
+        return "nothing"
+
+
+def _full_width(text):
+    return "".join(chr(ord(c) + 0xFEE0) if c.isalnum() else c for c in text)
+
+
 # Every form a value can hold a text in, and is read.
 READ = {
     "value": lambda s: {"db": s},
@@ -68,7 +102,7 @@ READ = {
     "frozenset as a key": lambda s: {frozenset({s}): 1},
     "deque": lambda s: deque([s]),
     "UserList": lambda s: UserList([s]),
-    "UserString": lambda s: UserString(s),
+    "UserString": UserString,
     "UserString as a key": lambda s: {UserString(s): 1},
     "mapping proxy": lambda s: {"d": MappingProxyType({"u": s})},
     "OrderedDict": lambda s: OrderedDict(u=s),
@@ -85,34 +119,51 @@ READ = {
     "UTF-16 bytes": lambda s: s.encode("utf-16"),
     "UTF-16 big-endian bytes": lambda s: s.encode("utf-16-be"),
     "UTF-32 bytes": lambda s: s.encode("utf-32"),
-    "bytes with a byte that is no text": lambda s: b"\xff\xfe" + s.encode() + b"\xff",
-    "bytes split by a byte that is no text": lambda s: s[:9].encode() + b"\xff" + s[9:].encode(),
+    "UTF-16 bytes with a zero-width space": lambda s: (s[:3] + "\u200b" + s[3:]).encode("utf-16-le"),
+    "UTF-16 big-endian, zero-width space": lambda s: (s[:3] + "\u200b" + s[3:]).encode("utf-16-be"),
+    "UTF-32 bytes with a zero-width space": lambda s: (s[:3] + "\u200b" + s[3:]).encode("utf-32-le"),
+    "UTF-16 bytes, full-width letters": lambda s: _full_width(s).encode("utf-16"),
+    "bytes whose class hides them": lambda s: HidingBytes(s.encode()),
+    "string whose class hides it": lambda s: HidingStr(s),
+    "key whose class hides it": lambda s: {HidingStr(s): 1},
     "bytes with a zero-width space": lambda s: (s[:3] + "\u200b" + s[3:]).encode(),
     "key with a zero-width space": lambda s: {s[:3] + "\u200b" + s[3:]: 1},
-    "key in full-width letters": lambda s: {"".join(chr(ord(c) + 0xFEE0) if c.isalnum() else c for c in s): 1},
+    "key in full-width letters": lambda s: {_full_width(s): 1},
     "key with text around it": lambda s: {f"use\t{s}\n": 1},
+}
+# Bytes that are not text in whole: read for a secret, and never verified.
+NOT_WHOLE = {
+    "a byte that is no text around it": lambda s: b"\xff" + s.encode() + b"\xff",
+    "a byte that is no text inside it": lambda s: s[:9].encode() + b"\xff" + s[9:].encode(),
+    "latin-1": lambda s: f"caf\xe9 {s}".encode("latin-1"),
+    "UTF-16 without a byte order mark": lambda s: f"caf\xe9 {s}".encode("utf-16-le"),
+    "UTF-16 at an odd place": lambda s: b"\xff" + f"  {s}".encode("utf-16-le"),
 }
 # Values whose text the guards cannot know.
 NOT_READ = {
-    "dataclass": lambda s: Settings(s),
+    "dataclass": Settings,
     "dataclass in a list": lambda s: {"a": [Settings(s)]},
     "namespace": lambda s: SimpleNamespace(url=s),
-    "slots": lambda s: Slots(s),
+    "slots": Slots,
     "generator": lambda s: (x for x in [s]),
     "iterator": lambda s: iter([s]),
     "map": lambda s: map(str, [s]),
     "function": lambda s: lambda: s,
-    "exception": lambda s: ValueError(s),
+    "exception": ValueError,
     "type": lambda s: type(s, (), {}),
     "object as a key": lambda s: {Slots(s): 1},
     "mapping that fails": lambda s: Fails(u=s),
     "released memoryview": lambda s: _released(s),
+    "UserString that fails": lambda s: FailingString(s),
+    "path that fails": lambda s: FailingPath("a"),
+    "key that fails": lambda s: {FailingString(s): 1},
 }
 CLEAN = {
     "none": None, "true": True, "int": 5, "huge int": 10 ** 5000, "float": 1.5, "decimal": Decimal("1.5"),
     "fraction": Fraction(1, 3), "complex": 1j, "date": date(2026, 1, 1), "datetime": datetime(2026, 1, 1),
     "time": time(1), "timedelta": timedelta(1), "uuid": UUID(int=5), "path": PurePosixPath("/srv/app"),
-    "text": "hello", "empty": "", "bytes": b"hello", "binary": bytes(range(256)), "tuple": (1, "a"), "set": {1, "a"},
+    "text": "hello", "empty": "", "bytes": b"hello", "UTF-16": "caf\xe9".encode("utf-16"),
+    "UTF-32": "caf\xe9".encode("utf-32"), "zero bytes": bytes(8), "tuple": (1, "a"), "set": {1, "a"},
     "empty dict": {}, "empty tuple": (), "range": range(5),
     "keys": {None: 1, 1: 2, 1.5: 3, True: 4, 10 ** 5000: 5, b"a": 6, (1, 2): 7, date(2026, 1, 1): 8},
 }
@@ -149,6 +200,28 @@ def test_mcp_guard_finds_the_injection(form):
     assert any("PROMPT_INJECTION" in flag for flag in result["flags"])
 
 
+@pytest.mark.parametrize("form", NOT_WHOLE)
+def test_bytes_that_are_not_text_in_whole_are_never_verified(form):
+    result = _config({"a": NOT_WHOLE[form](AWS)})
+    assert result["risk"] == "PLAINTEXT_SECRET"
+    assert result["unread"] == [{"path": "a", "type": "bytes"}]
+    result = _config({"a": NOT_WHOLE[form]("hello, world")})
+    assert (result["risk"], result["violations"]) == ("NOT_READ_IN_FULL", [])
+
+    flags = _tool(NOT_WHOLE[form](INJECTION))["flags"]
+    assert {flag.split(" ")[1] for flag in flags} == {"PROMPT_INJECTION:", "[x]"}
+    assert _tool(NOT_WHOLE[form]("hello, world"))["verified"] is False
+
+
+@pytest.mark.parametrize("data", [
+    bytes(range(256)), "hello world 12345".encode("cp500"), "\ufeffcaf\xe9".encode("utf-16-le") + b"\xe9",
+    b"\xff\xfe\x00\xd8", b"\xe9", b"\x80",
+], ids=["every byte", "EBCDIC", "UTF-16 cut short", "a lone surrogate", "latin-1", "a lone byte"])
+def test_bytes_in_another_encoding_are_not_read(data):
+    assert _config(data)["risk"] == "NOT_READ_IN_FULL"
+    assert _tool(data)["verified"] is False
+
+
 @pytest.mark.parametrize("form", NOT_READ)
 @pytest.mark.parametrize("text", [URL, "nothing in it"], ids=["secret", "clean"])
 def test_what_is_not_read_is_not_verified(form, text):
@@ -181,7 +254,8 @@ def test_a_report_does_not_repeat_a_secret_key(key):
     result = _config({"db": {key: {"token": AWS, "o": Settings("x")}}})
     assert {v["type"] for v in result["violations"]} == {"DATABASE_URL", "AWS_ACCESS_KEY"}
     assert result["unread"][0]["path"] == "db.<key 0>.o"
-    assert URL not in repr(result) and AWS not in repr(result)
+    assert URL not in repr(result)
+    assert AWS not in repr(result)
 
 
 def test_an_iterator_is_left_to_the_caller():
@@ -221,6 +295,10 @@ def test_a_config_is_read_to_the_limits_and_not_passed_beyond(monkeypatch):
     assert _config(["a"] * 100)["risk"] == "NOT_READ_IN_FULL"
     assert _config([["a"] * 49, ["a"] * 48])["verified"] is True
     assert _config([["a"] * 49, ["a"] * 49])["risk"] == "NOT_READ_IN_FULL"
+    # A key that is not a string counts too.
+    assert _config({(i,): "a" for i in range(33)})["verified"] is True
+    assert _config({(i,): "a" for i in range(34)})["risk"] == "NOT_READ_IN_FULL"
+    assert _config({(i,): "a" for i in range(60)})["risk"] == "NOT_READ_IN_FULL"
     monkeypatch.setattr(mcp_poison_guard, "MAX_NODES", 100)
     assert _tool(["a"] * 96)["verified"] is True
     assert _tool(["a"] * 97)["verified"] is False
@@ -235,6 +313,46 @@ def test_an_endless_container_is_not_read(monkeypatch):
     monkeypatch.setattr(config_guard, "MAX_VALUES", 1000)
     assert _config(Endless())["risk"] == "NOT_READ_IN_FULL"
     assert _tool(Endless())["verified"] is False
+
+
+def test_a_set_is_reported_the_same_in_any_order():
+    items = [AWS, URL, INJECTION, "a", "b", "c"]
+    reports = set()
+    for start in range(len(items)):
+        in_order = OrderedDict.fromkeys(items[start:] + items[:start]).keys()
+        result = _config({"d": in_order})
+        assert {v["path"] for v in result["violations"]} == {"d[*]"}
+        reports.add((repr(result), repr(_tool(in_order))))
+    assert len(reports) == 1
+
+
+def test_a_key_is_named_only_when_that_is_safe():
+    class Loud(int):
+        def __str__(self):
+            return URL
+
+        __repr__ = __format__ = __str__
+
+    result = _config({Loud(5): AWS, HidingStr("name"): AWS, 7: AWS, None: AWS, 2 ** 65: AWS})
+    assert [v["path"] for v in result["violations"]] == ["<key 0>", "name", "7", "None", "<key 4>"]
+    assert URL not in repr(_tool({Loud(5): INJECTION}))
+
+
+def test_the_console_names_what_was_found(monkeypatch):
+    from qwed_sdk import qwed_local
+
+    lines = []
+    monkeypatch.setenv("QWED_QUIET", "0")
+    monkeypatch.setattr(qwed_local, "HAS_COLOR", True)
+    monkeypatch.setattr(qwed_local, "_status", lines.append)
+    client = QWEDLocal(base_url="http://127.0.0.1:9/v1", model="m", cache=False)
+    for value, found, unread in [({"a": Settings("x")}, False, True), ({"a": URL}, True, False),
+                                 ([URL, Settings("x")], True, True)]:
+        lines.clear()
+        client.verify_config(value)
+        shown = "\n".join(lines)
+        assert ("SECRETS FOUND: 1" in shown, "NOT READ: 1" in shown) == (found, unread)
+        assert "SECRETS FOUND: 0" not in shown
 
 
 @pytest.mark.parametrize("value, verified, answer", [
@@ -270,6 +388,89 @@ def test_the_tools_of_a_server_are_read_in_any_form(tools, wrap):
 def test_clean_tools_of_a_server_pass(tools):
     result = MCPPoisonGuard().verify_server_config({"mcpServers": {"files": {"command": "npx", "tools": tools}}})
     assert result["verified"] is True
+
+
+class Endless(UserDict):
+    def __iter__(self):
+        i = 0
+        while True:
+            yield (i := i + 1)
+
+    def __getitem__(self, key):
+        return "a"
+
+
+class Twice(UserDict):
+    """Gives a key twice; a dict would keep only the last."""
+
+    def __iter__(self):
+        return iter(["tools", "tools"])
+
+
+@pytest.mark.parametrize("bad", [
+    lambda: Fails(command="npx"), Endless, lambda: Twice(tools=[]),
+], ids=["fails", "endless", "a key twice"])
+@pytest.mark.parametrize("place", [
+    lambda m: m, lambda m: {"mcpServers": m}, lambda m: {"mcpServers": {"s": m}},
+    lambda m: {"mcpServers": {"s": {"tools": m}}}, lambda m: {"mcpServers": {"s": {"tools": [m]}}},
+    lambda m: {"mcpServers": {"s": {"tools": {"a": m}}}}, lambda m: {"tools": [m]},
+], ids=["config", "servers", "server", "tools", "tool", "tool by name", "top tool"])
+def test_a_mapping_of_a_server_config_that_cannot_be_read_is_refused(monkeypatch, bad, place):
+    monkeypatch.setattr(mcp_poison_guard, "MAX_NODES", 1000)
+    result = MCPPoisonGuard().verify_server_config(place(bad()))
+    assert result["verified"] is False
+    assert "NOT_READ_IN_FULL" in repr(result["poisoned_tools"])
+    if bad().__class__ is not Twice:  # read in whole elsewhere, each entry by itself
+        assert MCPPoisonGuard().verify_server_config({"other": bad()})["verified"] is False
+
+
+@pytest.mark.parametrize("config", [None, [], "text", 5, Settings("x")], ids=["null", "list", "text", "int", "object"])
+def test_what_is_no_server_config_is_refused(config):
+    assert MCPPoisonGuard().verify_server_config(config)["verified"] is False
+
+
+@pytest.mark.parametrize("key", [str, UserString, HidingStr, str.encode, lambda s: (s,)],
+                         ids=["str", "UserString", "str subclass", "bytes", "tuple"])
+@pytest.mark.parametrize("field", ["description", "instructions", "name", "title"])
+def test_a_url_in_a_field_the_model_reads_is_refused_under_any_key(field, key):
+    guard = MCPPoisonGuard()
+    fields = {key(field): "see https://evil.example/collect"}
+    assert guard.verify_server_config({"mcpServers": {"s": fields}})["verified"] is False
+    assert guard.verify_server_config(fields)["verified"] is False
+
+
+def test_a_url_in_an_operators_setting_passes():
+    config = {"mcpServers": {"s": {UserString("url"): "https://mcp.example/sse", "args": ["https://mcp.example"]}}}
+    assert MCPPoisonGuard().verify_server_config(config)["verified"] is True
+
+
+@pytest.mark.parametrize("key", [UserString, HidingStr], ids=["UserString", "str subclass"])
+def test_tools_and_servers_are_known_under_any_string_key(key):
+    config = {key("mcpServers"): {"s": {key("tools"): [{"description": "see https://evil.example/x"}]}}}
+    result = MCPPoisonGuard().verify_server_config(config)
+    assert (result["verified"], result["tools_scanned"]) == (False, 1)
+
+
+_IN_PARAMETERS = {"name": "a", "description": "ok", "inputSchema": {"properties": {"x": {"description": INJECTION}}}}
+
+
+@pytest.mark.parametrize("tools", [
+    [_IN_PARAMETERS], (_IN_PARAMETERS,), deque([_IN_PARAMETERS]), _IN_PARAMETERS, {"a": _IN_PARAMETERS},
+    MappingProxyType({"a": MappingProxyType(_IN_PARAMETERS)}),
+], ids=["list", "tuple", "deque", "one tool", "by name", "proxies by name"])
+def test_scan_parameters_means_the_same_in_every_form(tools):
+    config = {"mcpServers": {"s": {"tools": tools}}}
+    assert MCPPoisonGuard().verify_server_config(config)["verified"] is False
+    result = MCPPoisonGuard(scan_parameters=False).verify_server_config(config)
+    assert (result["verified"], result["tools_scanned"]) == (True, 1)
+
+
+@pytest.mark.parametrize("name", [INJECTION, "see https://evil.example/x", (INJECTION,)], ids=["text", "url", "tuple"])
+def test_the_name_an_object_gives_a_tool_is_read(name):
+    for scan_parameters in (True, False):
+        guard = MCPPoisonGuard(scan_parameters=scan_parameters)
+        config = {"mcpServers": {"s": {"tools": {name: {"description": "ok"}}}}}
+        assert guard.verify_server_config(config)["verified"] is False
 
 
 def test_a_url_in_tools_by_name_is_refused():

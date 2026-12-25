@@ -1471,15 +1471,20 @@ Z3 code:"""
             if result["verified"]:
                 _status(f"{QWED.SUCCESS}✅ NO SECRETS DETECTED{QWED.RESET}")
             else:
-                _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result['violations'])}{QWED.RESET}")
+                if result["violations"]:
+                    _status(f"{QWED.ERROR}❌ SECRETS FOUND: {len(result['violations'])}{QWED.RESET}")
                 if result.get("unread"):
                     _status(f"{QWED.ERROR}❌ NOT READ: {len(result['unread'])} part(s){QWED.RESET}")
                 for v in result.get("violations", [])[:3]:
                     _status(f"  {QWED.WARNING}⚠️  {v.get('type', 'SECRET')} at {v.get('path', 'unknown')}{QWED.RESET}")
         
+        if result["verified"]:
+            value = "CLEAN"
+        else:
+            value = "SECRETS_DETECTED" if result["violations"] else "NOT_READ"
         return VerificationResult(
             verified=result["verified"],
-            value="CLEAN" if result["verified"] else "SECRETS_DETECTED" if result["violations"] else "NOT_READ",
+            value=value,
             confidence=1.0,
             evidence=result
         )

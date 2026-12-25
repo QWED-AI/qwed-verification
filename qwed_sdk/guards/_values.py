@@ -1,47 +1,83 @@
 """How the guards read a value that is not a string (#664).
 
 A guard that answers ``verified`` for a value has to have read it. These
-functions give the text of a value, and what a container holds. For anything
-else they give None, and the guard answers that it was not read.
+functions give the text of a value, and what a container holds. What they
+cannot read, the guard reports as not read. The values are the caller's
+objects, whose own methods may fail: that is not read either.
 """
 from __future__ import annotations
 
+import codecs
 from array import array
 from collections import UserString
-from collections.abc import Mapping, Sequence, Set, ValuesView
+from collections.abc import Mapping, Sequence, ValuesView
+from collections.abc import Set as AbstractSet
 from datetime import date, time, timedelta
 from itertools import islice
 from numbers import Number
 from pathlib import PurePath
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
-# The key of an item that has none: of a list, a tuple or a set.
-NO_KEY = object()
+# In place of a key: the item of a sequence, which has a position, and the
+# item of a set, which has none (its order differs from process to process).
+ITEM = object()
+MEMBER = object()
 
 # Values with no text of their own (bool is a Number, datetime a date).
 _NO_TEXT = (type(None), Number, date, time, timedelta, UUID)
+_BYTES = (bytes, bytearray, memoryview, array)
+_BOMS = (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+_WIDE = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
 
 
-def texts(value: Any) -> tuple[str, ...] | None:
-    """The text of *value*, one entry for each way to read it: none for a
-    number, a date or None. None when it is not a value with a text."""
+class Texts(NamedTuple):
+    """The readings of one value, and whether they are all it can say."""
+
+    readings: tuple[str, ...]
+    whole: bool = True
+
+
+def texts(value: Any) -> Texts | None:
+    """The text of *value*: no reading for a number, a date or None, several
+    for bytes. None when it is not a value with a text."""
     if isinstance(value, str):
-        return (value,)
+        return Texts((str.__str__(value),))  # not a subclass's own __str__
     if isinstance(value, _NO_TEXT):
-        return ()
-    if isinstance(value, (UserString, PurePath)):
-        return (str(value),)
-    if isinstance(value, (bytes, bytearray, memoryview, array)):
-        try:
-            data = value.tobytes() if isinstance(value, (memoryview, array)) else bytes(value)
-        except ValueError:  # a released memoryview
-            return None
-        # As UTF-8, and with the bytes that are not text left out: the zero
-        # bytes of UTF-16 and UTF-32, and bytes UTF-8 does not know.
-        readings = (data.decode("utf-8", "replace"), data.replace(b"\0", b"").decode("utf-8", "ignore"))
-        return tuple(dict.fromkeys(readings))
+        return Texts(())
+    try:
+        if isinstance(value, (UserString, PurePath)):
+            return Texts((str(value),))
+        if isinstance(value, _BYTES):
+            return _bytes_texts(memoryview(value).tobytes())
+    except Exception:  # noqa: BLE001
+        # It fails when it is read.
+        return Texts((), whole=False)
     return None
+
+
+def _bytes_texts(data: bytes) -> Texts:
+    """Bytes in each Unicode encoding, and as UTF-8 without the bytes that are
+    not text and without zero bytes. They are read in whole if they are UTF-8,
+    or UTF-16 or UTF-32 that says so: other bytes may hold a text in another
+    encoding, which none of the readings shows."""
+    readings = [
+        data.decode("utf-8", "replace"),
+        data.replace(b"\0", b"").decode("utf-8", "ignore"),
+        *(data.decode(encoding, "ignore") for encoding in _WIDE),
+    ]
+    whole = _decodes(data, "utf-8") or any(
+        data.startswith(bom) and _decodes(data, "utf-32" if len(bom) == 4 else "utf-16") for bom in _BOMS
+    )
+    return Texts(tuple(dict.fromkeys(readings)), whole)
+
+
+def _decodes(data: bytes, encoding: str) -> bool:
+    try:
+        data.decode(encoding)
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def key_label(key: Any, index: int) -> str:
@@ -49,23 +85,51 @@ def key_label(key: Any, index: int) -> str:
     short number, else by its place. ``str`` of another key may be long, hold
     a secret or fail."""
     if isinstance(key, str):
-        return str(key)
-    if key is None or isinstance(key, float) or (isinstance(key, int) and key.bit_length() <= 64):
+        return str.__str__(key)
+    if key is None or type(key) in (bool, float) or (type(key) is int and key.bit_length() <= 64):
         return str(key)
     return f"<key {index}>"
 
 
+def _plain_key(key: Any) -> Any:
+    """A key that is a string, a ``UserString`` too, as a plain string, so a
+    guard knows the field by its name."""
+    if isinstance(key, str):
+        return str.__str__(key)
+    if isinstance(key, UserString):
+        try:
+            return str(key)
+        except Exception:  # noqa: BLE001
+            # Read as a value, and reported there.
+            return key
+    return key
+
+
 def entries(value: Any, limit: int) -> list[tuple[Any, Any]] | None:
-    """What a mapping, a sequence or a set holds, as (key, item). None when it
-    is something else, holds more than *limit* items or fails when it is read.
-    An iterator is not read: that would take its items from the caller."""
+    """What a mapping, a sequence or a set holds, as (key, item), with string
+    keys as plain strings. None when it is something else, holds more than
+    *limit* items or fails when it is read. An iterator is not read: that
+    would take its items from the caller."""
     try:
         if isinstance(value, Mapping):
-            found = [(key, item) for key, item in islice(value.items(), limit + 1)]
-        elif isinstance(value, (Sequence, Set, ValuesView)):
-            found = [(NO_KEY, item) for item in islice(value, limit + 1)]
+            found = [(_plain_key(key), item) for key, item in islice(value.items(), limit + 1)]
+        elif isinstance(value, AbstractSet):
+            members = list(islice(value, limit + 1))
+            # Strings in their own order, so a report does not follow the set's.
+            members.sort(key=lambda item: (0, item) if type(item) is str else (1, ""))
+            found = [(MEMBER, item) for item in members]
+        elif isinstance(value, (Sequence, ValuesView)):
+            found = [(ITEM, item) for item in islice(value, limit + 1)]
         else:
             return None
-    except Exception:  # noqa: BLE001 - the caller's own container: not read, so not passed
+    except Exception:  # noqa: BLE001
+        # It fails when it is read.
         return None
     return found if len(found) <= limit else None
+
+
+def item_label(key: Any, index: int) -> str | None:
+    """How a report names an item with no key, or None if *key* is a key."""
+    if key is ITEM:
+        return f"[{index}]"
+    return "[*]" if key is MEMBER else None

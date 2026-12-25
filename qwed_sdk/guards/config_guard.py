@@ -8,7 +8,7 @@ from typing import Dict, Any, Iterable, Iterator, List, Optional, Tuple
 
 from qwed_new.guards.canonical_text import json_readings, reading_copies
 from qwed_new.guards.run_search import RunSearch
-from qwed_sdk.guards._values import NO_KEY, entries, key_label, texts
+from qwed_sdk.guards._values import entries, item_label, key_label, texts
 
 # A configuration deeper or larger than this is not read in full, so it is not
 # passed.
@@ -306,9 +306,10 @@ class ConfigGuard:
         Scan configuration data for plaintext secrets.
 
         Reads the keys and values of mappings, the items of sequences and
-        sets, strings, bytes and paths. Numbers, dates, UUIDs and None hold no
-        text. A value of any other type is not read, and the answer is then
-        not verified (#664).
+        sets, strings, paths and bytes. Numbers, dates, UUIDs and None hold no
+        text. A value of any other type is not read, nor are bytes that are
+        not UTF-8 (or UTF-16 or UTF-32 with a byte order mark), and the answer
+        is then not verified (#664).
 
         Args:
             config_data: The configuration to scan.
@@ -356,8 +357,10 @@ class ConfigGuard:
             nodes += 1
             read = texts(value)
             if read is not None:
-                types = dict.fromkeys(kind for text in read for kind in self._types_in_value(text, name))
+                types = dict.fromkeys(kind for text in read.readings for kind in self._types_in_value(text, name))
                 violations.extend(self._violations(types, where))
+                if not read.whole:
+                    unread.append({"path": where, "type": type(value).__name__})
                 continue
             if id(value) in seen:
                 continue
@@ -368,6 +371,10 @@ class ConfigGuard:
                 continue
             children, found = self._children(held, where, depth + 1, in_keys)
             violations.extend(found)
+            # A key that is not a string is a value to read too.
+            if nodes + len(stack) + len(children) > MAX_VALUES:
+                unread.append({"path": where, "type": type(value).__name__})
+                continue
             stack.extend(reversed(children))
         return violations, unread
 
@@ -379,8 +386,9 @@ class ConfigGuard:
         children: List[Tuple[Any, str, Any, int]] = []
         violations: List[Dict[str, str]] = []
         for index, (key, item) in enumerate(held):
-            if key is NO_KEY:
-                children.append((item, f"{where}[{index}]", None, depth))
+            place = item_label(key, index)
+            if place is not None:
+                children.append((item, f"{where}{place}", None, depth))
                 continue
             name = key if isinstance(key, str) else None
             types = self._types_in_key(name, in_keys)

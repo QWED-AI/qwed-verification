@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from qwed_new.guards.canonical_text import MARK, read_through, text_readings
 from qwed_new.guards.run_search import RunSearch
-from qwed_sdk.guards._values import NO_KEY, entries, key_label, texts
+from qwed_sdk.guards._values import entries, item_label, key_label, texts
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +173,27 @@ def _is_dialect(key: Any, value: Any) -> bool:
     """Whether ``value`` is a published dialect address under a key that is
     exactly ``$schema`` (#722)."""
     return key == "$schema" and isinstance(value, str) and _JSON_SCHEMA_META.fullmatch(value) is not None
+
+
+def _not_read(path: str, value: Any) -> str:
+    """The flag for a value the guard cannot read, or not in full (#664)."""
+    return f"NOT_READ_IN_FULL: [{path}] a {type(value).__name__} cannot be read, or holds too much"
+
+
+def _opened(value: Any, path: str, flags: List[str]) -> Any:
+    """*value* as a dict if it is a mapping, read once and within the limits.
+    One that cannot be read, or gives a key twice, is flagged and left empty."""
+    if not isinstance(value, Mapping):
+        return value
+    held = entries(value, MAX_NODES)
+    try:
+        opened = dict(held or ())
+    except TypeError:  # a key no dict can hold
+        held = None
+    if held is None or len(opened) != len(held):
+        flags.append(_not_read(path, value))
+        return {}
+    return opened
 
 
 # A tool definition deeper or larger than this is not read in full, so it is
@@ -430,11 +451,13 @@ class MCPPoisonGuard:
             read = texts(value)
             if read is not None:
                 if not dialect:
-                    found.extend((path, text) for text in read)
+                    found.extend((path, text) for text in read.readings)
+                if not read.whole:
+                    unread.append(_not_read(path, value))
                 continue
             held = entries(value, MAX_NODES)
             if held is None:
-                unread.append(f"NOT_READ_IN_FULL: [{path}] a {type(value).__name__} cannot be read, or holds too much")
+                unread.append(_not_read(path, value))
                 continue
             children, keys = self._children(path, held, depth, skip_dialects)
             found.extend(keys)
@@ -449,8 +472,9 @@ class MCPPoisonGuard:
         children: List[Tuple[str, Any, int, bool]] = []
         keys: List[Tuple[str, str]] = []
         for index, (key, item) in enumerate(held):
-            if key is NO_KEY:
-                children.append((f"{path}[{index}]", item, depth + 1, False))
+            place = item_label(key, index)
+            if place is not None:
+                children.append((f"{path}{place}", item, depth + 1, False))
                 continue
             if self._left_out(key, depth):
                 continue
@@ -485,6 +509,7 @@ class MCPPoisonGuard:
             "message": str, "flags": [...]}`` on failure.
         """
         all_flags: List[str] = []
+        tool_schema = _opened(tool_schema, "", all_flags)
         if isinstance(tool_schema, dict):
             tool_name = tool_schema.get("name", "<unnamed>")
         else:
@@ -548,6 +573,10 @@ class MCPPoisonGuard:
             ``{"verified": False, "risk": "MCP_SERVER_POISONING",
             "poisoned_tools": [...], "message": str}``.
         """
+        # Its mappings are read here, within the limits; the tools and the
+        # rest of a server come from the same reading.
+        config_flags: List[str] = []
+        server_config = self._open_config(server_config, config_flags)
         tools = self._get_tools_from_config(server_config)
         poisoned: List[Dict[str, Any]] = []
 
@@ -557,7 +586,7 @@ class MCPPoisonGuard:
                 poisoned.append(result)
 
         # The rest of the configuration is read too (GHSA-qm23).
-        config_flags = self._config_flags(server_config)
+        config_flags.extend(self._config_flags(server_config))
         if config_flags:
             poisoned.append({
                 "verified": False,
@@ -604,19 +633,66 @@ class MCPPoisonGuard:
         where it runs, not a URL in text the model reads)."""
         rest = {key: value for key, value in config.items() if key != KEY_TOOLS}
         servers = rest.get(KEY_MCP_SERVERS)
-        if isinstance(servers, Mapping):
+        if isinstance(servers, dict):
             rest[KEY_MCP_SERVERS] = {
-                name: {k: v for k, v in server.items() if k != KEY_TOOLS} if isinstance(server, Mapping) else server
+                name: self._without_tools(server) if isinstance(server, dict) else server
                 for name, server in servers.items()
             }
         strings, flags = self._strings(rest)
         for path, text in strings:
             field_name = path.rsplit(".", 1)[-1].split("[", 1)[0]
             found = self._scan_text(text)
-            if field_name not in _MODEL_FACING_FIELDS:
+            # A field whose key is not a string is not known as a setting.
+            if field_name not in _MODEL_FACING_FIELDS and not field_name.startswith("<key "):
                 found = [flag for flag in found if flag.startswith("PROMPT_INJECTION")]
             flags.extend(f"[{path}] {flag}" for flag in found)
         return list(dict.fromkeys(flags))
+
+    @staticmethod
+    def _open_config(config: Any, flags: List[str]) -> Dict[Any, Any]:
+        """The configuration with its servers, each mapping read once."""
+        opened = _opened(config, "", flags)
+        if not isinstance(opened, dict):
+            flags.append(f"NOT_READ_IN_FULL: a {type(config).__name__}, not a server configuration")
+            return {}
+        servers = _opened(opened.get(KEY_MCP_SERVERS), KEY_MCP_SERVERS, flags)
+        if isinstance(servers, dict):
+            opened[KEY_MCP_SERVERS] = {
+                name: _opened(server, f"{KEY_MCP_SERVERS}.{key_label(name, index)}", flags)
+                for index, (name, server) in enumerate(servers.items())
+            }
+        return opened
+
+    @staticmethod
+    def _by_name(tools: Any) -> Optional[Dict[Any, Any]]:
+        """*tools* if it is an object of tool definitions by name, or None. An
+        object that holds anything else is one definition."""
+        opened = _opened(tools, "", [])
+        if isinstance(opened, dict) and opened and all(isinstance(tool, Mapping) for tool in opened.values()):
+            return opened
+        return None
+
+    def _without_tools(self, server: Dict[Any, Any]) -> Dict[Any, Any]:
+        """A server without its tools, which are read as definitions, but with
+        the names an object of tools gives them."""
+        rest = {key: value for key, value in server.items() if key != KEY_TOOLS}
+        by_name = self._by_name(server.get(KEY_TOOLS))
+        if by_name is not None:
+            rest[KEY_TOOLS] = {"name": list(by_name)}
+        return rest
+
+    def _server_tools(self, tools: Any) -> List[Any]:
+        """The definitions under a server's ``tools``: the items of a list or
+        another container, the values of an object of tools by name, or the
+        object if it is one definition. Any other value is read as part of a
+        definition, not left out (#664)."""
+        by_name = self._by_name(tools)
+        if by_name is not None:
+            return list(by_name.values())
+        if isinstance(tools, Mapping):
+            return [tools]
+        held = None if texts(tools) is not None else entries(tools, MAX_NODES)
+        return [{KEY_TOOLS: tools}] if held is None else [tool for _, tool in held]
 
     def _get_tools_from_config(self, config: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Extract a flat list of tools from both config formats: a
@@ -638,18 +714,14 @@ class MCPPoisonGuard:
         return tools
 
     def _extract_mcp_server_tools(self, mcp_servers: Any) -> List[Dict[str, Any]]:
-        """Extract tools from Claude-style mcpServers dict. A server's tools
-        that are no list, such as an object of tools by name, are read as one
-        definition: ``_config_flags`` leaves them out (#664)."""
-        if not isinstance(mcp_servers, Mapping):
+        """Extract tools from Claude-style mcpServers dict, in any form a
+        server gives them."""
+        if not isinstance(mcp_servers, dict):
             raise ValueError(
                 f"'mcpServers' must be a dict, got {type(mcp_servers).__name__!r}"
             )
         tools: List[Any] = []
         for server_def in mcp_servers.values():
-            server_tools = server_def.get(KEY_TOOLS) if isinstance(server_def, Mapping) else None
-            if isinstance(server_tools, (list, tuple)):
-                tools.extend(server_tools)
-            elif server_tools is not None:
-                tools.append({KEY_TOOLS: server_tools})
+            if isinstance(server_def, dict) and server_def.get(KEY_TOOLS) is not None:
+                tools.extend(self._server_tools(server_def[KEY_TOOLS]))
         return tools

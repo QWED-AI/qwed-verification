@@ -33,14 +33,17 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   and in other objects, and for a server's `tools` when they were not a list.
   Both read all of these containers now, and bytes as text. A value of any
   other type, such as a dataclass or a generator, is not read and not
-  verified. `ConfigGuard` then lists where it is under a new field, `unread`,
+  verified, nor are bytes that are not UTF-8, or UTF-16 or UTF-32 with a byte
+  order mark. `ConfigGuard` then lists where it is under a new field, `unread`,
   with the risk `NOT_READ_IN_FULL` if it found no secret in the rest, and
   `QWEDLocal.verify_config` gives the value `NOT_READ`. A report no longer
   repeats a secret that is a key. The Action's secret scan and `scan_string`
   read text, so they were not affected.
   - **Upgrading:** pass an object as a dict (`dataclasses.asdict`,
-    `model_dump()`). A key of 40 or more letters, digits, `/`, `+` or `=` in a
-    row is now reported as a possible AWS secret key, as a value is.
+    `model_dump()`), and leave binary data out. A key of 40 or more letters,
+    digits, `/`, `+` or `=` in a row is now reported as a possible AWS secret
+    key, as a value is, unless it is public by its shape (such as a digest
+    after `sha256:`).
 
 ### Changed
 
