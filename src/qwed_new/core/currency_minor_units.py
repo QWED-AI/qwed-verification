@@ -13,6 +13,7 @@ this table and that are not ISO 4217: BTC (8, the satoshi) and ETH (18, the
 wei), each the smallest unit its own protocol defines.
 """
 
+from decimal import Decimal
 from types import MappingProxyType
 from typing import Mapping, Optional
 
@@ -54,3 +55,24 @@ def minor_units(currency: object) -> Optional[int]:
     if type(currency) is not str:
         return None
     return MINOR_UNITS.get(currency)
+
+
+def _minor_unit_problem(amount: Decimal, units: int) -> Optional[str]:
+    """Why ``amount`` cannot be paid in a currency with ``units`` decimal
+    places, or None when it can. Trailing zeros do not count (100.10 is
+    100.1)."""
+    if not amount.is_finite():
+        return "not a finite amount"
+    if amount.is_zero():
+        return None
+    # Count the places from the digits, not with normalize(), which rounds
+    # to the context's precision and would hide a long amount's last places.
+    _, digits, exponent = amount.as_tuple()
+    places = -exponent if exponent < 0 else 0
+    end = len(digits)
+    while places > 0 and end > 0 and digits[end - 1] == 0:
+        end -= 1
+        places -= 1
+    if places > units:
+        return f"{places} decimal places"
+    return None
