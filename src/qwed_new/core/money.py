@@ -7,8 +7,38 @@ Python's Decimal for exact arithmetic (no floating point errors).
 QWED uses this for invoice verification where 0.1 + 0.2 MUST equal 0.3.
 """
 
-from decimal import Decimal, DecimalException, ROUND_HALF_UP
-from typing import Union
+from decimal import (
+    Context,
+    Decimal,
+    DecimalException,
+    DivisionByZero,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    ROUND_HALF_EVEN,
+    ROUND_HALF_UP,
+    localcontext,
+)
+from typing import Optional, Union
+
+from qwed_new.core.currency_minor_units import _minor_unit_problem, minor_units
+
+_INVOICE_DECIMAL_PRECISION = 400
+_INVOICE_EXPONENT_BOUND = 999999
+
+
+def _invoice_context() -> Context:
+    """Isolated Decimal context with Inexact trapped so sums never round silently."""
+    return Context(
+        prec=_INVOICE_DECIMAL_PRECISION,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-_INVOICE_EXPONENT_BOUND,
+        Emax=_INVOICE_EXPONENT_BOUND,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow, Inexact],
+    )
 
 
 class UnitMismatchError(Exception):
@@ -175,20 +205,25 @@ def verify_invoice_total(
     subtotal: Money,
     tax: Money,
     claimed_total: Money,
-    tolerance: Decimal = Decimal("0.01")
+    tolerance: Optional[Decimal] = None,
 ) -> tuple[bool, str]:
     """
     Verify that an invoice total is mathematically correct.
-    
+
+    By default, the comparison is exact (no tolerance) and ``subtotal``,
+    ``tax``, and ``claimed_total`` must use a currency with a known minor unit
+    and no finer precision than that currency allows.
+
     Args:
         subtotal: The pre-tax amount
         tax: The tax amount
         claimed_total: The total claimed on the invoice
-        tolerance: Allowed rounding difference (default: 0.01)
-    
+        tolerance: Optional explicit non-negative Decimal tolerance. When
+            omitted (``None``), exact equality is required.
+
     Returns:
         Tuple of (is_valid, message)
-    
+
     Example:
         >>> subtotal = Money("1000.00", "INR")
         >>> tax = Money("180.00", "INR")
@@ -197,18 +232,44 @@ def verify_invoice_total(
         (True, "Invoice total is correct")
     """
     try:
-        if not isinstance(tolerance, Decimal) or not tolerance.is_finite() or tolerance < 0:
+        if tolerance is not None and (
+            not isinstance(tolerance, Decimal) or not tolerance.is_finite() or tolerance < 0
+        ):
             return False, f"Invalid tolerance: {tolerance!r} must be a finite, non-negative Decimal"
-        calculated = subtotal + tax
-        diff = abs(calculated.amount - claimed_total.amount)
-        
-        if diff <= tolerance:
+        with localcontext(_invoice_context()):
+            calculated = subtotal + tax
+            calculated._validate_currency(claimed_total)
+
+            units = minor_units(claimed_total.currency)
+            if units is None:
+                return False, (
+                    f"Unknown currency minor unit for {claimed_total.currency!r}: "
+                    "cannot verify invoice total"
+                )
+            for label, amount in (
+                ("subtotal", subtotal.amount),
+                ("tax", tax.amount),
+                ("claimed_total", claimed_total.amount),
+            ):
+                problem = _minor_unit_problem(amount, units)
+                if problem is not None:
+                    return False, (
+                        f"{label} amount {amount} is finer than the minor unit of "
+                        f"{claimed_total.currency} ({problem}; at most {units} decimal places)"
+                    )
+
+            diff = abs(calculated.amount - claimed_total.amount)
+        if diff == 0:
             return True, "Invoice total is correct"
-        else:
-            return False, (
-                f"Math error detected: {subtotal} + {tax} = {calculated}, "
-                f"but invoice claims {claimed_total}. Difference: {diff}"
+        if tolerance is not None and diff <= tolerance:
+            return True, (
+                f"Invoice total is within explicit tolerance {tolerance} "
+                f"(difference: {diff})"
             )
+        return False, (
+            f"Math error detected: {subtotal} + {tax} = {calculated}, "
+            f"but invoice claims {claimed_total}. Difference: {diff}"
+        )
     except UnitMismatchError as e:
         return False, f"Currency mismatch: {str(e)}"
     except (DecimalException, ValueError, TypeError, AttributeError) as e:

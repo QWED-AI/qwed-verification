@@ -30,7 +30,7 @@ import re
 import json
 
 from qwed_new.core.diagnostics import DiagnosticResult
-from qwed_new.core.currency_minor_units import MINOR_UNITS, minor_units
+from qwed_new.core.currency_minor_units import MINOR_UNITS, _minor_unit_problem, minor_units
 
 from .verification_context import VerificationContextDocument
 
@@ -353,24 +353,6 @@ def _round_computed_tax(amount: Decimal, units: int) -> Decimal:
     with localcontext(_money_context(exact=False)):
         return amount.quantize(Decimal(1).scaleb(-units), rounding=ROUND_HALF_EVEN)
 
-
-def _minor_unit_problem(amount: Decimal, units: int) -> Optional[str]:
-    """Why ``amount`` cannot be paid in a currency with ``units`` decimal
-    places, or None when it can. Trailing zeros do not count (100.10 is
-    100.1)."""
-    if not amount.is_finite():
-        return "not a finite amount"
-    # Count the places from the digits, not with normalize(), which rounds
-    # to the context's precision and would hide a long amount's last places.
-    _, digits, exponent = amount.as_tuple()
-    places = -exponent if exponent < 0 else 0
-    end = len(digits)
-    while places > 0 and end > 0 and digits[end - 1] == 0:
-        end -= 1
-        places -= 1
-    if places > units:
-        return f"{places} decimal places"
-    return None
 
 # Max entries in the per-instance schema-shape cache before it is cleared.
 _SHAPE_CACHE_MAX = 128
