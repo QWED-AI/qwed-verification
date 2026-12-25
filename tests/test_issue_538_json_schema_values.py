@@ -1,0 +1,375 @@
+"""#538: SchemaVerifier read numbers, equality and formats as Python does, not
+as JSON Schema does: it refused valid data and accepted data that is not."""
+
+import json
+import math
+import time
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from fractions import Fraction
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from qwed_new.core import json_schema_values as values
+from qwed_new.core.schema_verifier import SchemaVerifier
+
+
+def _verify(data, schema, **options):
+    return SchemaVerifier().verify(data, schema, **options)
+
+
+def _answer(data, schema):
+    """valid, warning (valid, with an advisory issue), invalid or BLOCKED."""
+    result = _verify(data, schema)
+    fields = result.developer_fields
+    if "is_valid" not in fields:
+        return result.status.value
+    if not fields["is_valid"]:
+        return "invalid"
+    return "warning" if fields["issues"] else "valid"
+
+
+# ---------------------------------------------------------------- multipleOf
+
+
+@pytest.mark.parametrize("value, of, answer", [
+    (0.3, 0.1, "valid"),  # the issue's case
+    (-0.3, 0.1, "valid"),
+    (19.99, 0.01, "valid"),
+    (1.1, 0.1, "valid"),
+    (0, 0.1, "valid"),
+    (-0.0, 0.1, "valid"),
+    (7.5, 2.5, "valid"),
+    (6, 3, "valid"),
+    (6.0, 3, "valid"),
+    (1e300, 0.1, "valid"),
+    (1e300, 1e-300, "valid"),
+    (1e308, 5e-324, "valid"),
+    (10**400, 0.5, "valid"),  # was BLOCKED: too large for a float
+    (0.35, 0.1, "invalid"),
+    (0.1 + 0.2, 0.1, "invalid"),  # its text is 0.30000000000000004: no tolerance
+    (19.990000000000002, 0.01, "invalid"),
+    (7.5, 5, "invalid"),
+    (7, 3, "invalid"),
+    (5e-324, 0.1, "invalid"),
+    (1e-300, 1e300, "invalid"),
+    # Accepted before: the integer was rounded to a float.
+    (100000000000000001, 10.0, "invalid"),
+    (9007199254740993, 2.0, "invalid"),
+    (10**400 + 1, 5.0, "invalid"),
+    # The reverse of it: refused before.
+    (9007199254740993, 3.0, "valid" if 9007199254740993 % 3 == 0 else "invalid"),
+])
+def test_multiple_of_is_exact(value, of, answer):
+    assert _answer(value, {"type": "number", "multipleOf": of}) == answer
+
+
+_FINITE = st.floats(allow_nan=False, allow_infinity=False)
+_NUMBERS = st.one_of(st.integers(), st.integers(min_value=2**53 - 5, max_value=2**70), _FINITE, st.integers().map(float))
+
+
+@given(value=_NUMBERS, of=st.one_of(_FINITE, st.integers()).filter(lambda number: number > 0))
+@settings(max_examples=300, deadline=None)
+def test_multiple_of_agrees_with_the_json_text(value, of):
+    exact = Fraction(Decimal(json.dumps(value))) / Fraction(Decimal(json.dumps(of)))
+    assert values.is_multiple(value, of) == (exact.denominator == 1)
+
+
+@given(count=st.integers(min_value=-10**6, max_value=10**6), of=st.sampled_from(["0.1", "0.01", "0.001", "0.25", "3", "1e-7"]))
+@settings(max_examples=200, deadline=None)
+def test_a_multiple_written_as_json_is_one(count, of):
+    assert values.is_multiple(json.loads(str(count * Decimal(of))), json.loads(of))
+
+
+# ------------------------------------------------------------------- integer
+
+
+@pytest.mark.parametrize("value, schema, answer", [
+    (1.0, {"type": "integer"}, "valid"),  # the issue's case
+    (-0.0, {"type": "integer"}, "valid"),
+    (1e300, {"type": "integer"}, "valid"),
+    (1, {"type": "integer"}, "valid"),
+    (1.0, {"type": ["integer", "null"]}, "valid"),
+    (1.0, {"type": "number"}, "valid"),
+    (1.5, {"type": "integer"}, "invalid"),
+    (1e-300, {"type": "integer"}, "invalid"),
+    (True, {"type": "integer"}, "invalid"),
+    (False, {"type": ["integer", "number"]}, "invalid"),
+    ("1.0", {"type": "integer"}, "invalid"),
+    (None, {"type": "integer"}, "invalid"),
+    ([1.0], {"type": "integer"}, "invalid"),
+    (1.0, {"type": "integer", "minimum": 2}, "invalid"),  # its other rules still run
+    (1.0, {"type": "integer", "multipleOf": 2}, "invalid"),
+    (1.0, {"not": {"type": "integer"}}, "invalid"),
+    (1.5, {"not": {"type": "integer"}}, "valid"),
+    (1.0, {"oneOf": [{"type": "number"}, {"type": "integer"}]}, "invalid"),
+    (1.0, {"anyOf": [{"type": "string"}, {"type": "integer"}]}, "valid"),
+    (math.nan, {"type": "integer"}, "BLOCKED"),
+    (math.inf, {"type": "integer"}, "BLOCKED"),
+    (-math.inf, {"type": "number", "multipleOf": 0.1}, "BLOCKED"),
+    (math.nan, {"type": "number", "enum": [math.nan]}, "BLOCKED"),
+])
+def test_a_number_without_a_fraction_is_an_integer(value, schema, answer):
+    assert _answer(value, schema) == answer
+
+
+# ------------------------------------------------------------------ equality
+
+
+@pytest.mark.parametrize("value, other, equal", [
+    (1, 1.0, True),
+    (0, -0.0, True),
+    (10**23, 1e23, True),  # the same number as JSON text
+    (True, 1, False),
+    (True, 1.0, False),
+    (False, 0, False),
+    (False, 0.0, False),
+    (1, "1", False),
+    (True, "true", False),
+    (None, False, False),
+    (None, 0, False),
+    ("", None, False),
+    ([], {}, False),
+    ([True], [1], False),
+    ([1], [1.0], True),
+    ([1, 2], [2, 1], False),
+    ([1], [1, 1], False),
+    ({"a": False}, {"a": 0}, False),
+    ({"a": [{"b": True}]}, {"a": [{"b": 1}]}, False),
+    ({"a": 1, "b": 2}, {"b": 2.0, "a": 1.0}, True),
+    ({"a": 1}, {"a": 1, "b": 1}, False),
+    ({"a": None}, {"b": None}, False),
+    (2**53 + 1, float(2**53), False),
+    ("a", "A", False),
+    ("\u0430", "a", False),  # a Cyrillic letter
+    ("a\u200b", "a", False),
+    ("\ufb01", "fi", False),  # JSON Schema does not normalise text
+])
+def test_equality_is_that_of_json(value, other, equal):
+    for left, right in ((value, other), (other, value)):
+        assert values.json_equal(left, right) is equal
+        expected = "valid" if equal else "invalid"
+        assert _answer(left, {"const": right}) == expected
+        assert _answer(left, {"enum": ["no", right]}) == expected
+        assert _answer([left, right], {"type": "array", "uniqueItems": True}) == ("invalid" if equal else "valid")
+
+
+def test_what_is_equal_to_itself():
+    for value in (None, True, 0, 1.5, "", "a", [], {}, [None, [1]], {"a": {"b": [False]}}):
+        assert _answer(value, {"const": json.loads(json.dumps(value))}) == "valid"
+        assert _answer(value, {"enum": [value]}) == "valid"
+    assert _answer(1, {"enum": []}) == "invalid"
+    assert _answer("a", {"enum": []}) == "invalid"
+
+
+_JSON = st.recursive(
+    st.one_of(st.none(), st.booleans(), st.integers(-2, 2), st.sampled_from([0.0, -0.0, 1.0, 1.5, 1e23]), st.just(10**23), st.sampled_from(["", "1", "a"])),
+    lambda inner: st.one_of(st.lists(inner, max_size=3), st.dictionaries(st.sampled_from("ab"), inner, max_size=2)),
+    max_leaves=6,
+)
+
+
+def _spelled(value):
+    """A second, plain way to say what is equal: the value written with its
+    numbers in one form."""
+    if value is None or isinstance(value, (bool, str)):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ",".join(_spelled(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(name)}:{_spelled(value[name])}" for name in sorted(value)) + "}"
+    return str(Fraction(Decimal(json.dumps(value))))
+
+
+@given(left=_JSON, right=_JSON)
+@settings(max_examples=500, deadline=None)
+def test_equality_and_uniqueness_agree_with_one_spelling(left, right):
+    equal = _spelled(left) == _spelled(right)
+    assert values.json_equal(left, right) == equal
+    assert values.is_one_of(left, [right]) == equal
+    assert values.all_different([left, right]) == (not equal)
+
+
+def test_uniqueness_of_what_json_does_not_have():
+    assert _answer([(1, 2), [1, 2]], {"type": "array", "uniqueItems": True}) == "invalid"  # written alike
+    result = _verify([bytearray(b"a"), 1], {"type": "array", "uniqueItems": True})
+    assert result.status.value == "BLOCKED"
+    with pytest.raises(TypeError):
+        values.all_different([bytearray(b"a")])
+
+
+def test_parts_that_are_shared_or_hold_themselves_end():
+    def nest(depth):
+        value = [1]
+        for _ in range(depth):
+            value = [value, value]
+        return value
+
+    started = time.perf_counter()
+    assert values.json_equal(nest(200), nest(200))
+    assert not values.json_equal(nest(200), nest(199))
+    assert not values.all_different([nest(200), nest(200)])
+    first, second = [], []
+    first.append(first)
+    second.append(second)
+    assert values.json_equal(first, second)
+    assert time.perf_counter() - started < 5
+    assert _answer(first, {"const": second}) == "BLOCKED"  # the evidence cannot hold it
+
+
+def test_a_deep_value_is_not_verified():
+    deep = []
+    for _ in range(100_000):
+        deep = [deep]
+    assert _answer([deep], {"type": "array", "uniqueItems": True}) == "BLOCKED"
+
+
+# -------------------------------------------------------------------- bounds
+
+
+@pytest.mark.parametrize("value, schema, answer", [
+    (10**23, {"maximum": 1e23}, "valid"),
+    (10**23, {"minimum": 1e23}, "valid"),
+    (10**23, {"exclusiveMinimum": 1e23}, "invalid"),  # accepted before
+    (1e23, {"maximum": 10**23 - 1}, "invalid"),  # accepted before
+    (1e23, {"exclusiveMaximum": 10**23}, "invalid"),  # accepted before
+    (1e23, {"exclusiveMaximum": 10**23 + 1}, "valid"),
+    (2**53 + 1, {"maximum": float(2**53)}, "invalid"),
+    (0.1, {"minimum": 0.1, "maximum": 0.1}, "valid"),
+    (0.1, {"exclusiveMinimum": 0.1}, "invalid"),
+    (10**400, {"minimum": 1e308}, "valid"),
+    (-(10**400), {"minimum": -1e308}, "invalid"),
+])
+def test_bounds_compare_the_numbers_as_written(value, schema, answer):
+    assert _answer(value, {"type": "number", **schema}) == answer
+
+
+@given(left=_NUMBERS, right=_NUMBERS)
+@settings(max_examples=300, deadline=None)
+def test_the_order_of_numbers_agrees_with_the_json_text(left, right):
+    a, b = Decimal(json.dumps(left)), Decimal(json.dumps(right))
+    assert (values.comparable(left) < values.comparable(right)) == (a < b)
+    assert (values.comparable(left) == values.comparable(right)) == (a == b)
+
+
+# ------------------------------------------------------------------- formats
+
+_FORMAT_CASES = {
+    "date": (
+        ["2026-02-28", "2024-02-29", "2000-02-29", "0000-02-29", "9999-12-31", "0001-01-01"],
+        [
+            "2026-13-01", "2026-02-30",  # the issue's cases
+            "2026-00-10", "2026-01-00", "2026-04-31", "2026-02-29", "1900-02-29", "0001-02-29", "",
+            "not-a-date", "20260101", "2026-W01-1", "2026-001", "26-01-01", "2026-1-1", "02026-01-01", "+2026-01-01",
+            " 2026-01-01", "2026-01-01 ", "2026-01-01\n", "\t2026-01-01", "2026-01-01T00:00:00Z", "2026/01/01",
+            "2026_01_01", "2026\u201001\u201001", "2026\u201301\u201301", "2026-01-0\u200b1",
+            "\u0662\u0660\u0662\u0666-01-01", "\uff12026-01-01", "2026-01-0\u00b2",
+        ],
+    ),
+    "date-time": (
+        [
+            "2026-02-28T10:00:00Z", "2026-02-28t10:00:00z", "2026-02-28T10:00:00.123456789+05:30",
+            "2026-02-28T00:00:00-00:00", "2026-02-28T23:59:59+23:59", "2016-12-31T23:59:60Z",
+            "2016-12-31T15:59:60-08:00", "2017-01-01T05:29:60+05:30", "2016-12-31T23:59:60.5Z",
+        ],
+        [
+            "2026-02-30T10:00:00Z", "2026-13-01T10:00:00Z", "2026-02-28T24:00:00Z", "2026-02-28T10:60:00Z",
+            "2026-02-28T10:00:61Z", "2016-12-31T22:59:60Z", "2016-12-31T23:58:60Z", "2016-12-31T23:59:60+01:00",
+            "2026-02-28T10:00:00", "2026-02-28T10:00Z", "2026-02-28T10:00:00.Z", "2026-02-28T10:00:00,5Z",
+            "2026-02-28T10:00:00+24:00", "2026-02-28T10:00:00+05:60", "2026-02-28T10:00:00+0530",
+            "2026-02-28T10:00:00+05", "2026-02-28T10:00:00\u221205:00", "2026-02-28 10:00:00Z", "2026-02-28",
+            "2026-02-28T10:00:00Zjunk", "2026-02-28T10:00:00Z\n", " 2026-02-28T10:00:00Z", "", "2026-02-28T10:00:00ZZ",
+            "2026-02-28T1\u0660:00:00Z", "2026-02-28T10:00:00\uff3a",
+        ],
+    ),
+    "ipv4": (
+        ["0.0.0.0", "255.255.255.255", "192.168.10.1"],
+        [
+            "256.1.1.1", "999.999.999.999", "1.2.3", "1.2.3.4.5", "1.2.3.4\n", " 1.2.3.4", "01.2.3.4", "1.2.3.04",
+            "1..2.3", "1.2.3.", "1,2,3,4", "\u0661.2.3.4", "1\u30022.3.4", "0x1.2.3.4", "1.2.3.4/8", "",
+        ],
+    ),
+    "email": (
+        ["a@b.co", "First.Last+tag@mail.example.com", "A_B%c@EXAMPLE.ORG"],
+        [
+            "a@b.co\n", "a@b", "@b.co", "a b@c.co", "a@b.c", "a@b.co ", "a@@b.co", "", "a@b.c\u017fo",
+            "\u0430@b.co", "a@b.co\u200b", "a@b.c\u212a",
+        ],
+    ),
+    "uuid": (
+        ["123e4567-e89b-12d3-a456-426614174000", "123E4567-E89B-12D3-A456-426614174000"],
+        [
+            "123e4567-e89b-12d3-a456-426614174000\n", "123e4567e89b12d3a456426614174000",
+            "{123e4567-e89b-12d3-a456-426614174000}", "123e4567-e89b-12d3-a456-42661417400",
+            "123e4567-e89b-12d3-a456-4266141740000", "g23e4567-e89b-12d3-a456-426614174000",
+            "\u0661" + "23e4567-e89b-12d3-a456-426614174000", "",
+        ],
+    ),
+    "uri": (
+        [
+            "https://qwedai.tech", "HTTP://example.com/a?b=c#d", "http://[::1]:8000/", "https://a.example/%20x",
+            "https://user@example.com",
+        ],
+        [
+            "https://", "https:///path", "https://?q", "http//example.com", "example.com", " https://example.com",
+            "https://example.com\n", "https://exa mple.com", "https://example.com/<a>", "https://example.com/a\\b",
+            "https://ex\u0430mple.com", "https://example.com/\u200b", "",
+            "mailto:a@b.co",  # a URI, but of the format only http and https are known, as before
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("name, text, answer", [
+    (name, text, answer)
+    for name, (good, bad) in _FORMAT_CASES.items()
+    for texts, answer in ((good, "valid"), (bad, "warning"))
+    for text in texts
+])
+def test_a_format_reads_the_whole_text(name, text, answer):
+    # A warning, never an error: a format is advisory in JSON Schema.
+    assert _answer(text, {"type": "string", "format": name}) == answer
+
+
+def test_a_format_applies_to_text_only_and_an_unknown_one_is_not_checked():
+    assert _answer(20260101, {"format": "date"}) == "valid"
+    for name in ("time", "ipv6", "hostname", "Date", "date ", "", "\u0430date"):
+        assert values.has_format("anything", name) is None
+        assert _answer("anything", {"type": "string", "format": name}) == "valid"
+
+
+@given(day=st.dates())
+def test_every_date_is_one(day):
+    assert values.has_format(day.isoformat(), "date")
+
+
+@given(year=st.integers(0, 9999), month=st.integers(0, 99), day=st.integers(0, 99))
+@settings(max_examples=300)
+def test_no_other_date_is_one(year, month, day):
+    try:
+        date(year or 2000, month, day)  # the year 0000 is a leap year
+        exists = True
+    except ValueError:
+        exists = False
+    assert values.has_format(f"{year:04}-{month:02}-{day:02}", "date") is exists
+
+
+@given(
+    moment=st.datetimes(min_value=datetime(2, 1, 1), max_value=datetime(9998, 1, 1)),
+    minutes=st.integers(-1439, 1439),
+)
+def test_every_date_time_is_one(moment, minutes):
+    text = moment.replace(tzinfo=timezone(timedelta(minutes=minutes))).isoformat()
+    assert values.has_format(text, "date-time")
+    assert not values.has_format(text + "\n", "date-time")
+
+
+def test_long_text_is_read_in_linear_time():
+    started = time.perf_counter()
+    for name in _FORMAT_CASES:
+        for text in ("a" * 200_000, "a@" + "a." * 100_000, "a@" + "." * 200_000, "1" * 200_000, "https://" + "a" * 200_000 + "\n",
+                     "2026-01-01T00:00:00." + "1" * 200_000):
+            values.has_format(text, name)
+    assert time.perf_counter() - started < 5

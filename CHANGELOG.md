@@ -65,6 +65,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     their number and their memory. A daemonic `multiprocessing` process cannot
     start one, so the value is `UNKNOWN` there. A program frozen with
     PyInstaller must call `multiprocessing.freeze_support()` first.
+- **`SchemaVerifier` reads numbers, equality and formats as JSON Schema does
+  (#538).** It used Python's own rules, which refused valid data and called
+  some data valid that is not.
+  - `multipleOf` is exact, on the decimal the JSON text spells: 0.3 is a
+    multiple of 0.1. A large integer is no longer rounded to a float first:
+    100000000000000001 was taken as a multiple of 10.0. `minimum`, `maximum`
+    and the exclusive bounds compare a large integer and a float the same way.
+  - A number with no fractional part is an `integer`, so 1.0 is one.
+  - `enum`, `const` and `uniqueItems` tell `true` from 1 and `false` from 0,
+    also inside lists and objects. `uniqueItems` finds `[0]` and `[0.0]` equal.
+  - The formats `date` and `date-time` check the calendar, the time and the
+    zone (RFC 3339), and `ipv4` the range of each part. `email`, `uuid` and
+    `ipv4` no longer take a last newline, nor `ipv4` digits of other scripts,
+    and `uri` needs a host. A format is still advisory: a wrong one is a
+    `WARNING`, and the data stays valid.
+  - **Upgrading:** data with 1.0 where the schema says `integer` is valid now,
+    and so is no longer a match for `not: {type: integer}`. Data with 1 where
+    `enum` or `const` says `true` (or 0 for `false`, and the reverse) is not
+    valid now. Text that is not a real date or date-time, or that has no zone,
+    gets a `format_violation` warning. The `proof_ref` changes where one of
+    these rules now reads the data or a branch of the schema differently.
 
 ### Changed
 

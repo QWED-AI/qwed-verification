@@ -31,6 +31,9 @@ import json
 
 from qwed_new.core.diagnostics import DiagnosticResult
 from qwed_new.core.currency_minor_units import MINOR_UNITS, minor_units
+from qwed_new.core.json_schema_values import (
+    all_different, comparable, has_format, is_integer, is_multiple, is_number, is_one_of, json_equal,
+)
 
 from .verification_context import VerificationContextDocument
 
@@ -335,11 +338,6 @@ def _exact_money(operation: Any) -> Decimal:
     need rounding raises Inexact, so no check compares a rounded value."""
     with localcontext(_money_context(exact=True)):
         return operation()
-
-
-def _is_number(value: Any) -> bool:
-    """An int or a float, and not a bool."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _ucp_tax_key(transaction: Dict[str, Any]) -> str:
@@ -1189,9 +1187,9 @@ class SchemaVerifier:
         
         # Special handling: integer vs number
         if type_name == "integer":
-            return isinstance(data, int) and not isinstance(data, bool)
+            return is_integer(data)
         if type_name == "number":
-            return isinstance(data, (int, float)) and not isinstance(data, bool)
+            return is_number(data)
         if type_name == "boolean":
             return isinstance(data, bool)
         
@@ -1208,7 +1206,7 @@ class SchemaVerifier:
         """Check if data is in the allowed enum values."""
         stats["constraints_checked"] += 1
         
-        if data not in enum_values:
+        if not is_one_of(data, enum_values):
             issues.append(SchemaIssue(
                 path=path,
                 issue_type="enum_violation",
@@ -1228,7 +1226,7 @@ class SchemaVerifier:
         """Check if data equals the const value."""
         stats["constraints_checked"] += 1
         
-        if data != const_value:
+        if not json_equal(data, const_value):
             issues.append(SchemaIssue(
                 path=path,
                 issue_type="const_violation",
@@ -1298,25 +1296,15 @@ class SchemaVerifier:
         """Validate string format."""
         stats["constraints_checked"] += 1
         
-        formats = {
-            "email": r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$",
-            "uri": r"^https?://",
-            "date": r"^\d{4}-\d{2}-\d{2}$",
-            "date-time": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
-            "uuid": r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            "ipv4": r"^(\d{1,3}\.){3}\d{1,3}$",
-        }
-        
-        if format_name in formats:
-            if not re.search(formats[format_name], data, re.IGNORECASE):
-                issues.append(SchemaIssue(
-                    path=path,
-                    issue_type="format_violation",
-                    expected=f"format '{format_name}'",
-                    actual=data[:30] + "..." if len(data) > 30 else data,
-                    severity="WARNING",  # Format is advisory per spec
-                    message=f"String does not match format '{format_name}'"
-                ))
+        if has_format(data, format_name) is False:
+            issues.append(SchemaIssue(
+                path=path,
+                issue_type="format_violation",
+                expected=f"format '{format_name}'",
+                actual=data[:30] + "..." if len(data) > 30 else data,
+                severity="WARNING",  # Format is advisory per spec
+                message=f"String does not match format '{format_name}'"
+            ))
     
     def _validate_number(
         self,
@@ -1327,11 +1315,12 @@ class SchemaVerifier:
         stats: Dict[str, int]
     ) -> None:
         """Validate numeric constraints."""
+        number = comparable(data)
         
         # minimum
         if "minimum" in schema:
             stats["constraints_checked"] += 1
-            if data < schema["minimum"]:
+            if number < comparable(schema["minimum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1343,7 +1332,7 @@ class SchemaVerifier:
         # maximum
         if "maximum" in schema:
             stats["constraints_checked"] += 1
-            if data > schema["maximum"]:
+            if number > comparable(schema["maximum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1355,7 +1344,7 @@ class SchemaVerifier:
         # exclusiveMinimum
         if "exclusiveMinimum" in schema:
             stats["constraints_checked"] += 1
-            if data <= schema["exclusiveMinimum"]:
+            if number <= comparable(schema["exclusiveMinimum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1367,7 +1356,7 @@ class SchemaVerifier:
         # exclusiveMaximum
         if "exclusiveMaximum" in schema:
             stats["constraints_checked"] += 1
-            if data >= schema["exclusiveMaximum"]:
+            if number >= comparable(schema["exclusiveMaximum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1379,7 +1368,7 @@ class SchemaVerifier:
         # multipleOf
         if "multipleOf" in schema:
             stats["constraints_checked"] += 1
-            if data % schema["multipleOf"] != 0:
+            if not is_multiple(data, schema["multipleOf"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1428,20 +1417,14 @@ class SchemaVerifier:
         if schema.get("uniqueItems"):
             stats["constraints_checked"] += 1
             try:
-                # Try to check uniqueness (works for hashable items)
-                seen = set()
-                for item in data:
-                    item_key = json.dumps(item, sort_keys=True) if isinstance(item, (dict, list)) else item
-                    if item_key in seen:
-                        issues.append(SchemaIssue(
-                            path=path,
-                            issue_type="uniqueness_violation",
-                            expected="unique items",
-                            actual="duplicate found",
-                            message="Array contains duplicate items"
-                        ))
-                        break
-                    seen.add(item_key)
+                if not all_different(data):
+                    issues.append(SchemaIssue(
+                        path=path,
+                        issue_type="uniqueness_violation",
+                        expected="unique items",
+                        actual="duplicate found",
+                        message="Array contains duplicate items"
+                    ))
             except (TypeError, ValueError) as exc:
                 issues.append(SchemaIssue(
                     path=path,
@@ -1661,7 +1644,7 @@ class SchemaVerifier:
         numbers and they differ: two tax claims that differ cannot both be
         right, and a total check reads only one of them (#831 review)."""
         tax, alias = node.get("tax"), node.get("tax_amount")
-        if not (_is_number(tax) and _is_number(alias)):
+        if not (is_number(tax) and is_number(alias)):
             return
         stats["constraints_checked"] += 1
         claimed, alias_claimed = _money(tax), _money(alias)
@@ -1736,13 +1719,13 @@ class SchemaVerifier:
         total check does (#818, #831 review)."""
         claims = [
             (key, transaction[key]) for key in ("tax", "tax_amount")
-            if key in transaction and _is_number(transaction[key])
+            if key in transaction and is_number(transaction[key])
         ]
         # Two claims that differ are refused by the base check's pass over
         # the instance, before these rules run.
         subtotal, rate = transaction.get("subtotal"), transaction.get("tax_rate")
         # No tax claimed: nothing to compare, so nothing is computed.
-        if not claims or "tax_rate" not in transaction or not (_is_number(subtotal) and _is_number(rate)):
+        if not claims or "tax_rate" not in transaction or not (is_number(subtotal) and is_number(rate)):
             return
         units = minor_units(currency)
         expected = _round_computed_tax(_exact_money(lambda: _money(subtotal) * _money(rate)), units)
