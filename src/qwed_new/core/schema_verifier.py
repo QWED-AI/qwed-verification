@@ -111,7 +111,7 @@ def _set_to_sorted_list(o: Any) -> Any:
 _EVIDENCE_ENCODER = json.JSONEncoder(sort_keys=True, allow_nan=False, default=_set_to_sorted_list)
 
 
-def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
+def _evidence_proof_data(evidence: Dict[str, Any], plain: Tuple[str, ...] = ()) -> str:
     """Serialize proof evidence to a canonical JSON string for proof_ref.
 
     Fails closed (raises ValueError) on unsupported values, non-string dict
@@ -123,7 +123,8 @@ def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
     Cycles and unsupported types are detected by the encoder itself (it tracks
     containers along the current path and routes unknown types through
     ``_set_to_sorted_list``), so the fail-closed pre-pass reduces to the one
-    check the encoder does not make: non-string mapping keys.
+    check the encoder does not make: non-string mapping keys. *plain* names
+    the parts of the evidence that came from ``as_json``, which refused them.
 
     Raises:
         ValueError: if the evidence contains a cycle, a non-string key, a
@@ -135,7 +136,7 @@ def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
         raise ValueError("cyclic or non-finite value cannot be serialized into proof evidence") from exc
     except (TypeError, RecursionError) as exc:
         raise ValueError("proof evidence could not be serialized deterministically") from exc
-    _assert_string_keys(evidence)
+    _assert_string_keys({name: part for name, part in evidence.items() if name not in plain})
     return proof_data
 
 
@@ -515,6 +516,8 @@ class SchemaVerifier:
             )
 
         try:
+            # Every check, the shape cache and the evidence read plain values.
+            schema = as_json(schema)
             schema_errors = self._schema_shape_errors(schema)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
             return DiagnosticResult.blocked(
@@ -540,8 +543,7 @@ class SchemaVerifier:
         stats = {"paths_checked": 0, "constraints_checked": 0}
 
         try:
-            # The check and the evidence below read the same plain copy.
-            data, schema = as_json(data), as_json(schema)
+            data = as_json(data)
             self._validate_node(data, schema, "$", issues, stats, strict, currency)
             if currency is not None:
                 self._check_amounts_in_minor_units(data, issues, stats, currency)
@@ -584,7 +586,7 @@ class SchemaVerifier:
             **self._options_evidence(strict, currency),
         }
         try:
-            proof_data = _evidence_proof_data(schema_evidence)
+            proof_data = _evidence_proof_data(schema_evidence, plain=("schema", "instance"))
         except ValueError as exc:
             return DiagnosticResult.blocked(
                 "Schema verification blocked: proof evidence could not be normalized",
@@ -1835,6 +1837,18 @@ class SchemaVerifier:
             }
         }
         
+        try:
+            # The base check, the arithmetic and the evidence read one copy.
+            transaction = as_json(transaction)
+        except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
+            return DiagnosticResult.blocked(
+                "UCP transaction verification blocked: an unexpected validation error occurred",
+                {
+                    "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
+                    "error_type": type(exc).__name__,
+                },
+            )
+
         # The transaction may declare its own currency (e.g. "JPY"). Resolve
         # the effective currency ONCE so validation, developer fields, and
         # proof evidence all report and use the same value — otherwise the
@@ -1909,7 +1923,7 @@ class SchemaVerifier:
                 # As the base check above was run: not strict, in this currency.
                 **self._options_evidence(False, effective_currency),
             }
-            proof_data = _evidence_proof_data(ucp_evidence)
+            proof_data = _evidence_proof_data(ucp_evidence, plain=("schema", "instance"))
         except ValueError as exc:
             return DiagnosticResult.blocked(
                 "UCP transaction verification blocked: proof evidence could not be normalized",

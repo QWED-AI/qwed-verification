@@ -1431,7 +1431,7 @@ class TestEvidenceNormalization:
         from unittest.mock import patch
         seen = []
 
-        def boom_evidence(evidence):
+        def boom_evidence(evidence, plain):
             seen.append(evidence)
             raise ValueError("boom")
 
@@ -1466,10 +1466,10 @@ class TestEvidenceNormalization:
         real = _evidence_proof_data
         calls = []
 
-        def fail_on_ucp_evidence(evidence):
+        def fail_on_ucp_evidence(evidence, plain=()):
             calls.append(evidence)
             if len(calls) == 1:
-                return real(evidence)
+                return real(evidence, plain)
             raise ValueError("boom")
 
         with patch("qwed_new.core.schema_verifier._evidence_proof_data", side_effect=fail_on_ucp_evidence):

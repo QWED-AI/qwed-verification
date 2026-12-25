@@ -66,6 +66,8 @@ _KINDS: Mapping[type, str] = {
     type(None): "null", set: "array", frozenset: "array",
 }
 _SETS = (set, frozenset)
+_PLAIN_SCALARS = frozenset({str, int, float, bool, type(None)})
+_PLAIN_CONTAINERS = frozenset({dict, list})
 _CONTAINERS = frozenset({"array", "object"})
 
 
@@ -81,20 +83,44 @@ def _kind(value: Any) -> str:
     raise TypeError(f"not a JSON value: {type(value).__name__}")
 
 
+def _is_plain(value: Any) -> bool:
+    """Whether *value* is made of plain dicts with string names, lists,
+    strings, numbers, booleans and None, and of no subclass of them."""
+    pending, seen = [[value]], set()
+    for node in pending:  # which grows as containers are found
+        if type(node) is dict:
+            for name in node:
+                if type(name) is not str:
+                    return False
+            node = node.values()
+        for part in node:
+            if type(part) not in _PLAIN_SCALARS:
+                if type(part) not in _PLAIN_CONTAINERS:
+                    return False
+                if id(part) not in seen:
+                    seen.add(id(part))
+                    pending.append(part)
+    return True
+
+
 def as_json(value: Any) -> Any:
-    """A copy of *value* in plain dicts, lists, strings and numbers. A tuple
+    """*value* in plain dicts, lists, strings and numbers: itself if it is made
+    of those alone, as parsed JSON is, or else a copy. In the copy a tuple
     becomes a list and a set a sorted list, as the evidence writes them, and a
     subclass loses the methods it brought: it may compare, count or list its
     items in its own way.
 
     Raises TypeError for what JSON does not have, wherever it is: a Decimal, a
     date, a name that is no string. A part that is used many times is copied
-    once, and one that holds itself gives a copy that does."""
+    once, and one that holds itself gives a copy that does; in a set, that or
+    too many sets in each other raises RecursionError."""
+    if _is_plain(value):
+        return value
     copies: Dict[int, Any] = {}
     pending: List[Tuple[Any, Any]] = []
 
     def copy(part: Any) -> Any:
-        if part is None or type(part) in (str, int, float, bool):
+        if type(part) in _PLAIN_SCALARS:
             return part
         kind = _kind(part)
         if kind == "string":
@@ -174,8 +200,8 @@ def is_one_of(value: Any, allowed: List[Any]) -> bool:
 def all_different(items: List[Any]) -> bool:
     """Whether no two of *items* are equal as JSON values. Raises TypeError
     for a value JSON does not have, ValueError for one that holds itself."""
-    numbers: Dict[int, int] = {}
-    contents: Dict[Hashable, int] = {}
+    numbers: Dict[int, str] = {}
+    contents: Dict[Hashable, str] = {}
     seen = set()
     for item in items:
         if _kind(item) in _CONTAINERS:
@@ -187,14 +213,27 @@ def all_different(items: List[Any]) -> bool:
     return True
 
 
-def _key(value: Any, numbers: Dict[int, int]) -> Hashable:
+def _key(value: Any, numbers: Dict[int, str]) -> Hashable:
     """What equal values share and different ones do not. *numbers* holds the
-    number of each array and object, by its id."""
+    number of each array and object, by its id.
+
+    A number is written as text: Python gives many numbers one hash (0, and
+    each multiple of 2**61 - 1), and a set of those is slow. The hash of a text
+    is not known outside the process."""
     kind = _kind(value)
-    return numbers[id(value)] if kind in _CONTAINERS else (kind, _scalar(kind, value))
+    if kind in _CONTAINERS:
+        return numbers[id(value)]
+    if kind != "number":
+        return kind, value
+    value = comparable(value)
+    if isinstance(value, float):
+        if not value.is_integer():
+            return kind, repr(value)
+        value = int(value)
+    return kind, hex(value)  # str(value) has a limit of 4,300 digits
 
 
-def _number_containers(root: Any, numbers: Dict[int, int], contents: Dict[Hashable, int]) -> None:
+def _number_containers(root: Any, numbers: Dict[int, str], contents: Dict[Hashable, str]) -> None:
     """Give *root* and each array and object in it a number, the same one for
     the same content, the inner ones first. No recursion, so depth is not
     limited, and a part that is used many times is read once."""
@@ -215,7 +254,7 @@ def _number_containers(root: Any, numbers: Dict[int, int], contents: Dict[Hashab
             continue
         keys = [_key(part, numbers) for part in parts]
         content: Hashable = tuple(keys) if is_array else frozenset(zip(value, keys))
-        numbers[id(value)] = contents.setdefault(content, len(contents))
+        numbers[id(value)] = contents.setdefault(content, f"#{len(contents)}")
 
 
 # -------------------------------------------------------------------- formats

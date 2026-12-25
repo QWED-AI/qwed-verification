@@ -3,6 +3,7 @@ as JSON Schema does: it refused valid data and accepted data that is not."""
 
 import json
 import math
+import sys
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -13,6 +14,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from qwed_new.core import json_schema_values as values
+from qwed_new.core.diagnostics import DiagnosticStatus
 from qwed_new.core.schema_verifier import SchemaVerifier
 
 
@@ -327,6 +329,116 @@ def test_a_subclass_of_an_array_does_not_hide_its_items(base):
     own = _with_its_own_rules(base)((2, 1))
     assert _answer(own, {"items": {"type": "string"}}) == "invalid"
     assert _verify(own, {}).proof_ref == _verify(base((2, 1)), {}).proof_ref
+
+
+class _AlwaysLarger(int):
+    def __ge__(self, other):
+        return True
+
+    __gt__ = __ge__
+
+    def __lt__(self, other):
+        return False
+
+    __le__ = __lt__
+
+    def __str__(self):
+        return "999"
+
+
+def test_the_shape_of_the_schema_is_checked_on_plain_values():
+    verifier = SchemaVerifier()
+    for minimum in (_AlwaysLarger(-1), -1):  # the first must not leave its answer in the cache
+        result = verifier.verify("", {"minLength": minimum})
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.constraint_id == "schema_verifier.parse_error"
+    for keyword, plain, own in [("required", ["a"], ("a",)), ("enum", [1, 2], {1, 2}), ("type", ["object"], ("object",))]:
+        assert _verify({"a": 1}, {keyword: own}).proof_ref == _verify({"a": 1}, {keyword: plain}).proof_ref
+    assert _verify(1, {"enum": [Decimal(1)]}).status is DiagnosticStatus.BLOCKED
+
+
+def test_a_ucp_transaction_is_read_once():
+    class Other(dict):
+        """Says something else when it is listed than when it is asked."""
+
+        def items(self):
+            return [(name, 999) for name in self]
+
+    verifier = SchemaVerifier()
+    plain = verifier.verify_ucp_transaction({"subtotal": 11, "total": 11, "note": 1})
+    assert plain.developer_fields["is_valid"] is True
+    for own in (
+        {"subtotal": 11, "total": _AlwaysLarger(11), "note": 1},
+        Other(subtotal=11, total=11, note=1),
+    ):
+        result = verifier.verify_ucp_transaction(own)
+        assert result.developer_fields["is_valid"] is True
+        assert result.proof_ref == plain.proof_ref
+    wrong = verifier.verify_ucp_transaction({"subtotal": 11, "total": _AlwaysLarger(12)})
+    assert wrong.developer_fields["is_valid"] is False
+    for value in (object(), {"subtotal": 1, "total": Decimal(1)}, {"subtotal": 1, "total": 1, 2: 3}):
+        blocked = verifier.verify_ucp_transaction(value)
+        assert blocked.status is DiagnosticStatus.BLOCKED
+        assert blocked.constraint_id == "schema_verifier.validation_error"
+
+
+@pytest.mark.parametrize("make", [
+    lambda number: number, lambda number: [number], lambda number: {"a": number}, lambda number: [[number], []],
+])
+def test_numbers_with_one_hash_are_told_apart_by_their_text(make):
+    same = [sys.hash_info.modulus * count for count in range(1000)]
+    assert len({hash(number) for number in same}) == 1
+    items = [make(number) for number in same]
+    numbers, contents = {}, {}
+    for item in items:
+        if isinstance(item, (list, dict)):
+            values._number_containers(item, numbers, contents)
+    keys = [values._key(item, numbers) for item in items]
+    assert len({hash(key) for key in keys}) > 990
+    assert len({hash(content) for content in contents}) >= min(len(contents), 990)
+    assert values.all_different(items)
+    assert not values.all_different([*items, make(float(0))])
+
+
+def test_numbers_that_differ_are_unique_at_any_depth():
+    different = [0.1, 0.2, 0.30000000000000004, 0.3, 1e-320, 5e-324, 1, 1.5, 2**53, 2**53 + 1, 1e23, 1e300]
+    for make in (lambda number: number, lambda number: [number], lambda number: {"a": [number]}):
+        assert _answer([make(number) for number in different], {"uniqueItems": True}) == "valid"
+        for number in different:
+            twice = [make(number) for number in (*different, number)]
+            assert _answer(twice, {"uniqueItems": True}) == "invalid"
+
+
+def test_no_key_of_an_array_has_a_hash_known_outside_the_process():
+    numbers, contents = {}, {}
+    values._number_containers([[], [[]], {"a": []}], numbers, contents)
+    assert len(contents) == 4
+    assert all(type(number) is str for number in numbers.values())
+
+
+def test_plain_data_is_not_copied():
+    for value in (None, 1, "a", [], {}, [1, "a", None, True, 1.5], {"a": [{"b": []}], "c": {}}):
+        assert values.as_json(value) is value
+    class Name(str):
+        pass
+
+    for odd in ((), {1}, Name("a"), {Name("a"): 1}, _with_its_own_rules(int)(1), _with_its_own_rules(dict)(), _with_its_own_rules(list)()):
+        for value in (odd, [1, odd], {"a": 1, "b": odd}, [[{"a": [odd]}]], [[], {}, {"a": {"b": odd}}]):
+            assert values.as_json(value) is not value
+
+
+def test_sets_that_hold_themselves_or_are_too_deep_are_not_judged():
+    class Hashable(list):
+        __hash__ = object.__hash__
+
+    member = Hashable()
+    member.append(frozenset({member}))
+    deep = frozenset()
+    for _ in range(20_000):
+        deep = frozenset({deep})
+    for value in (member, {member}, {"a": [member]}, deep):
+        assert _answer(value, {}) == "BLOCKED"
+        assert _answer(value, {"not": {"type": "array"}}) == "BLOCKED"
 
 
 def test_two_objects_with_other_values_are_different():
