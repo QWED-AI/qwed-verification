@@ -149,7 +149,9 @@ def _alt_ipv4_literal(host: str):
     for part in parts:
         low = part.lower()
         try:
-            if low.startswith("0x"):
+            if low == "0x":  # 0 to a WHATWG URL parser: 127.0x.0x.1
+                nums.append(0)
+            elif low.startswith("0x"):
                 nums.append(int(part, 16))
             elif len(part) > 1 and part.startswith("0"):
                 nums.append(int(part, 8))

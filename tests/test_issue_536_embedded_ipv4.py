@@ -89,6 +89,14 @@ def _host(form, text, written="short"):
     "0X7F.1.",
     "0177.0.0.1.",
     "127.0.0.1..",
+    # A hexadecimal number without digits, which a WHATWG URL parser reads as 0.
+    "0x",
+    "0x.",
+    "0X.",
+    "127.0x.0x.1",
+    "0x7f.0x.1.",
+    "10.0x.1",
+    "0x.1.1.1",
     # The range is not for the public internet, whatever follows.
     "[64:ff9b:1::]",
     "[64:ff9b:1::808:808]",
@@ -161,6 +169,10 @@ def test_metadata_with_a_dot_at_the_end_is_refused_with_allow_local(text):
     "09.",
     "1.2.3.4.5.",
     "300.1.1.1.",
+    "0xg.",
+    "0x-1.",
+    "0x.example.com",
+    "8.0x.0x.8",
 ])
 def test_a_public_address_and_a_name_still_pass(host):
     url = f"https://{host}/x"

@@ -108,7 +108,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   ISATAP address too, and refuses `64:ff9b:1::/48`, the NAT64 range for local
   use. Metadata addresses in these forms are refused with `allow_local=True`
   as well. It checks the Slack webhook and the URL of `qwed provider import`,
-  which the operator sets; no API route reaches it.
+  which the operator sets; no API route reaches it. `0x` without digits is
+  read as 0, as a WHATWG URL parser reads it (`127.0x.0x.1`).
+  - **Upgrading:** a `SLACK_WEBHOOK_URL` that is refused now is ignored, with a
+    warning in the log when the server starts, and no Slack alerts are sent.
 
 ### Changed
 
