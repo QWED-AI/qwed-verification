@@ -317,6 +317,7 @@ def mail(monkeypatch, manager):
     monkeypatch.setattr(smtplib, "SMTP", _Mail)
     for name in ("smtp_user", "smtp_password"):
         monkeypatch.setattr(manager, name, uuid4().hex)
+    monkeypatch.setattr(manager, "alert_email_to", "operator@example.test")
     return install
 
 
