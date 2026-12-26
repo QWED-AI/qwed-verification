@@ -44,7 +44,8 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - Integration gates that block: the LangChain and CrewAI `block_on_failure` options stop an output QWED refused; claimed amounts are never rounded in `SchemaVerifier`; by default the Python SDK sends its API key over https or to this machine only, and `allow_insecure_http=True` turns that off (v18.0.0)
 - `ExfiltrationGuard` finds card numbers, SSNs, IBANs, AWS keys and JWTs in ordinary text, not only on their own; the CHANGELOG lists the forms still missed (v18.0.1)
 - A protected column read by a join, an array path in `FROM`, a slice or a date unit is refused; by default the TypeScript, Go and Rust SDKs send the API key over https or to this machine only, each with an opt-in that turns that off, and the Python SDK sends requests for this machine past any proxy; a completed GitHub Action scan with findings is `VERIFIED` with admission `DENY` (v19.0.0)
-- Security and soundness fixes (v7.2.0 to v19.0.0)
+- `ConfigGuard` and `MCPPoisonGuard` verify nothing they have not read; QWEDLocal runs a model's maths and logic under a time limit; `SchemaVerifier` reads numbers, equality and formats as JSON Schema does (v20.0.0)
+- Security and soundness fixes (v7.2.0 to v20.0.0)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust
 
