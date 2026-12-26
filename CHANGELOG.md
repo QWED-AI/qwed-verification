@@ -10,7 +10,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
-## [20.0.0] - 2026-12-26
+## [20.0.0] - 2026-12-27
 
 A major release, with no advisory. `ConfigGuard` and `MCPPoisonGuard` no
 longer say `verified` about a value they have not read (#664), and
@@ -183,7 +183,7 @@ below.
   kind of error and the HTTP status.
   - **Upgrading:** if an alert has failed before, look for `Failed to send Slack
     alert` in your logs, and replace the webhook if others can read them.
-- **Security alerts by email have no default recipient.** With SMTP set and
+- **Security alerts by email have no default recipient (#872).** With SMTP set and
   `ALERT_EMAIL_TO` not, a high or critical alert was sent to the maintainer of
   QWED, not to the operator of the server. It is no longer sent by email then,
   and the log says that `ALERT_EMAIL_TO` is missing. No code in QWED sends
