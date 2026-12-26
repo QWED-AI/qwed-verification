@@ -31,6 +31,9 @@ import json
 
 from qwed_new.core.diagnostics import DiagnosticResult
 from qwed_new.core.currency_minor_units import MINOR_UNITS, minor_units
+from qwed_new.core.json_schema_values import (
+    all_different, as_json, comparable, has_format, is_integer, is_multiple, is_number, is_one_of, json_equal,
+)
 
 from .verification_context import VerificationContextDocument
 
@@ -108,7 +111,7 @@ def _set_to_sorted_list(o: Any) -> Any:
 _EVIDENCE_ENCODER = json.JSONEncoder(sort_keys=True, allow_nan=False, default=_set_to_sorted_list)
 
 
-def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
+def _evidence_proof_data(evidence: Dict[str, Any], plain: bool = False) -> str:
     """Serialize proof evidence to a canonical JSON string for proof_ref.
 
     Fails closed (raises ValueError) on unsupported values, non-string dict
@@ -120,7 +123,8 @@ def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
     Cycles and unsupported types are detected by the encoder itself (it tracks
     containers along the current path and routes unknown types through
     ``_set_to_sorted_list``), so the fail-closed pre-pass reduces to the one
-    check the encoder does not make: non-string mapping keys.
+    check the encoder does not make: non-string mapping keys. *plain* says
+    that all data in the evidence came from ``as_json``, which refused them.
 
     Raises:
         ValueError: if the evidence contains a cycle, a non-string key, a
@@ -132,7 +136,8 @@ def _evidence_proof_data(evidence: Dict[str, Any]) -> str:
         raise ValueError("cyclic or non-finite value cannot be serialized into proof evidence") from exc
     except (TypeError, RecursionError) as exc:
         raise ValueError("proof evidence could not be serialized deterministically") from exc
-    _assert_string_keys(evidence)
+    if not plain:
+        _assert_string_keys(evidence)
     return proof_data
 
 
@@ -337,11 +342,6 @@ def _exact_money(operation: Any) -> Decimal:
         return operation()
 
 
-def _is_number(value: Any) -> bool:
-    """An int or a float, and not a bool."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def _ucp_tax_key(transaction: Dict[str, Any]) -> str:
     """The field a transaction's tax is in: ``tax``, or ``tax_amount`` when
     there is no ``tax``, as the generic total check reads it."""
@@ -493,7 +493,10 @@ class SchemaVerifier:
             - BLOCKED (constraint_id schema_verifier.parse_error) when the
               schema cannot be parsed as a schema object.
             - BLOCKED (constraint_id schema_verifier.validation_error) when
-              an unexpected error occurs during validation.
+              an unexpected error occurs during validation, or the data or
+              the schema holds what JSON does not have (a date, a name that
+              is no string). A tuple is read as a list and a set as a sorted
+              list, as the evidence writes them.
             - UNVERIFIABLE (constraint_id schema_verifier.unknown_currency)
               when ``currency`` is not None and names no listed currency
               (text that is not a listed code, or a value that is not text).
@@ -514,6 +517,8 @@ class SchemaVerifier:
             )
 
         try:
+            # Every check, the shape cache and the evidence read plain values.
+            schema = as_json(schema)
             schema_errors = self._schema_shape_errors(schema)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
             return DiagnosticResult.blocked(
@@ -539,6 +544,7 @@ class SchemaVerifier:
         stats = {"paths_checked": 0, "constraints_checked": 0}
 
         try:
+            data = as_json(data)
             self._validate_node(data, schema, "$", issues, stats, strict, currency)
             if currency is not None:
                 self._check_amounts_in_minor_units(data, issues, stats, currency)
@@ -581,7 +587,7 @@ class SchemaVerifier:
             **self._options_evidence(strict, currency),
         }
         try:
-            proof_data = _evidence_proof_data(schema_evidence)
+            proof_data = _evidence_proof_data(schema_evidence, plain=True)
         except ValueError as exc:
             return DiagnosticResult.blocked(
                 "Schema verification blocked: proof evidence could not be normalized",
@@ -1189,9 +1195,9 @@ class SchemaVerifier:
         
         # Special handling: integer vs number
         if type_name == "integer":
-            return isinstance(data, int) and not isinstance(data, bool)
+            return is_integer(data)
         if type_name == "number":
-            return isinstance(data, (int, float)) and not isinstance(data, bool)
+            return is_number(data)
         if type_name == "boolean":
             return isinstance(data, bool)
         
@@ -1208,7 +1214,7 @@ class SchemaVerifier:
         """Check if data is in the allowed enum values."""
         stats["constraints_checked"] += 1
         
-        if data not in enum_values:
+        if not is_one_of(data, enum_values):
             issues.append(SchemaIssue(
                 path=path,
                 issue_type="enum_violation",
@@ -1228,7 +1234,7 @@ class SchemaVerifier:
         """Check if data equals the const value."""
         stats["constraints_checked"] += 1
         
-        if data != const_value:
+        if not json_equal(data, const_value):
             issues.append(SchemaIssue(
                 path=path,
                 issue_type="const_violation",
@@ -1298,25 +1304,15 @@ class SchemaVerifier:
         """Validate string format."""
         stats["constraints_checked"] += 1
         
-        formats = {
-            "email": r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$",
-            "uri": r"^https?://",
-            "date": r"^\d{4}-\d{2}-\d{2}$",
-            "date-time": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}",
-            "uuid": r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            "ipv4": r"^(\d{1,3}\.){3}\d{1,3}$",
-        }
-        
-        if format_name in formats:
-            if not re.search(formats[format_name], data, re.IGNORECASE):
-                issues.append(SchemaIssue(
-                    path=path,
-                    issue_type="format_violation",
-                    expected=f"format '{format_name}'",
-                    actual=data[:30] + "..." if len(data) > 30 else data,
-                    severity="WARNING",  # Format is advisory per spec
-                    message=f"String does not match format '{format_name}'"
-                ))
+        if has_format(data, format_name) is False:
+            issues.append(SchemaIssue(
+                path=path,
+                issue_type="format_violation",
+                expected=f"format '{format_name}'",
+                actual=data[:30] + "..." if len(data) > 30 else data,
+                severity="WARNING",  # Format is advisory per spec
+                message=f"String does not match format '{format_name}'"
+            ))
     
     def _validate_number(
         self,
@@ -1327,11 +1323,12 @@ class SchemaVerifier:
         stats: Dict[str, int]
     ) -> None:
         """Validate numeric constraints."""
+        number = comparable(data)
         
         # minimum
         if "minimum" in schema:
             stats["constraints_checked"] += 1
-            if data < schema["minimum"]:
+            if number < comparable(schema["minimum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1343,7 +1340,7 @@ class SchemaVerifier:
         # maximum
         if "maximum" in schema:
             stats["constraints_checked"] += 1
-            if data > schema["maximum"]:
+            if number > comparable(schema["maximum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1355,7 +1352,7 @@ class SchemaVerifier:
         # exclusiveMinimum
         if "exclusiveMinimum" in schema:
             stats["constraints_checked"] += 1
-            if data <= schema["exclusiveMinimum"]:
+            if number <= comparable(schema["exclusiveMinimum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1367,7 +1364,7 @@ class SchemaVerifier:
         # exclusiveMaximum
         if "exclusiveMaximum" in schema:
             stats["constraints_checked"] += 1
-            if data >= schema["exclusiveMaximum"]:
+            if number >= comparable(schema["exclusiveMaximum"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1379,7 +1376,7 @@ class SchemaVerifier:
         # multipleOf
         if "multipleOf" in schema:
             stats["constraints_checked"] += 1
-            if data % schema["multipleOf"] != 0:
+            if not is_multiple(data, schema["multipleOf"]):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="constraint_violation",
@@ -1427,31 +1424,13 @@ class SchemaVerifier:
         # uniqueItems
         if schema.get("uniqueItems"):
             stats["constraints_checked"] += 1
-            try:
-                # Try to check uniqueness (works for hashable items)
-                seen = set()
-                for item in data:
-                    item_key = json.dumps(item, sort_keys=True) if isinstance(item, (dict, list)) else item
-                    if item_key in seen:
-                        issues.append(SchemaIssue(
-                            path=path,
-                            issue_type="uniqueness_violation",
-                            expected="unique items",
-                            actual="duplicate found",
-                            message="Array contains duplicate items"
-                        ))
-                        break
-                    seen.add(item_key)
-            except (TypeError, ValueError) as exc:
+            if not all_different(data):
                 issues.append(SchemaIssue(
                     path=path,
-                    issue_type="uniqueness_validation_error",
-                    expected="provably unique items",
-                    actual="uniqueness check could not be completed",
-                    message=(
-                        "uniqueItems could not be verified deterministically: "
-                        f"{exc}"
-                    )
+                    issue_type="uniqueness_violation",
+                    expected="unique items",
+                    actual="duplicate found",
+                    message="Array contains duplicate items"
                 ))
 
         # prefixItems (tuple validation) - validates the leading elements.
@@ -1661,7 +1640,7 @@ class SchemaVerifier:
         numbers and they differ: two tax claims that differ cannot both be
         right, and a total check reads only one of them (#831 review)."""
         tax, alias = node.get("tax"), node.get("tax_amount")
-        if not (_is_number(tax) and _is_number(alias)):
+        if not (is_number(tax) and is_number(alias)):
             return
         stats["constraints_checked"] += 1
         claimed, alias_claimed = _money(tax), _money(alias)
@@ -1736,13 +1715,13 @@ class SchemaVerifier:
         total check does (#818, #831 review)."""
         claims = [
             (key, transaction[key]) for key in ("tax", "tax_amount")
-            if key in transaction and _is_number(transaction[key])
+            if key in transaction and is_number(transaction[key])
         ]
         # Two claims that differ are refused by the base check's pass over
         # the instance, before these rules run.
         subtotal, rate = transaction.get("subtotal"), transaction.get("tax_rate")
         # No tax claimed: nothing to compare, so nothing is computed.
-        if not claims or "tax_rate" not in transaction or not (_is_number(subtotal) and _is_number(rate)):
+        if not claims or "tax_rate" not in transaction or not (is_number(subtotal) and is_number(rate)):
             return
         units = minor_units(currency)
         expected = _round_computed_tax(_exact_money(lambda: _money(subtotal) * _money(rate)), units)
@@ -1859,6 +1838,18 @@ class SchemaVerifier:
             }
         }
         
+        try:
+            # The base check, the arithmetic and the evidence read one copy.
+            transaction = as_json(transaction)
+        except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
+            return DiagnosticResult.blocked(
+                "UCP transaction verification blocked: an unexpected validation error occurred",
+                {
+                    "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
+                    "error_type": type(exc).__name__,
+                },
+            )
+
         # The transaction may declare its own currency (e.g. "JPY"). Resolve
         # the effective currency ONCE so validation, developer fields, and
         # proof evidence all report and use the same value — otherwise the
@@ -1933,7 +1924,7 @@ class SchemaVerifier:
                 # As the base check above was run: not strict, in this currency.
                 **self._options_evidence(False, effective_currency),
             }
-            proof_data = _evidence_proof_data(ucp_evidence)
+            proof_data = _evidence_proof_data(ucp_evidence, plain=True)
         except ValueError as exc:
             return DiagnosticResult.blocked(
                 "UCP transaction verification blocked: proof evidence could not be normalized",

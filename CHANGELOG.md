@@ -65,6 +65,41 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     their number and their memory. A daemonic `multiprocessing` process cannot
     start one, so the value is `UNKNOWN` there. A program frozen with
     PyInstaller must call `multiprocessing.freeze_support()` first.
+- **`SchemaVerifier` reads numbers, equality and formats as JSON Schema does
+  (#538).** It used Python's own rules, which refused valid data and called
+  some data valid that is not.
+  - `multipleOf` is exact, on the decimal a float is written with: 0.3 is a
+    multiple of 0.1. (Data is parsed before it gets here, so a text with more
+    digits than a float holds, such as 0.30000000000000001, is 0.3.) A large
+    integer is no longer rounded to a float first: 100000000000000001 was
+    taken as a multiple of 10.0. `minimum`, `maximum` and the exclusive bounds
+    compare a large integer and a float the same way.
+  - A number with no fractional part is an `integer`, so 1.0 is one.
+  - `enum`, `const` and `uniqueItems` tell `true` from 1 and `false` from 0,
+    also inside lists and objects. `uniqueItems` finds `[0]` and `[0.0]` equal.
+  - Data and schema are copied once, and the checks and the evidence read
+    that copy: a change made meanwhile is in neither. A tuple is an array, and
+    a set is one sorted by the `repr` of its items, so `{2, 10}` is `[10, 2]`:
+    `type: array` refused both, and `maxItems` and `uniqueItems` did not look
+    at them. An array whose items could not be compared got a
+    `uniqueness_validation_error`, which made `not: {uniqueItems: true}` valid.
+    It is `BLOCKED` now, or compared if it holds sets. A subclass of a Python
+    type is read as that type.
+  - The formats `date` and `date-time` check the calendar, the time and the
+    zone (RFC 3339), and `ipv4` the range of each part. `email`, `uuid` and
+    `ipv4` no longer take a last newline, nor `ipv4` digits of other scripts,
+    and `uri` is read by RFC 3986, for `http` and `https`: it needs a host,
+    and a space, a `[` that opens no IP address as the host, or a `%` that
+    starts no `%20` or the like is not taken.
+    A format is still advisory: a wrong one is a `WARNING`, and the data stays
+    valid. As before, a warning is not reported from a branch of `anyOf` or
+    `oneOf` that the data matches.
+  - **Upgrading:** data with 1.0 where the schema says `integer` is valid now,
+    and so is no longer a match for `not: {type: integer}`. Data with 1 where
+    `enum` or `const` says `true` (or 0 for `false`, and the reverse) is not
+    valid now. Text that is not a real date or date-time, or that has no zone,
+    gets a `format_violation` warning. The `proof_ref` changes where one of
+    these rules now reads the data or a branch of the schema differently.
 
 ### Changed
 
