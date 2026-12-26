@@ -20,8 +20,10 @@ Alerts about expiring API keys name every key and no longer write the Slack
 webhook to the log (#870). The major version is for answers that change for
 the same input: the two guards refuse data they passed, and `SchemaVerifier`
 admits some data it refused and refuses some it admitted. The Go module path
-ends in `/v20`. The admission decisions of the API's routes do not change.
-Read "Upgrading to 20.0.0" below.
+ends in `/v20`. The API's `/verify` routes admit and refuse what they did
+before; only `/verification-context/from-diagnostic` can refuse an answer
+19.0.0 gave to some SQL set operations (#863). Read "Upgrading to 20.0.0"
+below.
 
 ### Upgrading to 20.0.0
 
@@ -36,10 +38,12 @@ Read "Upgrading to 20.0.0" below.
   pass an object as a dict (`dataclasses.asdict`, `model_dump()`) and leave
   binary data out, or the answer is not `verified`. A key of the configuration
   is checked for secrets as a value is.
-- **`QWEDLocal` (#716):** maths and logic that take longer than
-  `engine_timeout` (10 seconds unless you set it) are `UNKNOWN`. The first
-  `verify_math` starts a worker process, so a program frozen with PyInstaller
-  must call `multiprocessing.freeze_support()` first.
+- **`QWEDLocal` (#716):** the value is `UNKNOWN` when SymPy or Z3 works longer
+  than `engine_timeout` (10 seconds unless you set it), or when no maths worker
+  gets free in time. The limit is not for the whole call: the model's calls and
+  starting a worker come on top. The first `verify_math` starts a worker
+  process, so a program frozen with PyInstaller must call
+  `multiprocessing.freeze_support()` first.
 - **Server, Slack alerts (#536, #870):** if an alert has failed before, look
   for `Failed to send Slack alert` in your logs: the line had the webhook's
   URL, which is a secret, so replace the webhook if others can read them. A
