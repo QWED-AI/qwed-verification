@@ -112,6 +112,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   read as 0, as a WHATWG URL parser reads it (`127.0x.0x.1`).
   - **Upgrading:** a `SLACK_WEBHOOK_URL` that is refused now is ignored, with a
     warning in the log when the server starts, and no Slack alerts are sent.
+- **The Slack alert for expiring API keys names all of them (#870).** When the
+  server started, it sent an alert for the first expiring key of an
+  organisation and dropped the others as repeats. It now sends one alert for
+  each organisation, with its expiring keys in the order they expire (the first
+  25, and how many more). An alert that no channel delivered was logged and
+  recorded as sent, so a second try within 15 minutes was dropped; it is
+  neither now, and `AlertManager.send_alert` returns whether one was delivered.
+  Two alerts with one title and different messages are both sent.
+- **A failed Slack alert no longer writes the webhook's URL to the log (#870).**
+  The URL is a secret: who has it can post to the channel. The log now has the
+  kind of error and the HTTP status.
+  - **Upgrading:** if an alert has failed before, look for `Failed to send Slack
+    alert` in your logs, and replace the webhook if others can read them.
 
 ### Changed
 
