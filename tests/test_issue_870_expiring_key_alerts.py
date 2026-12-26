@@ -8,6 +8,7 @@ recorded as sent, and its log line held the webhook's URL.
 import logging
 import smtplib
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 import requests
@@ -95,9 +96,11 @@ def test_each_organisation_gets_its_own_keys_only(database, slack):
     _add(database, "a2", organization_id=1, days=3)
     KeyManager().check_expiring_keys()
     first, second = fake.messages()
-    assert "preview-a1." in first and "preview-a2." in first
+    assert "preview-a1." in first
+    assert "preview-a2." in first
     assert "preview-b1." not in first
-    assert "preview-b1." in second and "preview-a" not in second
+    assert "preview-b1." in second
+    assert "preview-a" not in second
     organisations = [post["blocks"][1]["fields"][1]["text"] for post in fake.posts]
     assert organisations == ["*Org ID:*\n1", "*Org ID:*\n2"]
 
@@ -111,7 +114,8 @@ def test_a_key_that_is_not_about_to_expire_is_not_named(database, slack):
     _add(database, "inactive", is_active=False)
     KeyManager().check_expiring_keys()
     (message,) = fake.messages()
-    assert message.count("preview-") == 1 and "preview-due." in message
+    assert message.count("preview-") == 1
+    assert "preview-due." in message
 
 
 def test_no_expiring_key_sends_nothing(database, slack):
@@ -184,21 +188,44 @@ def _send(manager, severity="medium", message="m", title="t", organization_id=1)
     return manager.send_alert(title, message, severity=severity, organization_id=organization_id)
 
 
+def _age(manager, **by):
+    """As if the alerts so far had been delivered that much earlier."""
+    for key, delivered_at in list(manager.recent_alerts.items()):
+        manager.recent_alerts[key] = delivered_at - timedelta(**by)
+
+
 @pytest.mark.parametrize("severity", ["medium", "high", "critical"])
 def test_the_same_alert_is_sent_once(manager, slack, severity):
     fake = slack(200)
     assert _send(manager, severity) is True
-    assert _send(manager, severity) is False
+    assert _send(manager, severity) is True  # Delivered already, so there is nothing to try again.
     assert len(fake.posts) == 1
 
 
 def test_the_same_alert_is_sent_again_after_the_throttle_time(manager, slack):
     fake = slack(200)
     _send(manager)
-    (key, sent), = manager.recent_alerts.items()
-    manager.recent_alerts[key] = [sent[0] - timedelta(minutes=manager.throttle_minutes, seconds=1)]
+    _age(manager, minutes=manager.throttle_minutes, seconds=1)
     assert _send(manager) is True
     assert len(fake.posts) == 2
+
+
+def test_an_alert_is_a_repeat_until_the_throttle_time_is_over(manager, slack):
+    fake = slack(200)
+    _send(manager)
+    _age(manager, minutes=manager.throttle_minutes - 1)
+    _send(manager, message="another")  # Forgets what is too old, and this is not.
+    _send(manager)
+    assert len(fake.posts) == 2
+
+
+def test_old_alerts_are_forgotten_when_another_is_sent(manager, slack):
+    slack(200)
+    for number in range(50):
+        _send(manager, message=str(number))
+    _age(manager, minutes=manager.throttle_minutes, seconds=1)
+    _send(manager, message="new")
+    assert len(manager.recent_alerts) == 1
 
 
 @pytest.mark.parametrize("other", [
@@ -251,26 +278,25 @@ def test_without_a_channel_nothing_is_logged_as_sent(manager, caplog, severity):
     assert "Alert not delivered by any channel" in caplog.text
 
 
-@pytest.mark.parametrize("severity, slack_answer, mail_works, sent", [
-    ("high", 200, False, True),
-    ("high", 503, True, True),
-    ("critical", 503, True, True),
-    ("high", 503, False, False),
-    ("medium", 503, True, False),  # Medium alerts go to Slack only.
-    ("low", 200, True, False),
-])
-def test_one_channel_is_enough(manager, slack, monkeypatch, severity, slack_answer, mail_works, sent):
+@pytest.fixture
+def mail(monkeypatch, manager):
+    """Installs a mail server that fails at *fails_at*: "connect", "send" or
+    "close", or not at all. Returns the mails it took."""
     mails = []
 
     class _Mail:
+        fails_at = None
+
         def __init__(self, *_, **__):
-            if not mail_works:
+            if self.fails_at == "connect":
                 raise OSError("mail server down")
 
         def __enter__(self):
             return self
 
         def __exit__(self, *_):
+            if self.fails_at == "close":
+                raise smtplib.SMTPResponseException(451, b"closing failed")
             return False
 
         def starttls(self):
@@ -279,12 +305,43 @@ def test_one_channel_is_enough(manager, slack, monkeypatch, severity, slack_answ
         def login(self, *_):
             """Nothing to do without a connection."""
 
-        def send_message(self, mail):
-            mails.append(mail)
+        def send_message(self, message):
+            if self.fails_at == "send":
+                raise smtplib.SMTPDataError(554, b"refused")
+            mails.append(message)
+
+    def install(fails_at=None):
+        _Mail.fails_at = fails_at
+        return mails
 
     monkeypatch.setattr(smtplib, "SMTP", _Mail)
-    manager.smtp_user = manager.smtp_password = "for-the-test"
-    fake = slack(slack_answer)
+    for name in ("smtp_user", "smtp_password"):
+        monkeypatch.setattr(manager, name, uuid4().hex)
+    return install
+
+
+@pytest.mark.parametrize("severity, slack_answer, mail_fails_at, sent", [
+    ("high", 200, "connect", True),
+    ("high", 503, None, True),
+    ("critical", 503, None, True),
+    ("high", 503, "connect", False),
+    ("high", 503, "send", False),
+    ("medium", 503, None, False),  # Medium alerts go to Slack only.
+    ("low", 200, None, False),
+])
+def test_one_channel_is_enough(manager, slack, mail, severity, slack_answer, mail_fails_at, sent):
+    fake, mails = slack(slack_answer), mail(mail_fails_at)
     assert _send(manager, severity) is sent
     assert len(fake.posts) == (severity != "low")
-    assert len(mails) == (severity in ("high", "critical") and mail_works)
+    assert len(mails) == (severity in ("high", "critical") and mail_fails_at is None)
+
+
+def test_a_mail_the_server_took_is_sent_though_closing_failed(manager, slack, mail, caplog):
+    caplog.set_level(logging.DEBUG)
+    slack(503)
+    mails = mail("close")
+    assert _send(manager, "high") is True
+    assert _send(manager, "high") is True
+    assert len(mails) == 1
+    assert "did not close cleanly" in caplog.text
+    assert "Failed to send email alert" not in caplog.text

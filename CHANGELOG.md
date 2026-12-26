@@ -118,7 +118,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   each organisation, with its expiring keys in the order they expire (the first
   25, and how many more). An alert that no channel delivered was logged and
   recorded as sent, so a second try within 15 minutes was dropped; it is
-  neither now, and `AlertManager.send_alert` returns whether one was delivered.
+  neither now, and `AlertManager.send_alert` returns whether it was delivered.
   Two alerts with one title and different messages are both sent.
 - **A failed Slack alert no longer writes the webhook's URL to the log (#870).**
   The URL is a secret: who has it can post to the channel. The log now has the

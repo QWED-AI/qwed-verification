@@ -16,7 +16,6 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import Any, Dict, Optional, Tuple
 from datetime import datetime, timedelta
-from collections import defaultdict
 
 try:
     import requests
@@ -58,7 +57,7 @@ class AlertManager:
         self.alert_email_to = os.getenv("ALERT_EMAIL_TO", "rahul@qwedai.tech")
         
         # Alert throttling (prevent spam)
-        self.recent_alerts = defaultdict(list)  # alert_key -> [timestamps]
+        self.recent_alerts: Dict[Tuple[Any, ...], datetime] = {}  # alert_key -> when delivered
         self.throttle_minutes = 15  # Don't repeat same alert within 15 min
     
     def send_alert(
@@ -84,13 +83,15 @@ class AlertManager:
             details: Additional context
 
         Returns:
-            True if at least one channel delivered the alert.
+            True if a channel delivered the alert, now or (for a repeat)
+            within the last ``throttle_minutes``. After False the caller may
+            try again.
         """
         # Check throttling
         alert_key = (title, organization_id, severity, message)
         if self._is_throttled(alert_key):
             logger.info(f"Alert throttled: {title}")
-            return False
+            return True
         
         # Format alert
         alert_data = {
@@ -114,7 +115,7 @@ class AlertManager:
             return False
 
         # Track alert
-        self.recent_alerts[alert_key].append(datetime.utcnow())
+        self.recent_alerts[alert_key] = datetime.utcnow()
         logger.info(f"Alert sent: {title} (severity: {severity})")
         return True
     
@@ -146,12 +147,13 @@ class AlertManager:
         logger.info("Owner notification sent to %s", recipient)
 
     def _is_throttled(self, alert_key: Tuple[Any, ...]) -> bool:
-        """Check if alert should be throttled."""
+        """Check if alert should be throttled. Forgets every alert that is
+        older than that, so the record does not grow with each new message."""
         cutoff = datetime.utcnow() - timedelta(minutes=self.throttle_minutes)
-        recent = [t for t in self.recent_alerts.pop(alert_key, []) if t > cutoff]
-        if recent:
-            self.recent_alerts[alert_key] = recent
-        return len(recent) > 0
+        for key, delivered_at in list(self.recent_alerts.items()):
+            if delivered_at <= cutoff:
+                self.recent_alerts.pop(key, None)
+        return alert_key in self.recent_alerts
     
     def _send_slack(self, alert_data: Dict[str, Any]) -> bool:
         """Send alert to Slack via webhook. Whether Slack took it."""
@@ -217,7 +219,7 @@ class AlertManager:
                 }
             })
         
-        status = None
+        status = failure = None
         try:
             # No redirects, ever: the validated webhook URL is the only
             # permitted destination. A 3xx is a failure, not a forwarding
@@ -234,13 +236,15 @@ class AlertManager:
             if 300 <= status < 400:
                 raise RuntimeError("Slack webhook redirect refused")
             response.raise_for_status()
-            logger.info("Slack alert sent successfully")
-            return True
         except Exception as e:
-            # Not the text of the error: requests puts the URL in it, and who
-            # has the webhook's URL can post to the channel.
-            logger.error("Failed to send Slack alert: %s (status %s)", type(e).__name__, status)
+            # Not the text of the error, nor its traceback: requests puts the
+            # URL in it, and who has the webhook's URL can post to the channel.
+            failure = type(e).__name__
+        if failure is not None:
+            logger.error("Failed to send Slack alert: %s (status %s)", failure, status)
             return False
+        logger.info("Slack alert sent successfully")
+        return True
     
     def _send_email(self, alert_data: Dict[str, Any]) -> bool:
         """Send alert via email. Whether the mail server took it."""
@@ -289,16 +293,20 @@ class AlertManager:
         msg.attach(html_part)
         
         # Send email
+        accepted = False
         try:
             with smtplib.SMTP(self.smtp_host, self.smtp_port) as server:
                 server.starttls()
                 server.login(self.smtp_user, self.smtp_password)
                 server.send_message(msg)
+                accepted = True
             logger.info(f"Email alert sent to {self.alert_email_to}")
-            return True
         except Exception as e:
-            logger.error(f"Failed to send email alert: {e}")
-            return False
+            if accepted:  # Only the goodbye failed: the mail is on its way.
+                logger.warning(f"Email alert sent, but the connection did not close cleanly: {e}")
+            else:
+                logger.error(f"Failed to send email alert: {e}")
+        return accepted
 
 
 # Global alert manager instance
