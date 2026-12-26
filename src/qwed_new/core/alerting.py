@@ -15,7 +15,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import Any, Dict, Optional, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 try:
     import requests
@@ -115,7 +115,7 @@ class AlertManager:
             return False
 
         # Track alert
-        self.recent_alerts[alert_key] = datetime.utcnow()
+        self.recent_alerts[alert_key] = datetime.now(timezone.utc)
         logger.info(f"Alert sent: {title} (severity: {severity})")
         return True
     
@@ -149,8 +149,8 @@ class AlertManager:
     def _is_throttled(self, alert_key: Tuple[Any, ...]) -> bool:
         """Check if alert should be throttled. Forgets every alert that is
         older than that, so the record does not grow with each new message."""
-        cutoff = datetime.utcnow() - timedelta(minutes=self.throttle_minutes)
-        for key, delivered_at in list(self.recent_alerts.items()):
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=self.throttle_minutes)
+        for key, delivered_at in self.recent_alerts.copy().items():
             if delivered_at <= cutoff:
                 self.recent_alerts.pop(key, None)
         return alert_key in self.recent_alerts
