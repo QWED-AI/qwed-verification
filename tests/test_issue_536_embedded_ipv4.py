@@ -6,6 +6,7 @@ NAT64 gateway sends to 169.254.169.254, passed, and http://127.0.0.1./ passed
 as a name.
 """
 import ipaddress
+import re
 import urllib.request
 
 import pytest
@@ -21,7 +22,7 @@ def _refused(host, **policy):
     try:
         validate_fetch_url(f"https://{host}/x", **policy)
     except ValueError as error:
-        assert "metadata address" in str(error) or "non-public address" in str(error)
+        assert re.search(REFUSED, error.args[0])
         return True
     return False
 

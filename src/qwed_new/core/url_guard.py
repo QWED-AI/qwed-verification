@@ -124,10 +124,12 @@ def _embedded_ipv4(addr) -> list:
     if addr in _LOCAL_NAT64:
         # The network chooses a prefix of 48, 56, 64 or 96 bits, and the IPv4
         # address follows it, without bits 64 to 71 (RFC 6052, 2.2).
-        found.append((value >> 64 & 0xFFFF) << 16 | value >> 40 & 0xFFFF)
-        found.append((value >> 64 & 0xFF) << 24 | value >> 32 & 0xFFFFFF)
-        found.append(value >> 24 & 0xFFFFFFFF)
-        found.append(last)
+        found += [
+            (value >> 64 & 0xFFFF) << 16 | value >> 40 & 0xFFFF,
+            (value >> 64 & 0xFF) << 24 | value >> 32 & 0xFFFFFF,
+            value >> 24 & 0xFFFFFFFF,
+            last,
+        ]
     return [ipaddress.IPv4Address(number) for number in found]
 
 
