@@ -54,7 +54,9 @@ class AlertManager:
         self.smtp_port = int(os.getenv("SMTP_PORT", "587"))
         self.smtp_user = os.getenv("SMTP_USER")
         self.smtp_password = os.getenv("SMTP_PASSWORD")
-        self.alert_email_to = os.getenv("ALERT_EMAIL_TO", "rahul@qwedai.tech")
+        # No default: an alert names organisations and keys of this deployment,
+        # so only its operator can say who may read it.
+        self.alert_email_to = os.getenv("ALERT_EMAIL_TO", "").strip()
         
         # Alert throttling (prevent spam)
         self.recent_alerts: Dict[Tuple[Any, ...], datetime] = {}  # alert_key -> when delivered
@@ -250,6 +252,9 @@ class AlertManager:
         """Send alert via email. Whether the mail server took it."""
         if not self.smtp_user or not self.smtp_password:
             logger.warning("Email not configured (SMTP credentials missing)")
+            return False
+        if not self.alert_email_to:
+            logger.warning("Email alert not sent: ALERT_EMAIL_TO is not set")
             return False
         
         # Create email
