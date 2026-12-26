@@ -63,7 +63,7 @@ def test_without_a_recipient_no_mail_server_is_contacted(servers, monkeypatch, c
     manager = _manager(monkeypatch, recipient)
     assert manager.send_alert("t", "m", severity=severity) is False
     assert servers == []
-    assert "ALERT_EMAIL_TO is not set" in caplog.text
+    assert "Email alert not sent, not configured: ALERT_EMAIL_TO\n" in caplog.text
     assert "Alert sent" not in caplog.text
     assert not manager.recent_alerts
 
@@ -79,6 +79,19 @@ def test_without_a_recipient_no_mail_server_is_contacted(servers, monkeypatch, c
 def test_the_mail_goes_to_the_recipient_that_is_set(servers, monkeypatch, recipient, expected, severity):
     assert _manager(monkeypatch, recipient).send_alert("t", "m", severity=severity) is True
     assert servers == [expected]
+
+
+@pytest.mark.parametrize("missing", [["SMTP_USER"], ["SMTP_PASSWORD"], ["SMTP_USER", "SMTP_PASSWORD"]], ids="+".join)
+@pytest.mark.parametrize("recipient, named", [
+    ("operator@example.test", "SMTP credentials"),
+    (None, "SMTP credentials, ALERT_EMAIL_TO"),
+])
+def test_the_log_names_all_that_is_missing(servers, monkeypatch, caplog, missing, recipient, named):
+    for name in missing:
+        monkeypatch.delenv(name)
+    assert _manager(monkeypatch, recipient).send_alert("t", "m", severity="high") is False
+    assert servers == []
+    assert f"Email alert not sent, not configured: {named}\n" in caplog.text
 
 
 def test_the_mail_to_a_keys_owner_needs_no_alert_recipient(servers, monkeypatch):

@@ -250,11 +250,13 @@ class AlertManager:
     
     def _send_email(self, alert_data: Dict[str, Any]) -> bool:
         """Send alert via email. Whether the mail server took it."""
+        missing = []
         if not self.smtp_user or not self.smtp_password:
-            logger.warning("Email not configured (SMTP credentials missing)")
-            return False
+            missing.append("SMTP credentials")
         if not self.alert_email_to:
-            logger.warning("Email alert not sent: ALERT_EMAIL_TO is not set")
+            missing.append("ALERT_EMAIL_TO")
+        if missing:
+            logger.warning("Email alert not sent, not configured: %s", ", ".join(missing))
             return False
         
         # Create email

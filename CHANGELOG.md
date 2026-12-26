@@ -128,7 +128,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 - **Security alerts by email have no default recipient.** With SMTP set and
   `ALERT_EMAIL_TO` not, a high or critical alert was sent to the maintainer of
   QWED, not to the operator of the server. It is no longer sent by email then,
-  and the log says that `ALERT_EMAIL_TO` is not set. No code in QWED sends
+  and the log says that `ALERT_EMAIL_TO` is missing. No code in QWED sends
   alerts of these severities; one that calls `AlertManager.send_alert` can.
   - **Upgrading:** set `ALERT_EMAIL_TO` to get high and critical alerts by
     email. `.env.example` lists the settings for alerts.
