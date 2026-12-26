@@ -3,7 +3,7 @@
 > **Last reviewed 14 December 2026.** Written from the
 > source of each repository listed under *Scope*. Every statement names the file
 > it rests on. This repository was read at `main` 4183871a; the SQL dialect rules come from 4a016575 (#556). Section 6 comes from one reading of each repository at the release named under *Scope*;
-> for this repository, only the statements that later releases changed were updated since, up to 19.0.0: the rest was not read again;
+> for this repository, only the statements that later releases changed were updated since, up to 20.0.0: the rest was not read again;
 > statements marked *(to confirm)* are the least certain. Nothing here was
 > checked by running code.
 
@@ -35,7 +35,7 @@ QWED does **not** promise:
 
 | Component | Repository | Version read | Runs where |
 |---|---|---|---|
-| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | `main` 4183871a, updated for the changes up to 19.0.0 | Operator's server; integrator's process |
+| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | `main` 4183871a, updated for the changes up to 20.0.0 | Operator's server; integrator's process |
 | MCP server | `qwed-mcp` | 0.3.0 | User's machine, beside an MCP client |
 | Agent-to-agent gateway | `qwed-a2a` | 0.3.0 | Operator's server or in-process |
 | Commerce checkout guards | `qwed-ucp` | 0.5.0 (PyPI; Express middleware on npm) | Merchant's web server |
@@ -274,7 +274,7 @@ The core's own countermeasures are listed in the
    `fail_on_findings: false`, the SDKs' options that allow plain
    http, such as Python's `allow_insecure_http=True`).
 5. Pin package versions and container digests; the supported core line is
-   19.0.x only ([SECURITY.md](../SECURITY.md)).
+   20.0.x only ([SECURITY.md](../SECURITY.md)).
 6. Decide retention for the verification log: it holds query text.
 7. Name the `dialect` your database speaks on every `/verify/sql` request and
    batch SQL item: the same query text can mean something else in another

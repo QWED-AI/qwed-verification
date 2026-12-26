@@ -10,6 +10,64 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [20.0.0] - 2026-12-27
+
+A major release, with no advisory. `ConfigGuard` and `MCPPoisonGuard` no
+longer say `verified` about a value they have not read (#664), and
+`SchemaVerifier` reads numbers, equality and formats as JSON Schema does
+(#538). `QWEDLocal` runs a model's maths and logic under a time limit (#716).
+Alerts about expiring API keys name every key and no longer write the Slack
+webhook to the log (#870). The major version is for answers that change for
+the same input: the two guards refuse data they passed, and `SchemaVerifier`
+admits some data it refused and refuses some it admitted. The Go module path
+ends in `/v20`. The API's `/verify` routes admit and refuse what they did
+before; only `/verification-context/from-diagnostic` can refuse an answer
+19.0.0 gave to some SQL set operations (#863). Read "Upgrading to 20.0.0"
+below.
+
+### Upgrading to 20.0.0
+
+- **`SchemaVerifier`, for library callers (#538):**
+  - 1.0 is an `integer` now, 0.3 is a multiple of 0.1, and a tuple is an
+    array, so such data is admitted;
+  - 1 where `enum` or `const` says `true`, 0 where it says `false`, and a
+    large integer that only looked like a multiple after rounding are refused;
+  - a `date` or `date-time` that does not exist, or a `date-time` without a
+    zone, gets a `format_violation` warning, and the data stays valid.
+- **`ConfigGuard`, `QWEDLocal.verify_config` and `MCPPoisonGuard` (#664):**
+  pass an object as a dict (`dataclasses.asdict`, `model_dump()`) and leave
+  binary data out, or the answer is not `verified`. A key of the configuration
+  is checked for secrets as a value is.
+- **`QWEDLocal` (#716):** the value is `UNKNOWN` when SymPy or Z3 works longer
+  than `engine_timeout` (10 seconds unless you set it), or when no maths worker
+  gets free in time. The limit is not for the whole call: the model's calls and
+  starting a worker come on top. The first `verify_math` starts a worker
+  process, so a program frozen with PyInstaller must call
+  `multiprocessing.freeze_support()` first.
+- **Server, Slack alerts (#536, #870):** if an alert has failed before, look
+  for `Failed to send Slack alert` in your logs: the line had the webhook's
+  URL, which is a secret, so replace the webhook if others can read them. A
+  webhook URL that names an internal address in another form is ignored now.
+- **Server, alerts by email:** set `ALERT_EMAIL_TO` to get high and critical
+  alerts by email. It has no default any more.
+- **A stored `proof_ref`:** some differ from the one the same input gets now:
+  those of `SchemaVerifier` where one of the rules above applies, and those of
+  a SQL `UNION`, `INTERSECT` or `EXCEPT` with two or more of `ORDER BY`,
+  `LIMIT` and `OFFSET` (#863). `/verification-context/from-diagnostic` runs
+  the engine again, so it can refuse an answer 19.0.0 gave to such a query:
+  verify the query again. Audit records and signed tokens are not affected.
+- **Not fixed yet:** a schema's `pattern` has no time limit, so a costly one
+  can keep `SchemaVerifier` running (#868). What "Upgrading to 19.0.0" says
+  about the TypeScript SDK where Node uses `HTTP_PROXY` still holds (#856).
+- **Nothing else to do on the server:** there is no database change and no
+  token format change.
+- **From 18.0.1 or earlier:** read "Upgrading to 19.0.0", below, and the
+  sections of the releases before it too, and for older versions the archives
+  linked above.
+- **Go:** the module path ends in `/v20`: change your imports and run
+  `go get github.com/QWED-AI/qwed-verification/sdk-go/v20@v20.0.0`.
+- **GitHub Action:** pin `QWED-AI/qwed-verification@v20.0.0`.
+
 ### Fixed
 
 - **SQL: the `proof_ref` of a `UNION` with `ORDER BY` and `LIMIT` is the same
@@ -125,7 +183,7 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   kind of error and the HTTP status.
   - **Upgrading:** if an alert has failed before, look for `Failed to send Slack
     alert` in your logs, and replace the webhook if others can read them.
-- **Security alerts by email have no default recipient.** With SMTP set and
+- **Security alerts by email have no default recipient (#872).** With SMTP set and
   `ALERT_EMAIL_TO` not, a high or critical alert was sent to the maintainer of
   QWED, not to the operator of the server. It is no longer sent by email then,
   and the log says that `ALERT_EMAIL_TO` is missing. No code in QWED sends

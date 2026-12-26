@@ -1,6 +1,6 @@
 [project]
 name = "qwed"
-version = "19.0.0"
+version = "20.0.0"
 description = "Open-source verification for LLM and AI-agent output. Deterministic engines (SymPy, Z3, SQLGlot, Python AST) check math, logic, and LLM-generated SQL and Python; policy guards check agent tool calls before they run. Designed to fail closed."
 authors = [
     {name = "Rahul Dass", email = "rahul@qwedai.tech"}
