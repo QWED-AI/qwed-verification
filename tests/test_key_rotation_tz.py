@@ -1,10 +1,10 @@
-"""#450 review: check_expiring_keys subtracts key.expires_at from a tz-aware
-now(). Older SQLModel/SQLite can read expires_at back naive, so the value must be
-normalised to UTC first or the subtraction raises TypeError and the expiry
-warning loop stops."""
-from datetime import datetime, timedelta, timezone
+"""#450 review: SQLModel/SQLite can read expires_at back naive. It is UTC, and
+the alert of check_expiring_keys must say so (#870): astimezone() would read a
+naive value as local time."""
+from datetime import datetime, timezone
 
-from qwed_new.core.key_rotation import _as_utc
+from qwed_new.core.key_rotation import _as_utc, _expiry_message
+from qwed_new.core.models import ApiKey
 
 
 def test_naive_timestamp_is_normalised_to_utc():
@@ -19,8 +19,15 @@ def test_aware_timestamp_is_unchanged():
     assert _as_utc(aware) is aware
 
 
-def test_subtracting_a_naive_expiry_from_now_does_not_raise():
-    naive_expiry = datetime.utcnow() + timedelta(days=3)  # naive, like an old row
-    # This is exactly the days_remaining computation in check_expiring_keys.
-    days = (_as_utc(naive_expiry) - datetime.now(timezone.utc)).days
-    assert days in (2, 3)  # ~3 days out, allowing for the clock between the two calls
+class _WithoutLocalTime(datetime):
+    """Refuses to be read as local time, which is UTC on the CI machines."""
+
+    def astimezone(self, tz=None):
+        assert self.tzinfo is not None, "read as local time"
+        return super().astimezone(tz)
+
+
+def test_the_alert_reads_a_naive_expiry_as_utc():
+    key = ApiKey(id=1, key_hash="h", key_preview="p", organization_id=1,
+                 expires_at=_WithoutLocalTime(2026, 1, 1, 12, 30))
+    assert _expiry_message([key]) == "API Key p (id 1) expires on 2026-01-01 12:30 UTC"
