@@ -100,6 +100,15 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     valid now. Text that is not a real date or date-time, or that has no zone,
     gets a `format_violation` warning. The `proof_ref` changes where one of
     these rules now reads the data or a branch of the schema differently.
+- **`url_guard` refuses an internal IPv4 address inside an IPv6 one, or with a
+  dot at the end (#536).** `validate_fetch_url` knew only the `::ffff:a.b.c.d`
+  form, so `http://[64:ff9b::a9fe:a9fe]/` (cloud metadata) and
+  `http://127.0.0.1./` passed. It now judges the IPv4 address in an
+  IPv4-compatible, IPv4-translated, NAT64 (`64:ff9b::/96`), 6to4, Teredo or
+  ISATAP address too, and refuses `64:ff9b:1::/48`, the NAT64 range for local
+  use. Metadata addresses in these forms are refused with `allow_local=True`
+  as well. It checks the Slack webhook and the URL of `qwed provider import`,
+  which the operator sets; no API route reaches it.
 
 ### Changed
 

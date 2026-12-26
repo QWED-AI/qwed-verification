@@ -9,6 +9,9 @@ Design notes (read before weakening anything here):
   mocked use hang or fail, and cannot stop DNS-rebinding anyway. Only
   *literal* IP hosts are inspected; DNS names pass through (documented
   residual — see below).
+- An IPv6 address that carries an IPv4 one is judged by both (issue #536).
+  A network can have its own NAT64 prefix (RFC 6052), which this module
+  cannot know: an address under such a prefix is judged as written.
 - Redirect targets are re-validated per hop, which closes the classic
   "clean initial URL, dirty redirect" bypass for literal-IP targets.
 - Residual risks, accepted for operator-only callers: DNS names are not
@@ -49,6 +52,9 @@ _ALWAYS_BLOCKED_IPS = (
     ipaddress.ip_address("fd00:ec2::254"),  # NOSONAR AWS IPv6 metadata
 )
 
+#: NAT64 for local use (RFC 8215).
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")  # NOSONAR
+
 #: Ranges rejected unless allow_local=True (loopback, link-local, private,
 #: unspecified). Local-dev profiles that genuinely fetch from these ranges
 #: must opt in explicitly per call site.
@@ -66,6 +72,15 @@ _LOCAL_NETWORKS = (
     ipaddress.ip_network("fe80::/10"),  # NOSONAR
     ipaddress.ip_network("::/128"),  # NOSONAR
     ipaddress.ip_network("fc00::/7"),  # NOSONAR
+    _LOCAL_NAT64,
+)
+
+#: IPv6 ranges whose last 32 bits are an IPv4 address.
+_IPV4_IN_LAST_BITS = (
+    ipaddress.ip_network("::/96"),  # NOSONAR IPv4-compatible (RFC 4291)
+    ipaddress.ip_network("::ffff:0:0/96"),  # NOSONAR IPv4-mapped (RFC 4291)
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # NOSONAR IPv4-translated (RFC 2765)
+    ipaddress.ip_network("64:ff9b::/96"),  # NOSONAR NAT64 (RFC 6052)
 )
 
 
@@ -77,17 +92,43 @@ def _literal_ip(host: str):
     shortened ("127.1", "169.254.43518") IPv4 forms — all of which must
     be judged, or a blocked address slips through in disguise. Parsed
     manually (not via socket.inet_aton, whose accepted forms vary by
-    platform) so the guard behaves identically everywhere.
+    platform) so the guard behaves identically everywhere. A dot at the end
+    makes no difference: ``127.0.0.1.`` is 127.0.0.1 to a WHATWG URL parser.
     """
+    host = host.rstrip(".")
     try:
-        addr = ipaddress.ip_address(host)
+        return ipaddress.ip_address(host)
     except ValueError:
-        addr = _alt_ipv4_literal(host)
-    if addr is None:
-        return None
-    # Unwrap v4-mapped IPv6 so ::ffff:169.254.169.254 is judged as IPv4.
-    mapped = getattr(addr, "ipv4_mapped", None)
-    return mapped if mapped is not None else addr
+        return _alt_ipv4_literal(host)
+
+
+def _embedded_ipv4(addr) -> list:
+    """The IPv4 addresses an IPv6 address can carry, for a gateway or a tunnel
+    to send the packet on to: ``::ffff:169.254.169.254`` and
+    ``64:ff9b::a9fe:a9fe`` both lead to 169.254.169.254."""
+    if addr.version == 4:
+        return []
+    value = int(addr)
+    last = value & 0xFFFFFFFF
+    found = []
+    if any(addr in net for net in _IPV4_IN_LAST_BITS):
+        found.append(last)
+    if addr.sixtofour is not None:  # 2002::/16 (RFC 3056)
+        found.append(int(addr.sixtofour))
+    if addr.teredo is not None:  # 2001::/32, a server and a client (RFC 4380)
+        found.extend(int(part) for part in addr.teredo)
+    # ISATAP: 0:5efe or 200:5efe before the IPv4 address, under any prefix
+    # (RFC 5214).
+    if (value >> 32) & 0xFDFFFFFF == 0x5EFE:
+        found.append(last)
+    if addr in _LOCAL_NAT64:
+        # The network chooses a prefix of 48, 56, 64 or 96 bits, and the IPv4
+        # address follows it, without bits 64 to 71 (RFC 6052, 2.2).
+        found.append((value >> 64 & 0xFFFF) << 16 | value >> 40 & 0xFFFF)
+        found.append((value >> 64 & 0xFF) << 24 | value >> 32 & 0xFFFFFF)
+        found.append(value >> 24 & 0xFFFFFFFF)
+        found.append(last)
+    return [ipaddress.IPv4Address(number) for number in found]
 
 
 def _alt_ipv4_literal(host: str):
@@ -140,7 +181,8 @@ def validate_fetch_url(url: str, *, allow_local: bool = False, require_https: bo
             outside ASCII; whitespace or a control character anywhere in the
             URL), or a literal-IP host in a blocked range (metadata
             endpoints always; loopback/link-local/private unless
-            allow_local=True).
+            allow_local=True). An IPv6 address that carries an IPv4 one is
+            refused when either of the two is in such a range.
 
     require_https rejects http:// as well. It must be threaded through every
     redirect hop, not just the initial URL: an https start URL that 3xx-redirects
@@ -172,12 +214,13 @@ def validate_fetch_url(url: str, *, allow_local: bool = False, require_https: bo
     addr = _literal_ip(host) if host else None
     if addr is None:
         return url
-    if addr in _ALWAYS_BLOCKED_IPS:
+    judged = [addr, *_embedded_ipv4(addr)]
+    if any(each in _ALWAYS_BLOCKED_IPS for each in judged):
         raise ValueError(f"Refusing to fetch cloud metadata address '{host}'.")
     # Version-filtered: v4/v6 mismatches never match, and filtering states
     # the invariant explicitly instead of relying on __contains__ to do so.
     if not allow_local and any(
-        addr in net for net in _LOCAL_NETWORKS if net.version == addr.version
+        each in net for each in judged for net in _LOCAL_NETWORKS if net.version == each.version
     ):
         raise ValueError(f"Refusing to fetch non-public address '{host}'.")
     return url
