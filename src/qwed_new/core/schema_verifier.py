@@ -17,7 +17,7 @@ Example:
     result = verifier.verify(data, schema)  # VERIFIED - deterministic!
 """
 
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple, Union
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -43,6 +43,100 @@ from .verification_context import VerificationContextDocument
 # cannot say different things. Held with the verifier it was read from, so
 # one verifier's reading is never another's. None outside a verdict.
 _MATH_DELEGATION: ContextVar[Optional[Tuple[Any, bool]]] = ContextVar("qwed_schema_math_delegation", default=None)
+
+# Work bounds for schema meta-validation, node validation, and proof evidence
+# serialization (#834). A Python caller can build a DAG by reusing one
+# container along many routes; JSON serialization and validation expand every
+# route, so depth alone does not bound work. Exceeding a bound fails closed
+# with BLOCKED instead of spending exponential time.
+_MAX_WORK_NODES = 10_000
+_MAX_VALIDATION_VISITS = 50_000
+_MAX_EVIDENCE_NODES = 100_000
+
+_VALIDATION_VISITS: ContextVar[Optional[List[int]]] = ContextVar(
+    "qwed_schema_validation_visits", default=None
+)
+_SHAPE_VISITS: ContextVar[Optional[List[int]]] = ContextVar(
+    "qwed_schema_shape_visits", default=None
+)
+
+
+class WorkLimitExceeded(ValueError):
+    """A schema, instance, or validation walk exceeded the work bound."""
+
+
+class _CyclicStructure(ValueError):
+    """A container references an ancestor along the current path."""
+
+
+def _container_children(node: Any) -> Optional[Any]:
+    """Return an iterable of child values for a JSON-like container, or None."""
+    if isinstance(node, dict):
+        return dict.values(node)
+    if isinstance(node, (list, tuple, set, frozenset)):
+        return node
+    return None
+
+
+def _queue_children(
+    children: Any, stack: List[Tuple[Any, bool]], count: int, limit: int
+) -> int:
+    """Queue container children and count scalar children against *limit*."""
+    for child in children:
+        if _container_children(child) is not None:
+            stack.append((child, False))
+        else:
+            count += 1
+            if count > limit:
+                raise WorkLimitExceeded(
+                    f"structure exceeds maximum of {limit} expanded nodes"
+                )
+    return count
+
+
+def _charge_validation_visit() -> None:
+    """Count one _validate_node call against the active verdict's work bound."""
+    visits = _VALIDATION_VISITS.get()
+    if visits is not None:
+        visits[0] += 1
+        if visits[0] > _MAX_VALIDATION_VISITS:
+            raise WorkLimitExceeded(
+                f"schema validation exceeds maximum of {_MAX_VALIDATION_VISITS} node visits"
+            )
+
+
+def _check_node_budget(value: Any, limit: int) -> int:
+    """Count nodes along every route through *value*, bounded by *limit*.
+
+    Walks iteratively so deep structures cannot overflow the Python stack,
+    expanding shared containers once per route as JSON serialization and
+    validation do. Raises ``_CyclicStructure`` when a container references
+    an ancestor on the current path, or ``WorkLimitExceeded`` as soon as
+    more than *limit* nodes are visited.
+    """
+    count = 0
+    on_path: Set[int] = set()
+    stack: List[Tuple[Any, bool]] = [(value, False)]
+    while stack:
+        node, exiting = stack.pop()
+        if exiting:
+            on_path.discard(id(node))
+            continue
+        count += 1
+        if count > limit:
+            raise WorkLimitExceeded(
+                f"structure exceeds maximum of {limit} expanded nodes"
+            )
+        children = _container_children(node)
+        if children is None:
+            continue
+        node_id = id(node)
+        if node_id in on_path:
+            raise _CyclicStructure("cyclic container reference")
+        on_path.add(node_id)
+        stack.append((node, True))
+        count = _queue_children(children, stack, count, limit)
+    return count
 
 
 def _reads_its_options_once(method):
@@ -128,8 +222,9 @@ def _evidence_proof_data(evidence: Dict[str, Any], plain: bool = False) -> str:
 
     Raises:
         ValueError: if the evidence contains a cycle, a non-string key, a
-            non-finite float, or an unsupported type.
+            non-finite float, an unsupported type, or exceeds the node limit.
     """
+    _check_node_budget(evidence, _MAX_EVIDENCE_NODES)
     try:
         proof_data = _EVIDENCE_ENCODER.encode(evidence)
     except ValueError as exc:  # circular reference or NaN/±inf rejected by the encoder
@@ -442,6 +537,22 @@ class SchemaVerifier:
             return reading[1]
         return bool(self.enable_math_delegation)
 
+    @staticmethod
+    def _validation_error_blocked(exc: Exception) -> DiagnosticResult:
+        """Fail closed on a work-limit or unexpected validation error."""
+        message = (
+            "Schema verification blocked: input or schema exceeds the validation work limit"
+            if isinstance(exc, WorkLimitExceeded)
+            else "Schema verification blocked: an unexpected validation error occurred"
+        )
+        return DiagnosticResult.blocked(
+            message,
+            {
+                "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
+                "error_type": type(exc).__name__,
+            },
+        )
+
     @_reads_its_options_once
     def verify(
         self, 
@@ -503,13 +614,7 @@ class SchemaVerifier:
             schema = as_json(schema)
             schema_errors = self._schema_shape_errors(schema)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
-            return DiagnosticResult.blocked(
-                "Schema verification blocked: an unexpected validation error occurred",
-                {
-                    "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
-                    "error_type": type(exc).__name__,
-                },
-            )
+            return self._validation_error_blocked(exc)
         if schema_errors:
             return DiagnosticResult.blocked(
                 "Schema verification blocked: the schema could not be parsed",
@@ -525,19 +630,17 @@ class SchemaVerifier:
         issues: List[SchemaIssue] = []
         stats = {"paths_checked": 0, "constraints_checked": 0}
 
+        visits_token = _VALIDATION_VISITS.set([0])
         try:
             data = as_json(data)
+            _check_node_budget(data, _MAX_WORK_NODES)
             self._validate_node(data, schema, "$", issues, stats, strict, currency)
             if currency is not None:
                 self._check_amounts_in_minor_units(data, issues, stats, currency)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
-            return DiagnosticResult.blocked(
-                "Schema verification blocked: an unexpected validation error occurred",
-                {
-                    "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
-                    "error_type": type(exc).__name__,
-                },
-            )
+            return self._validation_error_blocked(exc)
+        finally:
+            _VALIDATION_VISITS.reset(visits_token)
 
         serialized_issues, error_count, warning_count = _serialize_issues(issues)
 
@@ -608,6 +711,19 @@ class SchemaVerifier:
         if not isinstance(schema, dict):
             return [f"{path}: schema must be a dict, got {type(schema).__name__}"]
 
+        visits = _SHAPE_VISITS.get()
+        if visits is None:
+            token = _SHAPE_VISITS.set([0])
+            try:
+                return self._validate_schema_shape(schema, path)
+            finally:
+                _SHAPE_VISITS.reset(token)
+        visits[0] += 1
+        if visits[0] > _MAX_WORK_NODES:
+            raise WorkLimitExceeded(
+                f"schema shape validation exceeds maximum of {_MAX_WORK_NODES} visits"
+            )
+
         errors: List[str] = []
         for keyword, value in schema.items():
             errors.extend(self._shape_check(keyword, value, path))
@@ -626,6 +742,10 @@ class SchemaVerifier:
         The cache is bounded: when it exceeds ``_SHAPE_CACHE_MAX`` entries it
         is cleared and rebuilt lazily.
         """
+        try:
+            _check_node_budget(schema, _MAX_WORK_NODES)
+        except _CyclicStructure:
+            return ["$: recursive schema definition"]
         try:
             schema_key = _EVIDENCE_ENCODER.encode(schema)
         except (TypeError, ValueError, RecursionError):
@@ -797,6 +917,7 @@ class SchemaVerifier:
         currency: Optional[str] = None
     ) -> None:
         """Recursively validate a node against its schema."""
+        _charge_validation_visit()
         stats["paths_checked"] += 1
         
         # Handle schema references — fail closed on unresolved $ref.
