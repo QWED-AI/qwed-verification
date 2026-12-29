@@ -156,6 +156,73 @@ def test_verify_invoice_total_names_explicit_tolerance():
     assert message != "Invoice total is correct"
 
 
+def test_the_math_error_names_the_amounts_as_given():
+    ok, message = verify_invoice_total(
+        Money("100.000", "KWD"),
+        Money("8.250", "KWD"),
+        Money("108.251", "KWD"),
+    )
+    assert ok is False
+    assert "= KWD 108.250, but invoice claims KWD 108.251" in message
+    assert "Difference: 0.001" in message
+
+
+@pytest.mark.parametrize(
+    ("subtotal", "tax", "claimed_total", "field"),
+    [
+        ("100.001", "8.25", "108.251", "subtotal"),
+        ("100.00", "8.251", "108.251", "tax"),
+        ("100.00", "8.25", "108.251", "claimed_total"),
+    ],
+)
+def test_each_amount_is_held_to_the_minor_unit(subtotal, tax, claimed_total, field):
+    """Only one amount is finer than a cent, so each check is shown to run."""
+    ok, message = verify_invoice_total(
+        Money(subtotal, "USD"),
+        Money(tax, "USD"),
+        Money(claimed_total, "USD"),
+        tolerance=Decimal("0.01"),
+    )
+    assert ok is False
+    assert message.startswith(f"{field} amount ")
+    assert "minor unit of USD" in message
+
+
+@pytest.mark.parametrize("which", ["subtotal", "tax"])
+def test_a_currency_mismatch_on_any_amount_is_refused(which):
+    amounts = {"subtotal": Money("100.00", "USD"), "tax": Money("8.25", "USD")}
+    amounts[which] = Money(str(amounts[which].amount), "EUR")
+    ok, message = verify_invoice_total(amounts["subtotal"], amounts["tax"], Money("108.25", "USD"))
+    assert ok is False
+    assert message.startswith("Currency mismatch: ")
+
+
+class _CountedAmount(Money):
+    """A claim whose amount counts its reads: one read means the amount
+    checked against the minor unit is the amount compared, even if another
+    thread changes it in between."""
+
+    reads = 0
+
+    @property
+    def amount(self):
+        self.reads += 1
+        return self._amount
+
+    @amount.setter
+    def amount(self, value):
+        self._amount = value
+
+
+def test_the_claim_is_read_once():
+    claimed = _CountedAmount("108.25", "USD")
+    claimed.reads = 0
+    assert verify_invoice_total(Money("100.00", "USD"), Money("8.25", "USD"), claimed) == (
+        True, "Invoice total is correct",
+    )
+    assert claimed.reads == 1
+
+
 def test_verify_invoice_total_refuses_sub_unit_even_with_tolerance():
     ok, message = verify_invoice_total(
         Money("100", "JPY"),

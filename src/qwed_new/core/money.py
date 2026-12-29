@@ -236,29 +236,34 @@ def verify_invoice_total(
             not isinstance(tolerance, Decimal) or not tolerance.is_finite() or tolerance < 0
         ):
             return False, f"Invalid tolerance: {tolerance!r} must be a finite, non-negative Decimal"
-        with localcontext(_invoice_context()):
-            calculated = subtotal + tax
-            calculated._validate_currency(claimed_total)
-
-            units = minor_units(claimed_total.currency)
-            if units is None:
-                return False, (
-                    f"Unknown currency minor unit for {claimed_total.currency!r}: "
-                    "cannot verify invoice total"
+        # Each value is read once, so the value checked is the value compared.
+        sub, sub_currency = subtotal.amount, subtotal.currency
+        tx, tax_currency = tax.amount, tax.currency
+        claimed, currency = claimed_total.amount, claimed_total.currency
+        for other in (tax_currency, currency):
+            if other != sub_currency:
+                raise UnitMismatchError(
+                    f"Cannot combine {sub_currency} with {other}. "
+                    f"Use convert() to change currency first."
                 )
-            for label, amount in (
-                ("subtotal", subtotal.amount),
-                ("tax", tax.amount),
-                ("claimed_total", claimed_total.amount),
-            ):
-                problem = _minor_unit_problem(amount, units)
-                if problem is not None:
-                    return False, (
-                        f"{label} amount {amount} is finer than the minor unit of "
-                        f"{claimed_total.currency} ({problem}; at most {units} decimal places)"
-                    )
 
-            diff = abs(calculated.amount - claimed_total.amount)
+        units = minor_units(currency)
+        if units is None:
+            return False, (
+                f"Unknown currency minor unit for {currency!r}: "
+                "cannot verify invoice total"
+            )
+        for label, amount in (("subtotal", sub), ("tax", tx), ("claimed_total", claimed)):
+            problem = _minor_unit_problem(amount, units)
+            if problem is not None:
+                return False, (
+                    f"{label} amount {amount} is finer than the minor unit of "
+                    f"{currency} ({problem}; at most {units} decimal places)"
+                )
+
+        with localcontext(_invoice_context()):
+            calculated = sub + tx
+            diff = abs(calculated - claimed)
         if diff == 0:
             return True, "Invoice total is correct"
         if tolerance is not None and diff <= tolerance:
@@ -266,9 +271,11 @@ def verify_invoice_total(
                 f"Invoice total is within explicit tolerance {tolerance} "
                 f"(difference: {diff})"
             )
+        # The amounts as given: Money's str() shows two places, which hides a
+        # difference in a currency with three (KWD 108.251).
         return False, (
-            f"Math error detected: {subtotal} + {tax} = {calculated}, "
-            f"but invoice claims {claimed_total}. Difference: {diff}"
+            f"Math error detected: {currency} {sub} + {currency} {tx} = {currency} {calculated}, "
+            f"but invoice claims {currency} {claimed}. Difference: {diff}"
         )
     except UnitMismatchError as e:
         return False, f"Currency mismatch: {str(e)}"

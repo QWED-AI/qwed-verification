@@ -10,6 +10,20 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **`money.verify_invoice_total` compares totals exactly (#833).** It
+  admitted a total wrong by up to 0.01 in any currency, so a KWD total wrong
+  by 9 fils, or a JPY total with a fraction of a yen, was correct. The
+  default is now an exact comparison, done without rounding whatever the
+  caller's `Decimal` context is. The subtotal, tax and total must be in a
+  currency with a known minor unit and have no more places than it allows;
+  an unknown currency, or an amount such as `JPY 108.01`, is refused, with or
+  without a tolerance. A tolerance applies only when passed, and an answer
+  within it names it. A "Math error" message shows the amounts as given
+  (`KWD 108.251`), not to two places. To keep the old behaviour, pass
+  `tolerance=Decimal("0.01")`. Contributed by @volkan-creator.
+
 ## [20.0.0] - 2026-12-27
 
 A major release, with no advisory. `ConfigGuard` and `MCPPoisonGuard` no
