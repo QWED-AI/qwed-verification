@@ -1166,14 +1166,9 @@ class QWEDVerificationCallback(BaseCallbackHandler):
 
     def _contains_math(self, text: str) -> bool:
         """Check if text contains mathematical content."""
-        import re
-        math_patterns = [
-            r'\d+\s*[+\-*/]\s*\d+',  # Basic arithmetic
-            r'=\s*\d+',              # Equations
-            r'\d+%',                 # Percentages
-            r'sqrt|sin|cos|tan',    # Functions
-        ]
-        return any(re.search(p, text, re.IGNORECASE) for p in math_patterns)
+        from ._math_detection import contains_math
+
+        return contains_math(text)
     
     def _log_results(self, results: Dict[str, Any]) -> None:
         """Log verification results, through logging: printing could fail on
