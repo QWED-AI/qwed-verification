@@ -10,14 +10,14 @@ This module handles:
 
 import secrets
 from typing import List, Optional, Tuple
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlmodel import Session, col, select
 from datetime import datetime, timezone
 
 from qwed_new.auth.security import AGENT_TOKEN_HASH_PREFIX, hash_agent_token
 
 from qwed_new.core.agent_models import (
-    Agent, AgentPermission, AgentActivity,
+    Agent, AgentPermission, AgentActivity, ToolCall,
     AgentType, AgentStatus
 )
 from qwed_new.core.tool_approval import SAFE_OPERATIONS
@@ -181,6 +181,13 @@ class AgentRegistry:
         Returns:
             (allowed: bool, reason: Optional[str])
         """
+        bind = session.get_bind()
+        dialect = bind.dialect.name if bind is not None else ""
+        if dialect == "sqlite" and not session.in_transaction():
+            # Hold the SQLite write lock across the count and subsequent insert
+            # (e.g. approve_tool_call) so concurrent calls cannot both pass a limit of 1.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
         # Get all permissions for this agent
         statement = select(AgentPermission).where(
             AgentPermission.agent_id == agent_id,
@@ -189,6 +196,10 @@ class AgentRegistry:
         
         if resource:
             statement = statement.where(AgentPermission.resource == resource)
+
+        if dialect and dialect != "sqlite":
+            # Lock the permission row(s) until commit so concurrent requests serialize.
+            statement = statement.with_for_update()
         
         permissions = session.exec(statement).all()
         
@@ -202,7 +213,7 @@ class AgentRegistry:
                 continue
             
             # Check daily usage limit
-            if perm.max_uses_per_day:
+            if perm.max_uses_per_day is not None:
                 today_usage = self._count_permission_usage_today(
                     session, agent_id, permission_type
                 )
@@ -378,18 +389,34 @@ class AgentRegistry:
         permission_type: str
     ) -> int:
         """
-        Count how many times agent used a permission today.
+        Count how many times an agent used a permission today (UTC).
+
+        For tool permissions (``use_tool_<tool>``), counts every ``ToolCall`` row
+        with the exact ``tool_name`` recorded today—i.e., every attempt that was
+        permitted by ``check_permission`` and reached ``approve_tool_call``,
+        whether or not the tool subsequently ran or succeeded. Matching
+        ``tool_name`` exactly prevents prefix-sharing tools (e.g.
+        ``send_email`` vs ``send_email_bulk``) from counting for each other.
+
+        For non-tool permissions, matches ``AgentActivity.activity_type`` exactly.
         """
         today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
-        statement = select(AgentActivity).where(
+        if permission_type.startswith("use_tool_"):
+            tool_name = permission_type[len("use_tool_"):]
+            statement = select(func.count(col(ToolCall.id))).where(
+                ToolCall.agent_id == agent_id,
+                ToolCall.tool_name == tool_name,
+                ToolCall.timestamp >= today_start,
+            )
+            return int(session.exec(statement).one())
+
+        statement = select(func.count(col(AgentActivity.id))).where(
             AgentActivity.agent_id == agent_id,
-            AgentActivity.activity_type.contains(permission_type),
-            AgentActivity.timestamp >= today_start
+            AgentActivity.activity_type == permission_type,
+            AgentActivity.timestamp >= today_start,
         )
-        
-        activities = session.exec(statement).all()
-        return len(activities)
+        return int(session.exec(statement).one())
 
 # Global singleton
 agent_registry = AgentRegistry()
