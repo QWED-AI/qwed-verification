@@ -13,8 +13,8 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 ## [21.0.0] - 2026-12-29
 
 A major release, with one advisory. `SQLVerifier` refuses a protected column
-read through the alias of a bracketed join, or after a keyword SQLGlot does
-not know, such as `SQL_CACHE` (GHSA-f3fw-p8jx-g9vp). `money.verify_invoice_total`
+read through the alias of a bracketed join, with a schema, or after a keyword
+SQLGlot does not know, such as `SQL_CACHE` (GHSA-f3fw-p8jx-g9vp). `money.verify_invoice_total`
 compares totals exactly, at each currency's minor unit (#833). The major
 version is for answers that change for the same input: SQL refuses some
 queries it admitted, among them a bare column given a protected column's name
