@@ -10,6 +10,28 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security fixes (advisories)
+
+- **SQL: a protected column read through a bracketed join's alias, or after a
+  keyword SQLGlot does not know, is refused
+  ([GHSA-f3fw-p8jx-g9vp](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-f3fw-p8jx-g9vp),
+  medium).** With a schema, `SELECT x FROM (users CROSS JOIN t) AS j(a, b, x, d)`
+  renamed `password_hash` to `x`, and `SELECT j.* FROM ((SELECT id FROM t) q
+  CROSS JOIN users) AS j` and `SELECT j FROM ...` read every column of
+  `users`; PostgreSQL returns the value. A column list after the alias of a
+  bracketed join or subquery is now checked like one after a table's, and the
+  alias of a bracketed join stands for every table joined in it, whichever
+  side comes first. Without a schema, `SELECT SQL_CACHE password_hash FROM
+  users` was admitted: MariaDB reads a keyword and the column, and SQLGlot a
+  column `SQL_CACHE` with the alias `password_hash`.
+  - **Also refused:** any bare name given a protected column's name as its
+    alias, in every dialect, with a schema or without: `SELECT UNIQUE
+    password`, `SELECT DISTINCTROW salary` and `SELECT name AS password_hash`.
+    The tree does not say whether `AS` was written, so the alias is taken as
+    the column. An expression (`lower(name) AS password_hash`), a qualified
+    name (`u.name password_hash`) and a literal are still admitted.
+  - Regression tests: `tests/test_ghsa_f3fw_join_alias_and_keyword.py`.
+
 ### Changed
 
 - **`money.verify_invoice_total` compares totals exactly (#833).** It

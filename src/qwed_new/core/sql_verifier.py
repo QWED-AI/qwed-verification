@@ -37,7 +37,7 @@ from .sql_function_catalogue import REACHING_TYPED_FUNCTIONS, TYPED_FUNCTIONS, b
 from .sql_join_columns import natural_join_reads, unnamed_reads
 from .sql_schema_scope import COLUMN_MISSING, TABLE_MISSING, declared_schema, schema_scope_issues
 from .sql_set_operations import order_modifiers
-from .sql_star_columns import aliases_to_tables, star_reads
+from .sql_star_columns import aliases_to_tables, renamed_tables, star_reads
 from .sql_statement_bodies import nested_statements
 from .sql_work_bounds import (
     MAX_AST_NODES,
@@ -1942,8 +1942,8 @@ class SQLVerifier:
           the row;
         - a name after a table or its alias that is not one of its columns:
           in PostgreSQL ``u.row_to_json`` is ``row_to_json(u)``;
-        - a column list after a table's alias (``users AS t(a, b, c)``)
-          renames its columns;
+        - a column list after the alias of a table, or of a bracketed join
+          (``users AS t(a, b, c)``), renames its columns;
         - DuckDB's ``COLUMNS('pattern')``, and a column by position (DuckDB's
           ``#3``, Snowflake's ``$3``).
 
@@ -1968,10 +1968,7 @@ class SQLVerifier:
                         recommendation="Select only the non-sensitive columns you need, by name."
                     ))
 
-        for tbl in parsed_query.find_all(exp.Table):
-            alias = tbl.args.get("alias")
-            if alias is not None and alias.args.get("columns"):
-                exposes({tbl.name.lower()}, "A column list after the table's alias")
+        exposes(renamed_tables(parsed_query), "A column list after an alias")
 
         for column in parsed_query.find_all(exp.Column):
             if isinstance(column.this, exp.Star):

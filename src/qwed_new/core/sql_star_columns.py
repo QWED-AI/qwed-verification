@@ -8,6 +8,9 @@ them has a sensitive column.
 ``COUNT(*)`` counts rows and reads no column, so its star is not one of them
 (#650). Only that form: ``COUNT(users.*)`` and ``COUNT(DISTINCT *)`` read the
 row, and so may a star that names columns (``COUNT(* EXCLUDE (id))``).
+
+The alias of a bracketed join stands for every column of each table joined
+in it, wherever the first side is a subquery (GHSA-f3fw-p8jx-g9vp).
 """
 from __future__ import annotations
 
@@ -19,21 +22,49 @@ from .sql_filter_check import _unparen
 from .sql_work_bounds import enclosing_selects
 
 
-def _passes_columns_through(query: Optional[exp.Expression]) -> bool:
-    """Whether the subquery or bracketed join *query* gives its alias every
-    column of the tables in it: anything but a SELECT, or a set operation
-    of SELECTs, whose select list names its columns."""
+def passed_tables(query: Optional[exp.Expression]) -> set[str]:
+    """The tables whose every column the subquery or bracketed join *query*
+    gives its alias. A SELECT gives the columns its select list names, so
+    none unless it selects a star; a bracketed join gives those of each of
+    its sides, the first included (GHSA-f3fw-p8jx-g9vp)."""
     query = _unparen(query)
+    if query is None:
+        return set()
     if isinstance(query, exp.Subquery):
-        return _passes_columns_through(query.this)
-    if isinstance(query, exp.Select):
-        return any(
+        passed = passed_tables(query.this)
+    elif isinstance(query, exp.Select):
+        passed = set()
+        if any(
             isinstance(item, exp.Star) or (isinstance(item, exp.Column) and isinstance(item.this, exp.Star))
             for item in query.expressions
-        )
-    if isinstance(query, (exp.Union, exp.Except, exp.Intersect)):
-        return _passes_columns_through(query.this) or _passes_columns_through(query.expression)
-    return True
+        ):
+            passed = {tbl.name.lower() for tbl in query.find_all(exp.Table)}
+    elif isinstance(query, (exp.Union, exp.Except, exp.Intersect)):
+        passed = passed_tables(query.this) | passed_tables(query.expression)
+    elif isinstance(query, exp.Table):
+        passed = {query.name.lower()}
+    else:
+        passed = {tbl.name.lower() for tbl in query.find_all(exp.Table)}
+    if isinstance(query, (exp.Subquery, exp.Table)):
+        for join in query.args.get("joins") or []:
+            passed |= passed_tables(join.this)
+    return passed
+
+
+def renamed_tables(parsed: exp.Expression) -> set[str]:
+    """The tables whose columns a column list after an alias renames: a
+    table's (``users AS u(a, b)``), and a subquery's or bracketed join's
+    for the tables it passes every column of (GHSA-f3fw-p8jx-g9vp)."""
+    renamed: set[str] = set()
+    for node in parsed.find_all(exp.Table, exp.Subquery):
+        alias = node.args.get("alias")
+        if alias is None or not alias.args.get("columns"):
+            continue
+        if isinstance(node, exp.Table):
+            renamed.add(node.name.lower())
+        else:
+            renamed |= passed_tables(node.this)
+    return renamed
 
 
 def aliases_to_tables(parsed: exp.Expression) -> dict[str, set[str]]:
@@ -48,10 +79,9 @@ def aliases_to_tables(parsed: exp.Expression) -> dict[str, set[str]]:
         if tbl.alias:
             mapping.setdefault(tbl.alias.lower(), set()).add(real)
     for subquery in parsed.find_all(exp.Subquery):
-        if subquery.alias and _passes_columns_through(subquery.this):
-            mapping.setdefault(subquery.alias.lower(), set()).update(
-                tbl.name.lower() for tbl in subquery.find_all(exp.Table)
-            )
+        passed = passed_tables(subquery.this) if subquery.alias else set()
+        if passed:
+            mapping.setdefault(subquery.alias.lower(), set()).update(passed)
     return mapping
 
 
