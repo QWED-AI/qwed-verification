@@ -9,8 +9,9 @@ Features:
 """
 
 import logging
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 KEY_EXPIRY_DAYS = 90
 ROTATION_WINDOW_DAYS = 7  # Warn 7 days before expiry
+MAX_KEYS_IN_ALERT = 25  # Slack refuses a text of more than 3,000 characters
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -31,6 +33,19 @@ def _as_utc(value: datetime) -> datetime:
     expires_at back without a tzinfo, so arithmetic against a timezone-aware
     now() would raise TypeError — normalise first."""
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _expiry_message(keys: List[ApiKey]) -> str:
+    """A line for each of *keys*, which are in the order they expire."""
+    lines = [
+        f"API Key {key.key_preview} (id {key.id}) expires on "
+        f"{_as_utc(key.expires_at).astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC"
+        for key in keys[:MAX_KEYS_IN_ALERT]
+    ]
+    if len(keys) > MAX_KEYS_IN_ALERT:
+        lines.append(f"and {len(keys) - MAX_KEYS_IN_ALERT} more")
+    return "\n".join(lines)
+
 
 class KeyManager:
     """
@@ -127,35 +142,35 @@ class KeyManager:
 
     def check_expiring_keys(self):
         """
-        Check for keys expiring soon and send alerts.
-        Should be run as a background task.
+        Check for keys expiring soon and send one alert per organisation, with
+        all of its expiring keys. Should be run as a background task.
         """
-        warning_threshold = datetime.now(timezone.utc) + timedelta(days=ROTATION_WINDOW_DAYS)
-        
+        now = datetime.now(timezone.utc)
+        warning_threshold = now + timedelta(days=ROTATION_WINDOW_DAYS)
+
         with Session(engine) as session:
             # Find active keys expiring soon
             expiring_keys = session.exec(
                 select(ApiKey).where(
                     ApiKey.is_active == True,
                     ApiKey.expires_at <= warning_threshold,
-                    ApiKey.expires_at > datetime.now(timezone.utc)
-                )
+                    ApiKey.expires_at > now
+                ).order_by(ApiKey.expires_at, ApiKey.id)
             ).all()
-            
+
+            by_organization = defaultdict(list)
             for key in expiring_keys:
-                # Trigger alert
+                by_organization[key.organization_id].append(key)
+            for organization_id, keys in by_organization.items():
                 alert_manager.send_alert(
                     title="API Key Expiring Soon",
-                    message=f"API Key {key.key_preview} expires on {key.expires_at}",
+                    message=_expiry_message(keys),
                     severity="medium",
-                    organization_id=key.organization_id,
-                    details={
-                        "key_id": key.id,
-                        "expires_at": str(key.expires_at),
-                        "days_remaining": (_as_utc(key.expires_at) - datetime.now(timezone.utc)).days
-                    }
+                    organization_id=organization_id,
+                    details={"expiring_keys": len(keys)},
                 )
-                
+
+            for key in expiring_keys:
                 # Mark for rotation
                 if not key.rotation_required:
                     key.rotation_required = True

@@ -176,33 +176,33 @@ class TestQWEDLocalCoverage(unittest.TestCase):
 
     def test_is_safe_sympy_expr_complex(self):
         """Test safe sympy validator with various node types."""
-        from qwed_sdk import qwed_local as mod
+        from qwed_new.core import model_expression
         
         # Valid cases - bare expressions and safe builtins
-        self.assertTrue(mod._is_safe_sympy_expr("1 + 2"))
-        self.assertTrue(mod._is_safe_sympy_expr("abs(x)"))
-        self.assertTrue(mod._is_safe_sympy_expr("int(1.5)"))
+        self.assertTrue(model_expression._is_safe_sympy_expr("1 + 2"))
+        self.assertTrue(model_expression._is_safe_sympy_expr("abs(x)"))
+        self.assertTrue(model_expression._is_safe_sympy_expr("int(1.5)"))
         # Attribute-style calls (e.g., sympy.sin) ARE allowed
-        self.assertTrue(mod._is_safe_sympy_expr("sympy.sin(x)"))
-        self.assertTrue(mod._is_safe_sympy_expr("sympy.simplify(x**2 + 2*x + 1)"))
+        self.assertTrue(model_expression._is_safe_sympy_expr("sympy.sin(x)"))
+        self.assertTrue(model_expression._is_safe_sympy_expr("sympy.simplify(x**2 + 2*x + 1)"))
         
         # Invalid cases - bare function calls NOT in safe_funcs
         # Security design: only abs/int allowed as bare calls.
         # sin(x), simplify(x) etc are rejected (must use sympy.sin(x))
-        self.assertFalse(mod._is_safe_sympy_expr("sin(x)"))
-        self.assertFalse(mod._is_safe_sympy_expr("simplify(x**2)"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("sin(x)"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("simplify(x**2)"))
         
         # Import/exec-style attacks
-        self.assertFalse(mod._is_safe_sympy_expr("import os"))
-        self.assertFalse(mod._is_safe_sympy_expr("open('file')"))
-        self.assertFalse(mod._is_safe_sympy_expr("print('hi')"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("import os"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("open('file')"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("print('hi')"))
         
         # String arg injection (sympy.simplify internally calls eval on strings)
-        self.assertFalse(mod._is_safe_sympy_expr("sympy.simplify('rm -rf')"))
-        self.assertFalse(mod._is_safe_sympy_expr("sympy.simplify(x, nice='rm -rf')"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("sympy.simplify('rm -rf')"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("sympy.simplify(x, nice='rm -rf')"))
         
         # float/complex removed from whitelist
-        self.assertFalse(mod._is_safe_sympy_expr("float(1.0)"))
+        self.assertFalse(model_expression._is_safe_sympy_expr("float(1.0)"))
         
     def test_call_llm_routes(self):
         """Test _call_llm routing to different clients."""

@@ -287,6 +287,8 @@ def test_input_the_parser_refuses_is_still_a_parse_error(monkeypatch):
 
 
 class _Process:
+    pid = 1
+
     def __init__(self, alive=True):
         self.alive = alive
         self.killed = False

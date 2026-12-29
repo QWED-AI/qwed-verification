@@ -15,7 +15,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import sympy
 
-from qwed_sdk.qwed_local import (
+from qwed_new.core.model_expression import (
     DisallowedExpressionError,
     _is_safe_sympy_expr,
     _safe_eval_sympy_expr,

@@ -57,14 +57,14 @@ def _side(side: exp.Expression) -> exp.Expression:
 
 
 def _bodies(
-    parsed: exp.Expression, dialect: str, writes: bool
+    nodes: list[exp.Expression], dialect: str, writes: bool
 ) -> Iterator[tuple[exp.Expression, tuple[type, ...]]]:
-    """Each part of *parsed* where a query belongs, and the types allowed
+    """Each part of *nodes* where a query belongs, and the types allowed
     there."""
     engine = sqlglot.Dialect.get_or_raise(dialect)
     rows = _ROWS + (_DUCKDB_READS if isinstance(engine, DuckDB) else ())
     in_cte = rows + (DATA_CHANGE_TYPES if writes else ())
-    for node in parsed.walk():
+    for node in nodes:
         if isinstance(node, exp.CTE):
             # "WITH x AS c" names a value, "WITH c AS (x)" does not. sqlglot
             # reads "WITH c AS (1, 2)" as a value c with columns and no name.
@@ -83,12 +83,13 @@ def nested_statements(parsed: exp.Expression, dialect: str, writes: bool = False
     as the body of a CTE."""
     found = set()
     in_place = {id(statement_root(parsed))}
-    for body, allowed in _bodies(parsed, dialect, writes):
+    nodes = list(parsed.walk())  # one walk for both passes
+    for body, allowed in _bodies(nodes, dialect, writes):
         if isinstance(body, allowed):
             in_place.add(id(body))
         else:
             found.add(type(body).__name__)
-    for node in parsed.walk():
+    for node in nodes:
         if type(node).__name__ in _STATEMENTS and id(node) not in in_place:
             found.add(type(node).__name__)
     return sorted(found)
