@@ -84,27 +84,77 @@ def _kind(value: Any) -> str:
     raise TypeError(f"not a JSON value: {type(value).__name__}")
 
 
-def _copy_if_plain(value: Any) -> Optional[List[Any]]:
-    """A list that holds a copy of *value*, if that is made of plain dicts with
-    string names, lists, strings, numbers, booleans and None, as parsed JSON
-    is. None if there is anything else in it, also a subclass of those."""
-    result = [value]
-    pending: List[Any] = [result]
-    copies: Dict[int, Any] = {}
-    originals = []  # so that no id is used again
+def _copy_if_plain(
+    value: Any,
+    max_nodes: Optional[int] = None,
+) -> Optional[Tuple[Any, bool]]:
+    """Return ``(copy, reused)`` if *value* is made of plain dicts with string
+    names, lists, strings, numbers, booleans and None, as parsed JSON is.
+
+    ``reused`` is True when any container was reached more than once (a DAG or
+    a cycle). Returns None if there is anything else in it (including a
+    subclass of those), or if *max_nodes* is given and *value* exceeds it so
+    the caller can classify cycles vs work limits without copying wide inputs.
+    """
+    if type(value) in _PLAIN_SCALARS:
+        return value, False
+    t = type(value)
+    if t not in _PLAIN_CONTAINERS:
+        return None
+    if max_nodes is not None and len(value) >= max_nodes:
+        return None
+    root_copy = value.copy()
+    copies: Dict[int, Any] = {id(value): root_copy}
+    originals = [value]  # so that no id is used again
+    pending: List[Any] = [root_copy]
+    reused = False
+    nodes = 1
     for node in pending:  # which grows as containers are found
-        items, place_type = _PLAIN_CONTAINERS[type(node)]
-        for place, part in items(node):
-            if type(part) in _PLAIN_SCALARS and type(place) is place_type:
-                continue
-            if type(part) not in _PLAIN_CONTAINERS or type(place) is not place_type:
-                return None
-            if id(part) not in copies:
-                copies[id(part)] = part.copy()
-                originals.append(part)
-                pending.append(copies[id(part)])
-            node[place] = copies[id(part)]
-    return result
+        if type(node) is dict:
+            for place, part in node.items():
+                if type(place) is not str:
+                    return None
+                nodes += 1
+                if max_nodes is not None and nodes > max_nodes:
+                    return None
+                if type(part) in _PLAIN_SCALARS:
+                    continue
+                if type(part) not in _PLAIN_CONTAINERS:
+                    return None
+                pid = id(part)
+                copied = copies.get(pid)
+                if copied is None:
+                    if max_nodes is not None and len(part) > max_nodes - nodes:
+                        return None
+                    copied = part.copy()
+                    copies[pid] = copied
+                    originals.append(part)
+                    pending.append(copied)
+                else:
+                    reused = True
+                node[place] = copied
+        else:
+            for place, part in enumerate(node):
+                nodes += 1
+                if max_nodes is not None and nodes > max_nodes:
+                    return None
+                if type(part) in _PLAIN_SCALARS:
+                    continue
+                if type(part) not in _PLAIN_CONTAINERS:
+                    return None
+                pid = id(part)
+                copied = copies.get(pid)
+                if copied is None:
+                    if max_nodes is not None and len(part) > max_nodes - nodes:
+                        return None
+                    copied = part.copy()
+                    copies[pid] = copied
+                    originals.append(part)
+                    pending.append(copied)
+                else:
+                    reused = True
+                node[place] = copied
+    return root_copy, reused
 
 
 def as_json(value: Any) -> Any:
@@ -121,6 +171,11 @@ def as_json(value: Any) -> Any:
     plain = _copy_if_plain(value)
     if plain is not None:
         return plain[0]
+    return _as_json_slow(value)
+
+
+def _as_json_slow(value: Any) -> Any:
+    """Fallback normalization for tuples, sets, frozensets, and subclasses."""
     copies: Dict[int, Tuple[Any, Any]] = {}
     pending: List[Tuple[Any, Any]] = []
 
