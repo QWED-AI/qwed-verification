@@ -279,5 +279,11 @@ def verify_invoice_total(
         )
     except UnitMismatchError as e:
         return False, f"Currency mismatch: {str(e)}"
+    except Inexact:
+        # The bound keeps an amount like 1E+999999 from costing a million digits.
+        return False, (
+            f"Cannot verify invoice total: the sum needs more than "
+            f"{_INVOICE_DECIMAL_PRECISION} significant digits"
+        )
     except (DecimalException, ValueError, TypeError, AttributeError) as e:
         return False, f"Invalid invoice input: {str(e)}"

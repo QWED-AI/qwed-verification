@@ -170,13 +170,14 @@ def test_the_math_error_names_the_amounts_as_given():
 @pytest.mark.parametrize(
     ("subtotal", "tax", "claimed_total", "field"),
     [
-        ("100.001", "8.25", "108.251", "subtotal"),
-        ("100.00", "8.251", "108.251", "tax"),
+        ("100.001", "8.25", "108.25", "subtotal"),
+        ("100.00", "8.251", "108.25", "tax"),
         ("100.00", "8.25", "108.251", "claimed_total"),
     ],
 )
 def test_each_amount_is_held_to_the_minor_unit(subtotal, tax, claimed_total, field):
-    """Only one amount is finer than a cent, so each check is shown to run."""
+    """Only one amount is finer than a cent, and the difference is within the
+    tolerance, so without that amount's check the total would be admitted."""
     ok, message = verify_invoice_total(
         Money(subtotal, "USD"),
         Money(tax, "USD"),
@@ -195,6 +196,24 @@ def test_a_currency_mismatch_on_any_amount_is_refused(which):
     ok, message = verify_invoice_total(amounts["subtotal"], amounts["tax"], Money("108.25", "USD"))
     assert ok is False
     assert message.startswith("Currency mismatch: ")
+
+
+@pytest.mark.parametrize(
+    ("subtotal", "tax", "claimed_total"),
+    [
+        ("1E+500", "1", "1" + "0" * 499 + "1"),
+        ("1E+999999", "1", "1"),
+    ],
+    ids=["501-digit-sum", "million-digit-sum"],
+)
+def test_a_sum_too_long_to_compute_exactly_is_refused_and_says_so(subtotal, tax, claimed_total):
+    ok, message = verify_invoice_total(
+        Money(subtotal, "USD"),
+        Money(tax, "USD"),
+        Money(claimed_total, "USD"),
+    )
+    assert ok is False
+    assert message == "Cannot verify invoice total: the sum needs more than 400 significant digits"
 
 
 class _CountedAmount(Money):
