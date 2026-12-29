@@ -104,27 +104,17 @@ function isNodeRuntime(): boolean {
     return typeof process !== 'undefined' && Boolean(process.versions?.node);
 }
 
+// Captured at module load so tests or callers replacing globalThis.fetch keep working.
+const DEFAULT_FETCH = typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined;
+
 /**
- * Whether Node's built-in env proxy support is enabled (`NODE_USE_ENV_PROXY=1`
- * or `--use-env-proxy` on the command line or in `NODE_OPTIONS`). Node's fetch
- * does not exempt loopback hosts when env proxy support is on (#856).
+ * On Node, plain http:// requests to this machine always bypass the built-in
+ * `fetch` so env proxy settings (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`,
+ * even if removed after startup) cannot send the API key, query, or JWKS fetch
+ * to `HTTP_PROXY` (#856).
  */
-function nodeEnvProxyEnabled(): boolean {
-    if (!isNodeRuntime()) return false;
-    const env = process.env;
-    if (env.NODE_USE_ENV_PROXY === '1') return true;
-    if (Array.isArray(process.execArgv) && process.execArgv.includes('--use-env-proxy')) return true;
-    if (typeof env.NODE_OPTIONS === 'string' && /(?:^|\s)--use-env-proxy(?:\s|$)/.test(env.NODE_OPTIONS)) {
-        return true;
-    }
-    return false;
-}
-
-// Node caches env proxy setup during startup, so removing the variables later does not turn it off.
-const NODE_ENV_PROXY_AT_LOAD = nodeEnvProxyEnabled();
-
 function shouldBypassProxy(url: string): boolean {
-    if (!isNodeRuntime() || !(NODE_ENV_PROXY_AT_LOAD || nodeEnvProxyEnabled())) {
+    if (!isNodeRuntime() || globalThis.fetch !== DEFAULT_FETCH) {
         return false;
     }
     if (!transportIsProtected(url, false)) {
@@ -133,16 +123,59 @@ function shouldBypassProxy(url: string): boolean {
     return new URL(url).protocol === 'http:';
 }
 
+async function decodeResponseBody(
+    body: Uint8Array,
+    responseHeaders: Headers,
+): Promise<Uint8Array> {
+    const rawEncoding = responseHeaders.get('content-encoding');
+    if (!rawEncoding || body.byteLength === 0) {
+        return body;
+    }
+    const encodings = rawEncoding
+        .split(',')
+        .map((part) => part.trim().toLowerCase())
+        .filter((part) => part !== '' && part !== 'identity');
+    if (encodings.length === 0) {
+        return body;
+    }
+    // Keep the specifier non-literal so browser bundlers do not try to resolve node:zlib.
+    const nodeZlibModule = 'node:zlib';
+    const zlib = await import(nodeZlibModule) as typeof import('node:zlib');
+    let decoded: Uint8Array = body;
+    for (const encoding of encodings.reverse()) {
+        if (encoding === 'gzip' || encoding === 'x-gzip') {
+            decoded = zlib.gunzipSync(decoded);
+        } else if (encoding === 'deflate') {
+            decoded = zlib.inflateSync(decoded);
+        } else if (encoding === 'br') {
+            decoded = zlib.brotliDecompressSync(decoded);
+        } else {
+            throw new TypeError(`unsupported content-encoding: ${encoding}`);
+        }
+    }
+    responseHeaders.delete('content-encoding');
+    responseHeaders.delete('content-length');
+    return decoded;
+}
+
 /**
  * Send a plain http:// request to this machine directly via `node:http` with
  * an explicit no-proxy Agent, so NODE_USE_ENV_PROXY / --use-env-proxy cannot
  * send the API key, query, or JWKS fetch to HTTP_PROXY (#856).
+ *
+ * Exported from client.ts for unit tests; not re-exported by index.ts.
  */
-async function directLocalFetch(url: string, init: RequestInit): Promise<Response> {
+export async function directLocalFetch(url: string, init: RequestInit): Promise<Response> {
+    const target = new URL(url);
+    if (target.username || target.password) {
+        throw new TypeError('Request cannot be constructed from a URL that includes credentials');
+    }
+    if (init.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+        throw new TypeError('directLocalFetch only supports string request bodies');
+    }
     // Keep the specifier non-literal so browser bundlers do not try to resolve node:http.
     const nodeHttpModule = 'node:http';
     const nodeHttp = await import(nodeHttpModule) as typeof import('node:http');
-    const target = new URL(url);
     const headers: Record<string, string> = {};
     if (init.headers) {
         new Headers(init.headers).forEach((value, key) => {
@@ -166,12 +199,9 @@ async function directLocalFetch(url: string, init: RequestInit): Promise<Respons
                 agent,
             },
             (res) => {
+                // Attach error handler before inspecting status or destroying the stream.
+                res.on('error', reject);
                 const status = res.statusCode ?? 500;
-                if (REDIRECT_STATUSES.has(status) && init.redirect === 'error') {
-                    res.resume();
-                    reject(new TypeError('unexpected redirect'));
-                    return;
-                }
                 const responseHeaders = new Headers();
                 for (const [key, value] of Object.entries(res.headers)) {
                     if (value === undefined) continue;
@@ -181,16 +211,14 @@ async function directLocalFetch(url: string, init: RequestInit): Promise<Respons
                         responseHeaders.append(key, value);
                     }
                 }
-                const chunks: Uint8Array[] = [];
-                let total = 0;
-                res.on('data', (chunk: Uint8Array | string) => {
-                    const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
-                    chunks.push(bytes);
-                    total += bytes.byteLength;
-                });
-                res.on('error', reject);
-                res.on('end', () => {
-                    if (NULL_BODY_STATUSES.has(status) || (REDIRECT_STATUSES.has(status) && init.redirect === 'manual')) {
+                if (REDIRECT_STATUSES.has(status)) {
+                    if (init.redirect === 'error') {
+                        res.destroy();
+                        reject(new TypeError('unexpected redirect'));
+                        return;
+                    }
+                    if (init.redirect === 'manual') {
+                        res.destroy();
                         resolve(new Response(null, {
                             status,
                             statusText: res.statusMessage ?? '',
@@ -198,20 +226,44 @@ async function directLocalFetch(url: string, init: RequestInit): Promise<Respons
                         }));
                         return;
                     }
-                    const body = new Uint8Array(total);
+                }
+                const chunks: Uint8Array[] = [];
+                let total = 0;
+                res.on('data', (chunk: Uint8Array | string) => {
+                    const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
+                    chunks.push(bytes);
+                    total += bytes.byteLength;
+                });
+                res.on('end', () => {
+                    if (NULL_BODY_STATUSES.has(status)) {
+                        resolve(new Response(null, {
+                            status,
+                            statusText: res.statusMessage ?? '',
+                            headers: responseHeaders,
+                        }));
+                        return;
+                    }
+                    const rawBody = new Uint8Array(total);
                     let offset = 0;
                     for (const chunk of chunks) {
-                        body.set(chunk, offset);
+                        rawBody.set(chunk, offset);
                         offset += chunk.byteLength;
                     }
-                    resolve(new Response(body, {
-                        status,
-                        statusText: res.statusMessage ?? '',
-                        headers: responseHeaders,
-                    }));
+                    decodeResponseBody(rawBody, responseHeaders).then(
+                        (body) => resolve(new Response(body, {
+                            status,
+                            statusText: res.statusMessage ?? '',
+                            headers: responseHeaders,
+                        })),
+                        reject,
+                    );
                 });
             },
         );
+        req.on('upgrade', (_res, socket) => {
+            socket.destroy();
+            reject(new TypeError('unexpected 101 Switching Protocols response'));
+        });
         req.on('error', reject);
         if (payload !== undefined) {
             req.write(payload);

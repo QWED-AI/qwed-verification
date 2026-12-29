@@ -7,10 +7,14 @@
 
 import { spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
+import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { directLocalFetch } from '../src/client';
 
 const DIST_ENTRY = fileURLToPath(new URL('../dist/index.mjs', import.meta.url));
 
@@ -244,10 +248,10 @@ describe('env proxy bypass for local plain HTTP (#856)', () => {
         }
     });
 
-    it('still bypasses proxy if NODE_USE_ENV_PROXY is deleted after importing the SDK', async () => {
+    it('still bypasses proxy if NODE_USE_ENV_PROXY is deleted before importing the SDK', async () => {
         const result = await runChild([], { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${proxyPort}` }, `
-            import { QWEDClient } from ${JSON.stringify(new URL(`file:///${DIST_ENTRY.replace(/\\/g, '/')}`).href)};
             delete process.env.NODE_USE_ENV_PROXY;
+            const { QWEDClient } = await import(${JSON.stringify(new URL(`file:///${DIST_ENTRY.replace(/\\/g, '/')}`).href)});
             const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: ${JSON.stringify(`http://localhost:${targetPort}`)} });
             const verified = await client.verifyMath('2 + 2 = 4');
             console.log(JSON.stringify({ proofRef: verified.proof_ref }));
@@ -258,6 +262,103 @@ describe('env proxy bypass for local plain HTTP (#856)', () => {
         expect(JSON.parse(result.stdout)).toEqual({ proofRef: 'sha256:local' });
         expect(proxyHits).toEqual([]);
         expect(targetHits).toEqual([{ method: 'POST', url: '/verify/math', apiKey: 'secret-key' }]);
+    });
+
+    it('rejects URL credentials with TypeError', async () => {
+        await expect(
+            directLocalFetch(`http://user:pass@127.0.0.1:${targetPort}/health`, { method: 'GET' }),
+        ).rejects.toThrow(TypeError);
+        expect(targetHits).toEqual([]);
+        expect(proxyHits).toEqual([]);
+    });
+
+    it('rejects non-string request bodies with TypeError', async () => {
+        await expect(
+            directLocalFetch(`http://127.0.0.1:${targetPort}/verify/math`, {
+                method: 'POST',
+                body: new Uint8Array([1, 2, 3]),
+            }),
+        ).rejects.toThrow(TypeError);
+        expect(targetHits).toEqual([]);
+    });
+
+    it('rejects status 101 upgrade responses cleanly without hanging', async () => {
+        const upgradeServer = createServer();
+        let upgradeSocket: { destroy: () => void } | undefined;
+        upgradeServer.on('upgrade', (_req, socket) => {
+            upgradeSocket = socket;
+            socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+            socket.on('error', () => undefined);
+        });
+        const upgradePort = await listen(upgradeServer, '127.0.0.1');
+        try {
+            await expect(
+                directLocalFetch(`http://127.0.0.1:${upgradePort}/health`, {
+                    method: 'GET',
+                    headers: { Connection: 'Upgrade', Upgrade: 'websocket' },
+                    signal: AbortSignal.timeout(1000),
+                }),
+            ).rejects.toThrow(TypeError);
+        } finally {
+            upgradeSocket?.destroy();
+            upgradeServer.closeAllConnections();
+            await close(upgradeServer);
+        }
+    });
+
+    it('handles slow redirects as soon as headers arrive without timing out', async () => {
+        const slowRedirect = createServer((_req, res) => {
+            res.writeHead(307, { location: 'http://evil.example/steal' });
+            res.flushHeaders();
+            // Intentionally leave body open.
+        });
+        const slowPort = await listen(slowRedirect, '127.0.0.1');
+        try {
+            await expect(
+                directLocalFetch(`http://127.0.0.1:${slowPort}/health`, {
+                    method: 'GET',
+                    redirect: 'error',
+                    signal: AbortSignal.timeout(1000),
+                }),
+            ).rejects.toThrow(TypeError);
+
+            const manual = await directLocalFetch(`http://127.0.0.1:${slowPort}/health`, {
+                method: 'GET',
+                redirect: 'manual',
+                signal: AbortSignal.timeout(1000),
+            });
+            expect(manual.status).toBe(307);
+            expect(manual.headers.get('location')).toBe('http://evil.example/steal');
+            expect(await manual.text()).toBe('');
+        } finally {
+            slowRedirect.closeAllConnections();
+            await close(slowRedirect);
+        }
+    });
+
+    it('decodes gzip-encoded responses', async () => {
+        const payload = JSON.stringify({ status: 'VERIFIED', admission: 'ADMIT', proof_ref: 'sha256:gz' });
+        const gzServer = createServer((_req, res) => {
+            res.writeHead(200, {
+                'content-type': 'application/json',
+                'content-encoding': 'gzip',
+            });
+            res.end(gzipSync(Buffer.from(payload, 'utf8')));
+        });
+        const gzPort = await listen(gzServer, '127.0.0.1');
+        try {
+            const response = await directLocalFetch(`http://127.0.0.1:${gzPort}/verify/math`, { method: 'GET' });
+            expect(response.headers.get('content-encoding')).toBeNull();
+            expect(await response.json()).toEqual(JSON.parse(payload));
+        } finally {
+            await close(gzServer);
+        }
+    });
+
+    it('keeps node:http and node:zlib dynamically loaded in the built bundle', () => {
+        const bundle = readFileSync(DIST_ENTRY, 'utf8');
+        expect(bundle).not.toMatch(/^\s*import\b[^;\n]*['"]node:(?:http|zlib)['"]/m);
+        expect(bundle).not.toMatch(/require\(['"]node:(?:http|zlib)['"]\)/);
     });
 
     it('refuses redirects on direct local requests and key fetches', async () => {
