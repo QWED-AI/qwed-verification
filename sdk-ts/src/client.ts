@@ -97,6 +97,132 @@ export class InsecureTransportError extends QWEDError {
 
 /** The statuses fetch follows as a redirect (Fetch standard, "redirect status"). */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+/** Statuses whose HTTP response carries no body (Fetch spec, "null body status"). */
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+function isNodeRuntime(): boolean {
+    return typeof process !== 'undefined' && Boolean(process.versions?.node);
+}
+
+/**
+ * Whether Node's built-in env proxy support is enabled (`NODE_USE_ENV_PROXY=1`
+ * or `--use-env-proxy` on the command line or in `NODE_OPTIONS`). Node's fetch
+ * does not exempt loopback hosts when env proxy support is on (#856).
+ */
+function nodeEnvProxyEnabled(): boolean {
+    if (!isNodeRuntime()) return false;
+    const env = process.env;
+    if (env.NODE_USE_ENV_PROXY === '1') return true;
+    if (Array.isArray(process.execArgv) && process.execArgv.includes('--use-env-proxy')) return true;
+    if (typeof env.NODE_OPTIONS === 'string' && /(?:^|\s)--use-env-proxy(?:\s|$)/.test(env.NODE_OPTIONS)) {
+        return true;
+    }
+    return false;
+}
+
+// Node caches env proxy setup during startup, so removing the variables later does not turn it off.
+const NODE_ENV_PROXY_AT_LOAD = nodeEnvProxyEnabled();
+
+function shouldBypassProxy(url: string): boolean {
+    if (!isNodeRuntime() || !(NODE_ENV_PROXY_AT_LOAD || nodeEnvProxyEnabled())) {
+        return false;
+    }
+    if (!transportIsProtected(url, false)) {
+        return false;
+    }
+    return new URL(url).protocol === 'http:';
+}
+
+/**
+ * Send a plain http:// request to this machine directly via `node:http` with
+ * an explicit no-proxy Agent, so NODE_USE_ENV_PROXY / --use-env-proxy cannot
+ * send the API key, query, or JWKS fetch to HTTP_PROXY (#856).
+ */
+async function directLocalFetch(url: string, init: RequestInit): Promise<Response> {
+    // Keep the specifier non-literal so browser bundlers do not try to resolve node:http.
+    const nodeHttpModule = 'node:http';
+    const nodeHttp = await import(nodeHttpModule) as typeof import('node:http');
+    const target = new URL(url);
+    const headers: Record<string, string> = {};
+    if (init.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+            headers[key] = value;
+        });
+    }
+    const payload = typeof init.body === 'string' ? new TextEncoder().encode(init.body) : undefined;
+    if (payload !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-length')) {
+        headers['content-length'] = String(payload.byteLength);
+    }
+
+    return new Promise<Response>((resolve, reject) => {
+        // Explicit agent with empty proxyEnv bypasses NODE_USE_ENV_PROXY on Node 24+ as well as globalAgent.
+        const agent = new nodeHttp.Agent({ keepAlive: false, proxyEnv: {} });
+        const req = nodeHttp.request(
+            target,
+            {
+                method: init.method ?? 'GET',
+                headers,
+                signal: init.signal ?? undefined,
+                agent,
+            },
+            (res) => {
+                const status = res.statusCode ?? 500;
+                if (REDIRECT_STATUSES.has(status) && init.redirect === 'error') {
+                    res.resume();
+                    reject(new TypeError('unexpected redirect'));
+                    return;
+                }
+                const responseHeaders = new Headers();
+                for (const [key, value] of Object.entries(res.headers)) {
+                    if (value === undefined) continue;
+                    if (Array.isArray(value)) {
+                        for (const item of value) responseHeaders.append(key, item);
+                    } else {
+                        responseHeaders.append(key, value);
+                    }
+                }
+                const chunks: Uint8Array[] = [];
+                let total = 0;
+                res.on('data', (chunk: Uint8Array | string) => {
+                    const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
+                    chunks.push(bytes);
+                    total += bytes.byteLength;
+                });
+                res.on('error', reject);
+                res.on('end', () => {
+                    if (NULL_BODY_STATUSES.has(status) || (REDIRECT_STATUSES.has(status) && init.redirect === 'manual')) {
+                        resolve(new Response(null, {
+                            status,
+                            statusText: res.statusMessage ?? '',
+                            headers: responseHeaders,
+                        }));
+                        return;
+                    }
+                    const body = new Uint8Array(total);
+                    let offset = 0;
+                    for (const chunk of chunks) {
+                        body.set(chunk, offset);
+                        offset += chunk.byteLength;
+                    }
+                    resolve(new Response(body, {
+                        status,
+                        statusText: res.statusMessage ?? '',
+                        headers: responseHeaders,
+                    }));
+                });
+            },
+        );
+        req.on('error', reject);
+        if (payload !== undefined) {
+            req.write(payload);
+        }
+        req.end();
+    });
+}
+
+function sendRequest(url: string, init: RequestInit): Promise<Response> {
+    return shouldBypassProxy(url) ? directLocalFetch(url, init) : fetch(url, init);
+}
 
 /**
  * `baseUrl` written out in full (`URL.href`), the URL to send; throw unless
@@ -225,7 +351,7 @@ export class QWEDClient {
             // No redirects: one from an allowed server could lead to plain
             // http on another machine.
             // The URL checked, written out in full, as request() sends it.
-            const response = await fetch(new URL(jwksUrl).href, { signal: controller.signal, redirect: 'error' });
+            const response = await sendRequest(new URL(jwksUrl).href, { signal: controller.signal, redirect: 'error' });
             if (!response.ok) {
                 throw new QWEDError('Attestation keys unavailable', 'QWED-ATTEST-001', response.status);
             }
@@ -353,7 +479,7 @@ export class QWEDClient {
         const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
         try {
-            const response = await fetch(url, {
+            const response = await sendRequest(url, {
                 method,
                 headers: {
                     ...this.headers,
