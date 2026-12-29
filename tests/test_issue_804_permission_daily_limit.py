@@ -132,7 +132,7 @@ def test_unexecuted_permitted_attempt_counts_toward_limit(db):
     assert "Daily limit (1) exceeded" in second_reason
 
 
-def test_other_tool_and_yesterday_calls_do_not_count(db):
+def test_other_tool_and_yesterday_and_tomorrow_calls_do_not_count(db):
     registry = AgentRegistry()
     approval = ToolApprovalSystem()
     agent = _register_with_limit(
@@ -143,7 +143,7 @@ def test_other_tool_and_yesterday_calls_do_not_count(db):
         {"use_tool_send_email": 1},
     )
 
-    # Yesterday's send_email call must not count.
+    # Yesterday's and tomorrow's send_email calls must not count toward today.
     yesterday = ToolCall(
         agent_id=agent.id,
         tool_name="send_email",
@@ -152,7 +152,16 @@ def test_other_tool_and_yesterday_calls_do_not_count(db):
         executed=True,
         timestamp=datetime.now(timezone.utc) - timedelta(days=1),
     )
+    tomorrow = ToolCall(
+        agent_id=agent.id,
+        tool_name="send_email",
+        tool_params="{}",
+        approved=True,
+        executed=True,
+        timestamp=datetime.now(timezone.utc) + timedelta(days=1),
+    )
     db.session.add(yesterday)
+    db.session.add(tomorrow)
     db.session.commit()
 
     # Another tool's call today must not count.
@@ -160,6 +169,28 @@ def test_other_tool_and_yesterday_calls_do_not_count(db):
     assert other_ok is True
 
     allowed, reason = _call_tool(registry, approval, db.session, agent.id, db.org.id, "send_email")
+    assert (allowed, reason) == (True, None)
+
+
+def test_future_dated_activity_does_not_count_toward_today(db):
+    from qwed_new.core.agent_models import AgentActivity
+
+    registry = AgentRegistry()
+    agent, _ = registry.register_agent(db.session, db.org.id, "bot")
+    registry.add_permission(db.session, agent.id, "read_db", max_uses_per_day=1)
+
+    future = AgentActivity(
+        agent_id=agent.id,
+        organization_id=db.org.id,
+        activity_type="read_db",
+        description="future read",
+        status="success",
+        timestamp=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    db.session.add(future)
+    db.session.commit()
+
+    allowed, reason = registry.check_permission(db.session, agent.id, "read_db")
     assert (allowed, reason) == (True, None)
 
 
@@ -205,6 +236,33 @@ def test_non_tool_permission_uses_exact_activity_type_match(db):
     assert "Daily limit (1) exceeded" in reason
 
 
+def test_denied_check_releases_sqlite_lock(db):
+    registry = AgentRegistry()
+    agent, _ = registry.register_agent(db.session, db.org.id, "bot")
+    agent_id = agent.id
+    db.session.rollback()
+
+    # Missing permission denial must roll back the BEGIN IMMEDIATE transaction.
+    assert not db.session.in_transaction()
+    allowed, _ = registry.check_permission(db.session, agent_id, "use_tool_send_email")
+    assert allowed is False
+    assert not db.session.in_transaction()
+
+    # Exhausted daily limit denial must also release the lock.
+    registry.add_permission(db.session, agent_id, "use_tool_send_email", max_uses_per_day=0)
+    db.session.rollback()
+    assert not db.session.in_transaction()
+    allowed, reason = registry.check_permission(db.session, agent_id, "use_tool_send_email")
+    assert allowed is False
+    assert "Daily limit (0) exceeded" in reason
+    assert not db.session.in_transaction()
+
+    # Another session must be able to acquire a write lock immediately.
+    with Session(db.engine) as other:
+        other.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        other.rollback()
+
+
 def test_concurrent_calls_respect_limit_of_one(db):
     registry = AgentRegistry()
     approval = ToolApprovalSystem()
@@ -212,21 +270,33 @@ def test_concurrent_calls_respect_limit_of_one(db):
         registry, db.session, db.org.id, ["use_tool_send_email"], {"use_tool_send_email": 1}
     )
     agent_id = agent.id
-    org_id = db.org.id
-    barrier = threading.Barrier(2)
+    count_barrier = threading.Barrier(2)
+    real_count = registry._count_permission_usage_today
+
+    def synced_count(session, aid, perm_type):
+        count = real_count(session, aid, perm_type)
+        # With the lock held, the second worker cannot enter _count_permission_usage_today,
+        # so the first worker times out and proceeds to insert. Without the lock, both
+        # workers count 0 together and both get allowed.
+        try:
+            count_barrier.wait(timeout=0.3)
+        except threading.BrokenBarrierError:
+            pass
+        return count
+
+    registry._count_permission_usage_today = synced_count
+    start_barrier = threading.Barrier(2)
     results: list[tuple[bool, str | None]] = []
     results_lock = threading.Lock()
 
     def worker():
         with Session(db.engine) as worker_session:
-            barrier.wait()
+            start_barrier.wait()
             allowed, reason = registry.check_permission(
                 worker_session, agent_id, "use_tool_send_email"
             )
             if allowed:
                 approval.approve_tool_call(worker_session, agent_id, "send_email", {})
-            else:
-                worker_session.rollback()
             with results_lock:
                 results.append((allowed, reason))
 
@@ -235,6 +305,69 @@ def test_concurrent_calls_respect_limit_of_one(db):
         thread.start()
     for thread in threads:
         thread.join()
+
+    assert sorted(ok for ok, _ in results) == [False, True]
+    rejected_reasons = [reason for ok, reason in results if not ok]
+    assert "Daily limit (1) exceeded" in rejected_reasons[0]
+
+
+def test_concurrent_call_with_open_read_transaction_respects_limit(db):
+    registry = AgentRegistry()
+    approval = ToolApprovalSystem()
+    agent = _register_with_limit(
+        registry, db.session, db.org.id, ["use_tool_send_email"], {"use_tool_send_email": 1}
+    )
+    agent_id = agent.id
+    first_counted = threading.Event()
+    second_done = threading.Event()
+    real_count = registry._count_permission_usage_today
+    calls = 0
+    calls_lock = threading.Lock()
+
+    def paused_first_count(session, aid, perm_type):
+        nonlocal calls
+        count = real_count(session, aid, perm_type)
+        with calls_lock:
+            calls += 1
+            is_first = calls == 1
+        if is_first:
+            first_counted.set()
+            # Give the second worker time to run; with the permission-row UPDATE
+            # holding the SQLite write lock, the second worker must wait until commit.
+            second_done.wait(timeout=0.3)
+        return count
+
+    registry._count_permission_usage_today = paused_first_count
+    results: list[tuple[bool, str | None]] = []
+    results_lock = threading.Lock()
+
+    def first_worker():
+        with Session(db.engine) as s1:
+            # Open a read transaction so check_permission skips BEGIN IMMEDIATE.
+            s1.exec(select(Organization)).all()
+            assert s1.in_transaction()
+            allowed, reason = registry.check_permission(s1, agent_id, "use_tool_send_email")
+            if allowed:
+                approval.approve_tool_call(s1, agent_id, "send_email", {})
+            with results_lock:
+                results.append((allowed, reason))
+
+    def second_worker():
+        first_counted.wait(timeout=5)
+        with Session(db.engine) as s2:
+            allowed, reason = registry.check_permission(s2, agent_id, "use_tool_send_email")
+            if allowed:
+                approval.approve_tool_call(s2, agent_id, "send_email", {})
+            with results_lock:
+                results.append((allowed, reason))
+        second_done.set()
+
+    t1 = threading.Thread(target=first_worker)
+    t2 = threading.Thread(target=second_worker)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
 
     assert sorted(ok for ok, _ in results) == [False, True]
     rejected_reasons = [reason for ok, reason in results if not ok]

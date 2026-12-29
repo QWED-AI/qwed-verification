@@ -10,6 +10,10 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Enforce `max_uses_per_day` on the agent tool-call route using exact `ToolCall` counts; every permitted attempt counts whether or not the tool runs (#804, #875).
+
 ## [20.0.0] - 2026-12-27
 
 A major release, with no advisory. `ConfigGuard` and `MCPPoisonGuard` no
