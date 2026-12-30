@@ -1866,6 +1866,11 @@ def agent_tool_call(
     agent = agent_registry.authenticate_agent(session, x_agent_token)
     if not agent or agent.id != agent_id:
         raise HTTPException(status_code=401, detail="Invalid agent token")
+    org_id = agent.organization_id
+    # Close the implicit read transaction from reloading agent attributes after
+    # authenticate_agent committed so check_permission can take BEGIN IMMEDIATE
+    # on SQLite and hold it through approve_tool_call.
+    session.commit()
     
     # 2. Check permission for this tool
     has_permission, reason = agent_registry.check_permission(
@@ -1875,7 +1880,7 @@ def agent_tool_call(
     if not has_permission:
         # Log blocked attempt
         agent_registry.log_activity(
-            session, agent_id, agent.organization_id,
+            session, agent_id, org_id,
             "tool_call_blocked",
             f"Attempted to use '{tool_name}': {reason}",
             "blocked"
@@ -1890,7 +1895,7 @@ def agent_tool_call(
     if not approved:
         # Log blocked tool call
         agent_registry.log_activity(
-            session, agent_id, agent.organization_id,
+            session, agent_id, org_id,
             "tool_call_blocked",
             f"Tool '{tool_name}' blocked: {blocked_reason}",
             "blocked"
@@ -1902,7 +1907,7 @@ def agent_tool_call(
     
     # 5. Log execution
     agent_registry.log_activity(
-        session, agent_id, agent.organization_id,
+        session, agent_id, org_id,
         "tool_call_success" if success else "tool_call_failed",
         f"Tool '{tool_name}' executed",
         "success" if success else "failed",

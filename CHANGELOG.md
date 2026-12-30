@@ -31,6 +31,23 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
     run a local server, or give the client an `https://` base URL.
   - Regression tests: `sdk-ts/tests/proxy.test.ts`.
 
+### Fixed
+
+- **Agent tools: a permission's daily limit now holds on the tool-call route
+  (#804).** `max_uses_per_day` was never reached there: the count looked for
+  the permission's name inside activity types the route never writes, so it
+  was always 0. Uses are now today's `ToolCall` rows for exactly that tool,
+  so `send_email_bulk` no longer counts for `send_email`, and every attempt
+  the permission let through counts, whether or not the tool then ran. A
+  permission that is not a tool counts activities of exactly its name, not
+  those whose type contains it. A limit of 0 refuses every use; it was read
+  as no limit. The permission is read under a lock held until the attempt
+  is recorded, so two calls at once cannot both pass a limit of 1, and a
+  limit another session has just lowered is the one applied. No route sets
+  the limit; only code that calls the registry can. Contributed by
+  @volkan-creator.
+  - Regression tests: `tests/test_issue_804_permission_daily_limit.py`.
+
 ## [21.0.0] - 2026-12-29
 
 A major release, with one advisory. `SQLVerifier` refuses a protected column
