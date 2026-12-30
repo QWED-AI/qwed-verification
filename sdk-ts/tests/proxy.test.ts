@@ -550,4 +550,60 @@ describe('response bounds on the direct local path (#856)', () => {
             await close(stalled);
         }
     });
+
+    it('ends with an AbortError when the signal fires while the body is being decoded', async () => {
+        const controller = new AbortController();
+        // 64 MiB to inflate takes far longer than the 5 ms before the abort.
+        const body = gzipSync(Buffer.alloc(MAX_DIRECT_RESPONSE_BYTES), { level: 1 });
+        const server = createServer((_req, res) => {
+            res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+            res.end(body, () => setTimeout(() => controller.abort(), 5));
+        });
+        const port = await listen(server, '127.0.0.1');
+        try {
+            const outcome = await directLocalFetch(`http://127.0.0.1:${port}/verify/math`, {
+                method: 'GET',
+                signal: controller.signal,
+            }).then(() => 'resolved', (e: unknown) => (e as Error).name);
+            expect(outcome).toBe('AbortError');
+        } finally {
+            await close(server);
+        }
+    });
+
+    it('ends with an AbortError, sending nothing, when the signal has already fired', async () => {
+        const { url, server } = await serve({}, Buffer.from('{}'));
+        let hits = 0;
+        server.on('request', () => { hits++; });
+        try {
+            const controller = new AbortController();
+            controller.abort();
+            const outcome = await directLocalFetch(url, { method: 'GET', signal: controller.signal })
+                .then(() => 'resolved', (e: unknown) => (e as Error).name);
+            expect(outcome).toBe('AbortError');
+            expect(hits).toBe(0);
+        } finally {
+            await close(server);
+        }
+    });
+
+    it.each([
+        ['600', 600, 'OK'],
+        ['999', 999, 'OK'],
+    ])('rejects status %s, not leaving the request pending', async (_name, status, text) => {
+        const server = createServer((req) => {
+            req.socket.end(`HTTP/1.1 ${status} ${text}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}`);
+        });
+        const port = await listen(server, '127.0.0.1');
+        try {
+            const outcome = await directLocalFetch(`http://127.0.0.1:${port}/health`, {
+                method: 'GET',
+                signal: AbortSignal.timeout(2000),
+            }).then(() => 'resolved', (e: unknown) => (e as Error).name);
+            expect(outcome).toBe('RangeError');
+        } finally {
+            server.closeAllConnections();
+            await close(server);
+        }
+    });
 });

@@ -223,7 +223,40 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
         headers['content-length'] = String(payload.byteLength);
     }
 
-    return new Promise<Response>((resolve, reject) => {
+    const signal = init.signal ?? undefined;
+    return new Promise<Response>((resolvePromise, rejectPromise) => {
+        // Settles once. The signal is watched until then, decoding included,
+        // so an answer cannot arrive after the caller's timeout.
+        let settled = false;
+        function reject(error: unknown): void {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            rejectPromise(error);
+        }
+        function onAbort(): void {
+            reject(new DOMException('This operation was aborted', 'AbortError'));
+        }
+        // `new Response` throws on a status outside 200-599 or a bad status
+        // text, which a local server can send.
+        function resolve(make: () => Response): void {
+            if (settled) return;
+            let response: Response;
+            try {
+                response = make();
+            } catch (error) {
+                reject(error);
+                return;
+            }
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolvePromise(response);
+        }
+        if (signal?.aborted) {
+            onAbort();
+            return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
         // Explicit agent with empty proxyEnv bypasses NODE_USE_ENV_PROXY on Node 24+ as well as globalAgent.
         const agent = new nodeHttp.Agent({ keepAlive: false, proxyEnv: {} });
         const req = nodeHttp.request(
@@ -231,7 +264,7 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
             {
                 method: init.method ?? 'GET',
                 headers,
-                signal: init.signal ?? undefined,
+                signal,
                 agent,
             },
             (res) => {
@@ -239,13 +272,19 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
                 res.on('error', reject);
                 const status = res.statusCode ?? 500;
                 const responseHeaders = new Headers();
-                for (const [key, value] of Object.entries(res.headers)) {
-                    if (value === undefined) continue;
-                    if (Array.isArray(value)) {
-                        for (const item of value) responseHeaders.append(key, item);
-                    } else {
-                        responseHeaders.append(key, value);
+                try {
+                    for (const [key, value] of Object.entries(res.headers)) {
+                        if (value === undefined) continue;
+                        if (Array.isArray(value)) {
+                            for (const item of value) responseHeaders.append(key, item);
+                        } else {
+                            responseHeaders.append(key, value);
+                        }
                     }
+                } catch (error) {
+                    res.destroy();
+                    reject(error);
+                    return;
                 }
                 if (REDIRECT_STATUSES.has(status)) {
                     if (init.redirect === 'error') {
@@ -255,7 +294,7 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
                     }
                     if (init.redirect === 'manual') {
                         res.destroy();
-                        resolve(new Response(null, {
+                        resolve(() => new Response(null, {
                             status,
                             statusText: res.statusMessage ?? '',
                             headers: responseHeaders,
@@ -276,8 +315,9 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
                     chunks.push(bytes);
                 });
                 res.on('end', () => {
+                    if (settled) return;
                     if (NULL_BODY_STATUSES.has(status)) {
-                        resolve(new Response(null, {
+                        resolve(() => new Response(null, {
                             status,
                             statusText: res.statusMessage ?? '',
                             headers: responseHeaders,
@@ -291,7 +331,7 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
                         offset += chunk.byteLength;
                     }
                     decodeResponseBody(rawBody, responseHeaders).then(
-                        (body) => resolve(new Response(body, {
+                        (body) => resolve(() => new Response(body, {
                             status,
                             statusText: res.statusMessage ?? '',
                             headers: responseHeaders,
