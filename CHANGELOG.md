@@ -40,10 +40,12 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   so `send_email_bulk` no longer counts for `send_email`, and every attempt
   the permission let through counts, whether or not the tool then ran. A
   permission that is not a tool counts activities of exactly its name, not
-  those whose type contains it. The check and the record of the attempt
-  hold one lock, so two calls at once cannot both pass a limit of 1. No
-  route sets the limit; only code that calls the registry can. Contributed
-  by @volkan-creator.
+  those whose type contains it. A limit of 0 refuses every use; it was read
+  as no limit. The permission is read under a lock held until the attempt
+  is recorded, so two calls at once cannot both pass a limit of 1, and a
+  limit another session has just lowered is the one applied. No route sets
+  the limit; only code that calls the registry can. Contributed by
+  @volkan-creator.
   - Regression tests: `tests/test_issue_804_permission_daily_limit.py`.
 
 ## [21.0.0] - 2026-12-29

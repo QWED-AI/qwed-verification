@@ -180,16 +180,35 @@ class AgentRegistry:
         
         Returns:
             (allowed: bool, reason: Optional[str])
+
+        The permission rows are locked before they are read, and an answer
+        of True leaves the lock held, so that the caller records the attempt
+        (``approve_tool_call``) before another check can count: the caller
+        must then commit or roll back. A denial releases a lock this call
+        took; one taken inside the caller's transaction ends with it.
         """
         bind = session.get_bind()
         dialect = bind.dialect.name if bind is not None else ""
         in_existing_tx = session.in_transaction()
         began_immediate = False
-        if dialect == "sqlite" and not in_existing_tx:
-            # Hold the SQLite write lock across the count and subsequent insert
-            # (e.g. approve_tool_call) so concurrent calls cannot both pass a limit of 1.
-            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            began_immediate = True
+        if dialect == "sqlite":
+            if in_existing_tx:
+                # SQLite has no row locks, and the caller's transaction may
+                # not have begun one yet: writing the rows takes the database's
+                # write lock. The value is assigned to itself, so a limit
+                # another session has just changed is kept, not overwritten.
+                session.exec(
+                    update(AgentPermission)
+                    .where(
+                        col(AgentPermission.agent_id) == agent_id,
+                        col(AgentPermission.permission_type) == permission_type,
+                    )
+                    .values(max_uses_per_day=AgentPermission.max_uses_per_day)
+                    .execution_options(synchronize_session=False)
+                )
+            else:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                began_immediate = True
 
         def _deny(reason: str) -> Tuple[bool, str]:
             if began_immediate:
@@ -210,7 +229,10 @@ class AgentRegistry:
                 # Lock the permission row(s) until commit so concurrent requests serialize.
                 statement = statement.with_for_update()
 
-            permissions = session.exec(statement).all()
+            # Read under the lock, over any copy the session already holds.
+            permissions = session.exec(
+                statement.execution_options(populate_existing=True)
+            ).all()
 
             if not permissions:
                 return _deny(f"Agent does not have '{permission_type}' permission")
@@ -223,14 +245,6 @@ class AgentRegistry:
 
                 # Check daily usage limit
                 if perm.max_uses_per_day is not None:
-                    if in_existing_tx:
-                        # A caller's open transaction skips BEGIN IMMEDIATE on SQLite, so
-                        # take a write/row lock on the permission row before counting.
-                        session.exec(
-                            update(AgentPermission)
-                            .where(col(AgentPermission.id) == perm.id)
-                            .values(max_uses_per_day=perm.max_uses_per_day)
-                        )
                     today_usage = self._count_permission_usage_today(
                         session, agent_id, permission_type
                     )
