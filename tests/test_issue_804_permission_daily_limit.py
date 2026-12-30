@@ -334,6 +334,39 @@ def test_a_limit_another_session_lowered_is_read_under_the_lock_and_kept(db, hel
         assert stored.max_uses_per_day == 0
 
 
+def test_an_error_under_the_lock_is_raised_and_releases_the_lock(db, monkeypatch):
+    registry, agent_id = _registered(db, 1)
+    db.session.rollback()
+
+    def broken_count(*_args):
+        raise RuntimeError("count failed")
+
+    monkeypatch.setattr(registry, "_count_permission_usage_today", broken_count)
+    with pytest.raises(RuntimeError, match="count failed"):
+        registry.check_permission(db.session, agent_id, "use_tool_send_email")
+    assert not db.session.in_transaction()
+
+    nowait = create_engine(db.engine.url, connect_args={"check_same_thread": False, "timeout": 0})
+    try:
+        with Session(nowait) as other:
+            other.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            other.rollback()
+    finally:
+        nowait.dispose()
+
+
+def test_a_permission_for_one_resource_does_not_allow_another(db):
+    registry = AgentRegistry()
+    agent, _ = registry.register_agent(db.session, db.org.id, "bot")
+    registry.add_permission(db.session, agent.id, "read_db", resource="orders", max_uses_per_day=1)
+
+    assert registry.check_permission(db.session, agent.id, "read_db", resource="orders") == (True, None)
+    db.session.rollback()
+    allowed, reason = registry.check_permission(db.session, agent.id, "read_db", resource="users")
+    assert allowed is False
+    assert "does not have 'read_db' permission" in reason
+
+
 def test_a_limit_of_zero_refuses_every_use(db):
     registry, agent_id = _registered(db, 0)
     allowed, reason = registry.check_permission(db.session, agent_id, "use_tool_send_email")
