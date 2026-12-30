@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlibConstants, deflateSync, gzipSync } from 'node:zlib';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_DIRECT_RESPONSE_BYTES, QWEDClient, directLocalFetch } from '../src/client';
 
@@ -583,6 +583,38 @@ describe('response bounds on the direct local path (#856)', () => {
             expect(outcome).toBe('AbortError');
             expect(hits).toBe(0);
         } finally {
+            await close(server);
+        }
+    });
+
+    it.each([
+        ['the signal fires mid-body', 'stall'],
+        ['the body passes the bound', 'large'],
+        ['the status is 600', 'status'],
+    ])('closes the socket when %s', async (_name, mode) => {
+        let closed = false;
+        const server = createServer((req, res) => {
+            req.socket.on('close', () => { closed = true; });
+            if (mode === 'stall') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.write('{"status":');
+            } else if (mode === 'large') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.write(Buffer.alloc(MAX_DIRECT_RESPONSE_BYTES + 1));
+            } else {
+                req.socket.write('HTTP/1.1 600 OK\r\ncontent-length: 2\r\n\r\n{}');
+            }
+        });
+        const port = await listen(server, '127.0.0.1');
+        try {
+            const outcome = await directLocalFetch(`http://127.0.0.1:${port}/health`, {
+                method: 'GET',
+                signal: mode === 'stall' ? AbortSignal.timeout(200) : undefined,
+            }).then(() => 'resolved', (e: unknown) => (e as Error).name);
+            expect(outcome).not.toBe('resolved');
+            await vi.waitFor(() => expect(closed).toBe(true), { timeout: 2000 });
+        } finally {
+            server.closeAllConnections();
             await close(server);
         }
     });

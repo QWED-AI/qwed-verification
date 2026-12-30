@@ -228,10 +228,14 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
         // Settles once. The signal is watched until then, decoding included,
         // so an answer cannot arrive after the caller's timeout.
         let settled = false;
+        // Set once the request exists: a refused request closes its socket
+        // itself, whatever Node does with the signal.
+        let destroyRequest = (): void => undefined;
         function reject(error: unknown): void {
             if (settled) return;
             settled = true;
             signal?.removeEventListener('abort', onAbort);
+            destroyRequest();
             rejectPromise(error);
         }
         function onAbort(): void {
@@ -305,6 +309,7 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
                 const chunks: Uint8Array[] = [];
                 let total = 0;
                 res.on('data', (chunk: Uint8Array | string) => {
+                    if (settled) return;
                     const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
                     total += bytes.byteLength;
                     if (total > MAX_DIRECT_RESPONSE_BYTES) {
@@ -341,6 +346,9 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
                 });
             },
         );
+        destroyRequest = () => {
+            req.destroy();
+        };
         req.on('upgrade', (_res, socket) => {
             socket.destroy();
             reject(new TypeError('unexpected 101 Switching Protocols response'));
