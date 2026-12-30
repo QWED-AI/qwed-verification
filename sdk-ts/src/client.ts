@@ -97,6 +97,273 @@ export class InsecureTransportError extends QWEDError {
 
 /** The statuses fetch follows as a redirect (Fetch standard, "redirect status"). */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+/** Statuses whose HTTP response carries no body (Fetch spec, "null body status"). */
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+function isNodeRuntime(): boolean {
+    return typeof process !== 'undefined' && Boolean(process.versions?.node);
+}
+
+/** The most bytes the direct local path reads from a response, before and after decoding. */
+export const MAX_DIRECT_RESPONSE_BYTES = 64 * 1024 * 1024;
+/** The most content codings the direct local path undoes on one response. */
+const MAX_CONTENT_CODINGS = 5;
+
+/**
+ * On Node, plain http:// requests to this machine always bypass `fetch`,
+ * whatever `globalThis.fetch` is: with env proxy settings
+ * (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, even if removed after
+ * startup) Node's `fetch` sends the API key, the query and the JWKS fetch to
+ * `HTTP_PROXY`, and so does a wrapper an application puts around it (#856).
+ */
+function shouldBypassProxy(url: string): boolean {
+    if (!isNodeRuntime() || !transportIsProtected(url, false)) {
+        return false;
+    }
+    return new URL(url).protocol === 'http:';
+}
+
+type Transport = (url: string, init: RequestInit) => Promise<Response>;
+
+let localTransport: Transport = directLocalFetch;
+
+/**
+ * For tests only: replace what sends plain http to this machine, or restore
+ * `directLocalFetch` when called without one. Not re-exported by index.ts.
+ */
+export function setLocalTransportForTests(transport?: Transport): void {
+    localTransport = transport ?? directLocalFetch;
+}
+
+function tooLarge(): TypeError {
+    return new TypeError(`response body is larger than ${MAX_DIRECT_RESPONSE_BYTES} bytes`);
+}
+
+function inflateWith(
+    decode: (input: Uint8Array, options: { maxOutputLength: number }, done: (error: Error | null, output: Uint8Array) => void) => void,
+    input: Uint8Array,
+): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+        decode(input, { maxOutputLength: MAX_DIRECT_RESPONSE_BYTES }, (error, output) => {
+            if (error) {
+                reject((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' ? tooLarge() : error);
+            } else {
+                resolve(output);
+            }
+        });
+    });
+}
+
+async function decodeResponseBody(
+    body: Uint8Array,
+    responseHeaders: Headers,
+): Promise<Uint8Array> {
+    const rawEncoding = responseHeaders.get('content-encoding');
+    if (!rawEncoding || body.byteLength === 0) {
+        return body;
+    }
+    const encodings = rawEncoding
+        .split(',')
+        .map((part) => part.trim().toLowerCase())
+        .filter((part) => part !== '' && part !== 'identity');
+    if (encodings.length === 0) {
+        return body;
+    }
+    if (encodings.length > MAX_CONTENT_CODINGS) {
+        throw new TypeError(`more than ${MAX_CONTENT_CODINGS} content codings`);
+    }
+    // Keep the specifier non-literal so browser bundlers do not try to resolve node:zlib.
+    const nodeZlibModule = 'node:zlib';
+    const zlib = await import(nodeZlibModule) as typeof import('node:zlib');
+    let decoded: Uint8Array = body;
+    // Asynchronous and bounded, so a small compressed body cannot block the
+    // event loop or expand without limit.
+    for (const encoding of encodings.reverse()) {
+        if (encoding === 'gzip' || encoding === 'x-gzip') {
+            decoded = await inflateWith(zlib.gunzip, decoded);
+        } else if (encoding === 'deflate') {
+            decoded = await inflateWith(zlib.inflate, decoded);
+        } else if (encoding === 'br') {
+            decoded = await inflateWith(zlib.brotliDecompress, decoded);
+        } else {
+            throw new TypeError(`unsupported content-encoding: ${encoding}`);
+        }
+    }
+    responseHeaders.delete('content-encoding');
+    responseHeaders.delete('content-length');
+    return decoded;
+}
+
+/**
+ * Send a plain http:// request to this machine directly via `node:http` with
+ * an explicit no-proxy Agent, so NODE_USE_ENV_PROXY / --use-env-proxy cannot
+ * send the API key, query, or JWKS fetch to HTTP_PROXY (#856).
+ *
+ * Exported from client.ts for unit tests; not re-exported by index.ts.
+ */
+export async function directLocalFetch(url: string, init: RequestInit): Promise<Response> {
+    const target = new URL(url);
+    if (target.username || target.password) {
+        throw new TypeError('Request cannot be constructed from a URL that includes credentials');
+    }
+    if (init.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+        throw new TypeError('directLocalFetch only supports string request bodies');
+    }
+    // Keep the specifier non-literal so browser bundlers do not try to resolve node:http.
+    const nodeHttpModule = 'node:http';
+    const nodeHttp = await import(nodeHttpModule) as typeof import('node:http');
+    const headers: Record<string, string> = {};
+    if (init.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+            headers[key] = value;
+        });
+    }
+    const payload = typeof init.body === 'string' ? new TextEncoder().encode(init.body) : undefined;
+    if (payload !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-length')) {
+        headers['content-length'] = String(payload.byteLength);
+    }
+
+    const signal = init.signal ?? undefined;
+    return new Promise<Response>((resolvePromise, rejectPromise) => {
+        // Settles once. The signal is watched until then, decoding included,
+        // so an answer cannot arrive after the caller's timeout.
+        let settled = false;
+        // Set once the request exists: a refused request closes its socket
+        // itself, whatever Node does with the signal.
+        let destroyRequest = (): void => undefined;
+        function reject(error: unknown): void {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            destroyRequest();
+            rejectPromise(error);
+        }
+        function onAbort(): void {
+            reject(new DOMException('This operation was aborted', 'AbortError'));
+        }
+        // `new Response` throws on a status outside 200-599 or a bad status
+        // text, which a local server can send.
+        function resolve(make: () => Response): void {
+            if (settled) return;
+            let response: Response;
+            try {
+                response = make();
+            } catch (error) {
+                reject(error);
+                return;
+            }
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolvePromise(response);
+        }
+        if (signal?.aborted) {
+            onAbort();
+            return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+        // Explicit agent with empty proxyEnv bypasses NODE_USE_ENV_PROXY on Node 24+ as well as globalAgent.
+        const agent = new nodeHttp.Agent({ keepAlive: false, proxyEnv: {} });
+        const req = nodeHttp.request(
+            target,
+            {
+                method: init.method ?? 'GET',
+                headers,
+                signal,
+                agent,
+            },
+            (res) => {
+                // Attach error handler before inspecting status or destroying the stream.
+                res.on('error', reject);
+                const status = res.statusCode ?? 500;
+                const responseHeaders = new Headers();
+                try {
+                    for (const [key, value] of Object.entries(res.headers)) {
+                        if (value === undefined) continue;
+                        if (Array.isArray(value)) {
+                            for (const item of value) responseHeaders.append(key, item);
+                        } else {
+                            responseHeaders.append(key, value);
+                        }
+                    }
+                } catch (error) {
+                    res.destroy();
+                    reject(error);
+                    return;
+                }
+                if (REDIRECT_STATUSES.has(status)) {
+                    if (init.redirect === 'error') {
+                        res.destroy();
+                        reject(new TypeError('unexpected redirect'));
+                        return;
+                    }
+                    if (init.redirect === 'manual') {
+                        res.destroy();
+                        resolve(() => new Response(null, {
+                            status,
+                            statusText: res.statusMessage ?? '',
+                            headers: responseHeaders,
+                        }));
+                        return;
+                    }
+                }
+                const chunks: Uint8Array[] = [];
+                let total = 0;
+                res.on('data', (chunk: Uint8Array | string) => {
+                    if (settled) return;
+                    const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
+                    total += bytes.byteLength;
+                    if (total > MAX_DIRECT_RESPONSE_BYTES) {
+                        res.destroy();
+                        reject(tooLarge());
+                        return;
+                    }
+                    chunks.push(bytes);
+                });
+                res.on('end', () => {
+                    if (settled) return;
+                    if (NULL_BODY_STATUSES.has(status)) {
+                        resolve(() => new Response(null, {
+                            status,
+                            statusText: res.statusMessage ?? '',
+                            headers: responseHeaders,
+                        }));
+                        return;
+                    }
+                    const rawBody = new Uint8Array(total);
+                    let offset = 0;
+                    for (const chunk of chunks) {
+                        rawBody.set(chunk, offset);
+                        offset += chunk.byteLength;
+                    }
+                    decodeResponseBody(rawBody, responseHeaders).then(
+                        (body) => resolve(() => new Response(body, {
+                            status,
+                            statusText: res.statusMessage ?? '',
+                            headers: responseHeaders,
+                        })),
+                        reject,
+                    );
+                });
+            },
+        );
+        destroyRequest = () => {
+            req.destroy();
+        };
+        req.on('upgrade', (_res, socket) => {
+            socket.destroy();
+            reject(new TypeError('unexpected 101 Switching Protocols response'));
+        });
+        req.on('error', reject);
+        if (payload !== undefined) {
+            req.write(payload);
+        }
+        req.end();
+    });
+}
+
+function sendRequest(url: string, init: RequestInit): Promise<Response> {
+    return shouldBypassProxy(url) ? localTransport(url, init) : fetch(url, init);
+}
 
 /**
  * `baseUrl` written out in full (`URL.href`), the URL to send; throw unless
@@ -225,7 +492,7 @@ export class QWEDClient {
             // No redirects: one from an allowed server could lead to plain
             // http on another machine.
             // The URL checked, written out in full, as request() sends it.
-            const response = await fetch(new URL(jwksUrl).href, { signal: controller.signal, redirect: 'error' });
+            const response = await sendRequest(new URL(jwksUrl).href, { signal: controller.signal, redirect: 'error' });
             if (!response.ok) {
                 throw new QWEDError('Attestation keys unavailable', 'QWED-ATTEST-001', response.status);
             }
@@ -353,7 +620,7 @@ export class QWEDClient {
         const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
         try {
-            const response = await fetch(url, {
+            const response = await sendRequest(url, {
                 method,
                 headers: {
                     ...this.headers,

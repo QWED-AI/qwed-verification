@@ -23,6 +23,7 @@
     "scripts": {
         "build": "tsup src/index.ts --format cjs,esm --dts",
         "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+        "pretest": "npm run build",
         "test": "vitest",
         "lint": "eslint src tests",
         "prepublish": "npm run build"

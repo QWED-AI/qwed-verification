@@ -10,6 +10,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security
+
+- **The TypeScript SDK no longer sends requests for this machine to a proxy
+  Node is told to use (#856).** With `NODE_USE_ENV_PROXY=1` or
+  `--use-env-proxy`, and `HTTP_PROXY` set, Node's `fetch` sent a request for
+  `http://localhost`, and the fetch of the attestation keys, to that proxy in
+  clear text, API key and query included, unless `NO_PROXY` named this
+  machine. On Node, plain http to this machine (`localhost`, a loopback
+  address) now goes straight there through `node:http`, whatever
+  `globalThis.fetch` is, an application's wrapper around it included.
+  `https://` requests, and plain http to another machine with
+  `allowInsecureHttp: true`, still go through `fetch` and the proxy. In a
+  browser nothing changes. Contributed by @volkan-creator.
+  - That path reads at most 64 MiB of an answer, before and after undoing
+    `gzip`, `deflate` or `br`, and undoes at most five codings; past that the request fails. A redirect
+    is refused as before.
+  - **Upgrading:** a test that replaces `globalThis.fetch` to answer a client
+    whose base URL is `http://localhost` no longer sees its requests on Node:
+    run a local server, or give the client an `https://` base URL.
+  - Regression tests: `sdk-ts/tests/proxy.test.ts`.
+
 ## [21.0.0] - 2026-12-29
 
 A major release, with one advisory. `SQLVerifier` refuses a protected column
