@@ -79,7 +79,8 @@ ADMITTED = [
     'SELECT a.id FROM users a NATURAL LEFT JOIN orders o WHERE a.id = 5',
     'SELECT a.id FROM users a NATURAL JOIN orders o NATURAL JOIN guesses g',
     'SELECT o.id FROM orders o NATURAL JOIN (SELECT count(*) FROM guesses) g',
-    'SELECT id AS password FROM orders',
+    # A bare name renamed so is refused (GHSA-f3fw-p8jx-g9vp); an expression is not.
+    'SELECT id + 0 AS password FROM orders',
     'SELECT a.id FROM users a NATURAL JOIN (SELECT * FROM orders) o',
 ]
 

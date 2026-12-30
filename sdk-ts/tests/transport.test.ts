@@ -8,7 +8,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { runInNewContext } from 'node:vm';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     InsecureTransportError,
@@ -17,6 +17,7 @@ import {
     keyFetchRefusal,
     transportIsProtected,
 } from '../src';
+import { setLocalTransportForTests } from '../src/client';
 
 /**
  * A fetch that answers every request and records where each went. Like a
@@ -56,7 +57,15 @@ function answeringFetch(response: Partial<Response>) {
     return calls;
 }
 
+// On Node, plain http to this machine goes through node:http, not fetch
+// (#856); these tests record where each request is sent, so they send it
+// to the stubbed fetch. tests/proxy.test.ts covers the node:http path.
+beforeEach(() => {
+    setLocalTransportForTests((url, init) => fetch(url, init));
+});
+
 afterEach(() => {
+    setLocalTransportForTests();
     vi.unstubAllGlobals();
 });
 

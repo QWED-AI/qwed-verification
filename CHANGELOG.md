@@ -10,9 +10,124 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Security
+
+- **The TypeScript SDK no longer sends requests for this machine to a proxy
+  Node is told to use (#856).** With `NODE_USE_ENV_PROXY=1` or
+  `--use-env-proxy`, and `HTTP_PROXY` set, Node's `fetch` sent a request for
+  `http://localhost`, and the fetch of the attestation keys, to that proxy in
+  clear text, API key and query included, unless `NO_PROXY` named this
+  machine. On Node, plain http to this machine (`localhost`, a loopback
+  address) now goes straight there through `node:http`, whatever
+  `globalThis.fetch` is, an application's wrapper around it included.
+  `https://` requests, and plain http to another machine with
+  `allowInsecureHttp: true`, still go through `fetch` and the proxy. In a
+  browser nothing changes. Contributed by @volkan-creator.
+  - That path reads at most 64 MiB of an answer, before and after undoing
+    `gzip`, `deflate` or `br`, and undoes at most five codings; past that the request fails. A redirect
+    is refused as before.
+  - **Upgrading:** a test that replaces `globalThis.fetch` to answer a client
+    whose base URL is `http://localhost` no longer sees its requests on Node:
+    run a local server, or give the client an `https://` base URL.
+  - Regression tests: `sdk-ts/tests/proxy.test.ts`.
+
 ### Fixed
 
-- Enforce `max_uses_per_day` on the agent tool-call route using exact `ToolCall` counts; every permitted attempt counts whether or not the tool runs (#804, #875).
+- **Agent tools: a permission's daily limit now holds on the tool-call route
+  (#804).** `max_uses_per_day` was never reached there: the count looked for
+  the permission's name inside activity types the route never writes, so it
+  was always 0. Uses are now today's `ToolCall` rows for exactly that tool,
+  so `send_email_bulk` no longer counts for `send_email`, and every attempt
+  the permission let through counts, whether or not the tool then ran. A
+  permission that is not a tool counts activities of exactly its name, not
+  those whose type contains it. The check and the record of the attempt
+  hold one lock, so two calls at once cannot both pass a limit of 1. No
+  route sets the limit; only code that calls the registry can. Contributed
+  by @volkan-creator.
+  - Regression tests: `tests/test_issue_804_permission_daily_limit.py`.
+
+## [21.0.0] - 2026-12-29
+
+A major release, with one advisory. `SQLVerifier` refuses a protected column
+read through the alias of a bracketed join, with a schema, or after a keyword
+SQLGlot does not know, such as `SQL_CACHE` (GHSA-f3fw-p8jx-g9vp). `money.verify_invoice_total`
+compares totals exactly, at each currency's minor unit (#833). The major
+version is for answers that change for the same input: SQL refuses some
+queries it admitted, among them a bare column given a protected column's name
+as its alias, and `verify_invoice_total` refuses totals it passed. The Go
+module path ends in `/v21`. Read "Upgrading to 21.0.0" below.
+
+### Upgrading to 21.0.0
+
+- **SQL: `/verify/sql`, batch SQL items, and the SDKs' `verify_sql` with the
+  LangChain and CrewAI tools built on it (GHSA-f3fw-p8jx-g9vp):**
+  - a bare column given a protected column's name as its alias is refused,
+    in every dialect, with a schema and without: `SELECT name AS
+    password_hash` and `SELECT name password_hash`. Give it another alias;
+  - with a schema, a column list after the alias of a bracketed join, or of
+    a subquery that selects `*`, is refused when a table in it has a
+    protected column, as one after a table's alias already was;
+  - for that check a subquery that selects `*` passes on every table in it,
+    those in its `WHERE` included, so with a schema `SELECT x FROM (SELECT *
+    FROM t WHERE id IN (SELECT id FROM users)) j(x)` is refused although `x`
+    is `t.id`. Name the columns in the subquery instead.
+- **`money.verify_invoice_total`, for library callers (#833):** totals are
+  compared exactly unless you pass a tolerance. The subtotal, tax and total
+  must be in a currency with a known minor unit, with no more places than it
+  allows; an unknown currency, or an amount such as `JPY 108.01`, is refused
+  even with a tolerance. To keep the old answers for amounts in cents, pass
+  `tolerance=Decimal("0.01")`. No server route uses it.
+- **A stored `proof_ref`:** `/verification-context/from-diagnostic` runs the
+  engine again, so it refuses an answer 20.0.0 gave to a query this release
+  refuses. Audit records and signed tokens are not affected.
+- **Not fixed yet:** `Money.round()` rounds to a cent, and `str(Money)` shows
+  two places, whatever the currency (#876). A schema's `pattern` has no time
+  limit (#868). What "Upgrading to 19.0.0" says about the TypeScript SDK where
+  Node uses `HTTP_PROXY` still holds (#856).
+- **Nothing else to do on the server:** there is no database change, no token
+  format change and no new setting.
+- **From 19.0.0 or earlier:** read "Upgrading to 20.0.0", below, and the
+  sections of the releases before it too, and for older versions the archives
+  linked above.
+- **Go:** the module path ends in `/v21`: change your imports and run
+  `go get github.com/QWED-AI/qwed-verification/sdk-go/v21@v21.0.0`.
+- **GitHub Action:** pin `QWED-AI/qwed-verification@v21.0.0`.
+
+### Security fixes (advisories)
+
+- **SQL: a protected column read through a bracketed join's alias, or after a
+  keyword SQLGlot does not know, is refused
+  ([GHSA-f3fw-p8jx-g9vp](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-f3fw-p8jx-g9vp),
+  medium).** With a schema, `SELECT x FROM (users CROSS JOIN t) AS j(a, b, x, d)`
+  renamed `password_hash` to `x`, and `SELECT j.* FROM ((SELECT id FROM t) q
+  CROSS JOIN users) AS j` and `SELECT j FROM ...` read every column of
+  `users`; PostgreSQL returns the value. A column list after the alias of a
+  bracketed join or subquery is now checked like one after a table's, and the
+  alias of a bracketed join stands for every table joined in it, whichever
+  side comes first. Without a schema, `SELECT SQL_CACHE password_hash FROM
+  users` was admitted: MariaDB reads a keyword and the column, and SQLGlot a
+  column `SQL_CACHE` with the alias `password_hash`.
+  - **Also refused:** any bare name given a protected column's name as its
+    alias, in every dialect, with a schema or without: `SELECT UNIQUE
+    password`, `SELECT DISTINCTROW salary` and `SELECT name AS password_hash`.
+    The tree does not say whether `AS` was written, so the alias is taken as
+    the column. An expression (`lower(name) AS password_hash`), a qualified
+    name (`u.name password_hash`) and a literal are still admitted.
+  - Regression tests: `tests/test_ghsa_f3fw_join_alias_and_keyword.py`.
+
+### Changed
+
+- **`money.verify_invoice_total` compares totals exactly (#833).** It
+  admitted a total wrong by up to 0.01 in any currency, so a KWD total wrong
+  by 9 fils, or a JPY total with a fraction of a yen, was correct. The
+  default is now an exact comparison, done without rounding whatever the
+  caller's `Decimal` context is. The subtotal, tax and total must be in a
+  currency with a known minor unit and have no more places than it allows;
+  an unknown currency, or an amount such as `JPY 108.01`, is refused, with or
+  without a tolerance. A tolerance applies only when passed, and an answer
+  within it names it. A "Math error" message shows the amounts as given
+  (`KWD 108.251`), not to two places. To keep the old behaviour, pass
+  `tolerance=Decimal("0.01")`. Contributed by @volkan-creator.
 
 ## [20.0.0] - 2026-12-27
 
