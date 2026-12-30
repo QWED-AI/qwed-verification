@@ -1,6 +1,6 @@
 """Protected columns a query reads without a column reference (GHSA-p7q5-qh55-p85x).
 
-The check of named columns looks at ``Column`` nodes. Seven forms read a column
+The check of named columns looks at ``Column`` nodes. Eight forms read a column
 that is not one:
 
 - ``JOIN g USING (password)`` compares the column of both sides, and is kept
@@ -16,7 +16,9 @@ that is not one:
 - ``arr[:password]`` slices an array up to the column's value (PostgreSQL), and
   is kept as a parameter ``:password``;
 - ``date_trunc(password, d)`` reads the unit from the column, and SQLGlot keeps
-  the name as a unit.
+  the name as a unit;
+- ``SELECT SQL_CACHE password``: MariaDB reads a keyword and the column, and
+  SQLGlot a column ``SQL_CACHE`` with the alias ``password`` (GHSA-f3fw-p8jx-g9vp).
 
 For a NATURAL JOIN the columns of each side are worked out from the declared
 schema and from the select lists in the query. A side whose columns cannot be
@@ -163,10 +165,23 @@ def _misread_names(nodes: list[exp.Expression], protected: set[str]) -> list[tup
     return [(name, how) for name, how in found if name in protected]
 
 
+def _bare_names_aliased(nodes: list[exp.Expression], protected: set[str]) -> list[str]:
+    """The protected names given as the alias of a bare name. A keyword the
+    database knows and SQLGlot does not looks like a bare name, in any
+    dialect, and the tree does not say whether AS was written; so the
+    alias is taken as the column, as the database may read it."""
+    return sorted({
+        alias.alias.lower()
+        for alias in _of(nodes, exp.Alias)
+        if isinstance(alias.this, exp.Column) and not alias.this.table and alias.alias.lower() in protected
+    })
+
+
 def unnamed_reads(parsed: exp.Expression, protected: set[str], dialect: str) -> list[tuple[str, str]]:
     """(protected column, how it is read) for each one *parsed* names in a
     USING, after a dot, before the field of a column, in an array path,
-    in an array's index or as the unit of a date function."""
+    in an array's index, as the unit of a date function or as the alias
+    of a bare name."""
     nodes = list(parsed.walk())
     found = [
         (name, "A join with USING")
@@ -175,6 +190,7 @@ def unnamed_reads(parsed: exp.Expression, protected: set[str], dialect: str) -> 
     ]
     found.extend((name, "An array path in FROM") for name in sorted(_array_paths(nodes, protected, dialect)))
     found.extend(_misread_names(nodes, protected))
+    found.extend((name, "A name after a bare name") for name in _bare_names_aliased(nodes, protected))
     # A table's own name can have a dot in it (``a.b.c.password``).
     in_table_names = {
         id(dot)
