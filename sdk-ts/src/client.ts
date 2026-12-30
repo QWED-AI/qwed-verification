@@ -104,23 +104,54 @@ function isNodeRuntime(): boolean {
     return typeof process !== 'undefined' && Boolean(process.versions?.node);
 }
 
-// Captured at module load so tests or callers replacing globalThis.fetch keep working.
-const DEFAULT_FETCH = typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined;
+/** The most bytes the direct local path reads from a response, before and after decoding. */
+export const MAX_DIRECT_RESPONSE_BYTES = 64 * 1024 * 1024;
+/** The most content codings the direct local path undoes on one response. */
+const MAX_CONTENT_CODINGS = 5;
 
 /**
- * On Node, plain http:// requests to this machine always bypass the built-in
- * `fetch` so env proxy settings (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`,
- * even if removed after startup) cannot send the API key, query, or JWKS fetch
- * to `HTTP_PROXY` (#856).
+ * On Node, plain http:// requests to this machine always bypass `fetch`,
+ * whatever `globalThis.fetch` is: with env proxy settings
+ * (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, even if removed after
+ * startup) Node's `fetch` sends the API key, the query and the JWKS fetch to
+ * `HTTP_PROXY`, and so does a wrapper an application puts around it (#856).
  */
 function shouldBypassProxy(url: string): boolean {
-    if (!isNodeRuntime() || globalThis.fetch !== DEFAULT_FETCH) {
-        return false;
-    }
-    if (!transportIsProtected(url, false)) {
+    if (!isNodeRuntime() || !transportIsProtected(url, false)) {
         return false;
     }
     return new URL(url).protocol === 'http:';
+}
+
+type Transport = (url: string, init: RequestInit) => Promise<Response>;
+
+let localTransport: Transport = directLocalFetch;
+
+/**
+ * For tests only: replace what sends plain http to this machine, or restore
+ * `directLocalFetch` when called without one. Not re-exported by index.ts.
+ */
+export function setLocalTransportForTests(transport?: Transport): void {
+    localTransport = transport ?? directLocalFetch;
+}
+
+function tooLarge(): TypeError {
+    return new TypeError(`response body is larger than ${MAX_DIRECT_RESPONSE_BYTES} bytes`);
+}
+
+function inflateWith(
+    decode: (input: Uint8Array, options: { maxOutputLength: number }, done: (error: Error | null, output: Uint8Array) => void) => void,
+    input: Uint8Array,
+): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+        decode(input, { maxOutputLength: MAX_DIRECT_RESPONSE_BYTES }, (error, output) => {
+            if (error) {
+                reject((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' ? tooLarge() : error);
+            } else {
+                resolve(output);
+            }
+        });
+    });
 }
 
 async function decodeResponseBody(
@@ -138,17 +169,22 @@ async function decodeResponseBody(
     if (encodings.length === 0) {
         return body;
     }
+    if (encodings.length > MAX_CONTENT_CODINGS) {
+        throw new TypeError(`more than ${MAX_CONTENT_CODINGS} content codings`);
+    }
     // Keep the specifier non-literal so browser bundlers do not try to resolve node:zlib.
     const nodeZlibModule = 'node:zlib';
     const zlib = await import(nodeZlibModule) as typeof import('node:zlib');
     let decoded: Uint8Array = body;
+    // Asynchronous and bounded, so a small compressed body cannot block the
+    // event loop or expand without limit.
     for (const encoding of encodings.reverse()) {
         if (encoding === 'gzip' || encoding === 'x-gzip') {
-            decoded = zlib.gunzipSync(decoded);
+            decoded = await inflateWith(zlib.gunzip, decoded);
         } else if (encoding === 'deflate') {
-            decoded = zlib.inflateSync(decoded);
+            decoded = await inflateWith(zlib.inflate, decoded);
         } else if (encoding === 'br') {
-            decoded = zlib.brotliDecompressSync(decoded);
+            decoded = await inflateWith(zlib.brotliDecompress, decoded);
         } else {
             throw new TypeError(`unsupported content-encoding: ${encoding}`);
         }
@@ -231,8 +267,13 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
                 let total = 0;
                 res.on('data', (chunk: Uint8Array | string) => {
                     const bytes = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
-                    chunks.push(bytes);
                     total += bytes.byteLength;
+                    if (total > MAX_DIRECT_RESPONSE_BYTES) {
+                        res.destroy();
+                        reject(tooLarge());
+                        return;
+                    }
+                    chunks.push(bytes);
                 });
                 res.on('end', () => {
                     if (NULL_BODY_STATUSES.has(status)) {
@@ -273,7 +314,7 @@ export async function directLocalFetch(url: string, init: RequestInit): Promise<
 }
 
 function sendRequest(url: string, init: RequestInit): Promise<Response> {
-    return shouldBypassProxy(url) ? directLocalFetch(url, init) : fetch(url, init);
+    return shouldBypassProxy(url) ? localTransport(url, init) : fetch(url, init);
 }
 
 /**

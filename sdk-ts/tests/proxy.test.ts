@@ -10,11 +10,11 @@ import { createServer, type Server } from 'node:http';
 import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, constants as zlibConstants, deflateSync, gzipSync } from 'node:zlib';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { directLocalFetch } from '../src/client';
+import { MAX_DIRECT_RESPONSE_BYTES, QWEDClient, directLocalFetch } from '../src/client';
 
 const DIST_ENTRY = fileURLToPath(new URL('../dist/index.mjs', import.meta.url));
 
@@ -39,6 +39,9 @@ async function close(server: Server): Promise<void> {
     await new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
+// Node 22 calls its env proxy agent experimental, on stderr, once per process.
+const EXPERIMENTAL_PROXY_WARNING = /^\(node:\d+\) \[UNDICI-EHPA\] Warning: [^\n]*\r?\n\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?\n?/m;
+
 function runChild(
     args: string[],
     env: Record<string, string | undefined>,
@@ -57,7 +60,11 @@ function runChild(
         let stderr = '';
         child.stdout.on('data', (d) => { stdout += String(d); });
         child.stderr.on('data', (d) => { stderr += String(d); });
-        child.on('exit', (exitCode) => resolve({ code: exitCode, stdout: stdout.trim(), stderr: stderr.trim() }));
+        child.on('exit', (exitCode) => resolve({
+            code: exitCode,
+            stdout: stdout.trim(),
+            stderr: stderr.replace(EXPERIMENTAL_PROXY_WARNING, '').trim(),
+        }));
     });
 }
 
@@ -151,7 +158,11 @@ describe('env proxy bypass for local plain HTTP (#856)', () => {
         'LOCALHOST',
         '127.0.0.1',
         '127.1',
-    ])('bypasses HTTP_PROXY for %s', async (host) => {
+        '0x7f.0.0.1',
+        '2130706433',
+        '\tlocalhost',
+        'ｌｏｃａｌｈｏｓｔ',
+    ])('bypasses HTTP_PROXY for %j', async (host) => {
         const baseUrl = `http://${host}:${targetPort}`;
         const result = await runChild([], { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${proxyPort}` }, `
             import { QWEDClient } from ${JSON.stringify(new URL(`file:///${DIST_ENTRY.replace(/\\/g, '/')}`).href)};
@@ -399,13 +410,144 @@ describe('env proxy bypass for local plain HTTP (#856)', () => {
         const result = await runChild([], { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${proxyPort}` }, `
             import { QWEDClient } from ${JSON.stringify(new URL(`file:///${DIST_ENTRY.replace(/\\/g, '/')}`).href)};
             const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: 'http://qwed.example.com', allowInsecureHttp: true });
-            const verified = await client.verifyMath('2 + 2 = 4');
-            console.log(JSON.stringify({ proofRef: verified.proof_ref }));
+            try {
+                const verified = await client.verifyMath('2 + 2 = 4');
+                console.log(JSON.stringify({ proofRef: verified.proof_ref }));
+            } catch (e) {
+                console.log(JSON.stringify({ errCode: e.code }));
+            }
         `);
 
         expect(result.stderr).toBe('');
         expect(result.code).toBe(0);
-        expect(JSON.parse(result.stdout)).toEqual({ proofRef: 'sha256:proxy' });
-        expect(proxyHits).toEqual([{ method: 'POST', url: 'http://qwed.example.com/verify/math', apiKey: 'secret-key' }]);
+        expect(targetHits).toEqual([]);
+        if (proxyConnects.length > 0) {
+            // Node 22 tunnels plain http through the proxy with CONNECT as well.
+            expect(proxyConnects).toEqual(['qwed.example.com:80']);
+            expect(JSON.parse(result.stdout)).toEqual({ errCode: 'QWED-SYS-001' });
+        } else {
+            expect(JSON.parse(result.stdout)).toEqual({ proofRef: 'sha256:proxy' });
+            expect(proxyHits).toEqual([{ method: 'POST', url: 'http://qwed.example.com/verify/math', apiKey: 'secret-key' }]);
+        }
+    });
+
+    it.each([
+        ['before the SDK is imported', true],
+        ['after the SDK is imported', false],
+    ])('bypasses HTTP_PROXY when globalThis.fetch is wrapped %s', async (_name, wrapFirst) => {
+        const result = await runChild([], { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${proxyPort}` }, `
+            const original = globalThis.fetch;
+            const wrap = () => { globalThis.fetch = (url, init) => original(url, init); };
+            if (${wrapFirst}) wrap();
+            const { QWEDClient } = await import(${JSON.stringify(new URL(`file:///${DIST_ENTRY.replace(/\\/g, '/')}`).href)});
+            if (!${wrapFirst}) wrap();
+            const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: ${JSON.stringify(`http://localhost:${targetPort}`)} });
+            const verified = await client.verifyMath('2 + 2 = 4');
+            const jwks = await client.getJwks(true);
+            console.log(JSON.stringify({ proofRef: verified.proof_ref, kid: jwks.keys[0]?.kid }));
+        `);
+
+        expect(result.stderr).toBe('');
+        expect(result.code).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({ proofRef: 'sha256:local', kid: 'local' });
+        expect(proxyHits).toEqual([]);
+        expect(proxyConnects).toEqual([]);
+        expect(targetHits).toEqual([
+            { method: 'POST', url: '/verify/math', apiKey: 'secret-key' },
+            { method: 'GET', url: '/.well-known/jwks.json', apiKey: null },
+        ]);
+    });
+});
+
+describe('response bounds on the direct local path (#856)', () => {
+    /** The error a request ends with, or 'resolved': a resolved Response is too big to print. */
+    async function outcome(url: string): Promise<string> {
+        return directLocalFetch(url, { method: 'GET' }).then(() => 'resolved', (error: unknown) => String(error));
+    }
+
+    async function serve(headers: Record<string, string>, body: Buffer): Promise<{ url: string; server: Server }> {
+        const server = createServer((_req, res) => {
+            res.writeHead(200, { 'content-type': 'application/json', ...headers });
+            res.end(body);
+        });
+        const port = await listen(server, '127.0.0.1');
+        return { url: `http://127.0.0.1:${port}/verify/math`, server };
+    }
+
+    it.each([
+        // The fastest levels: the bound, not the ratio, is under test.
+        ['gzip', (input: Buffer) => gzipSync(input, { level: 1 })],
+        ['deflate', (input: Buffer) => deflateSync(input, { level: 1 })],
+        ['br', (input: Buffer) => brotliCompressSync(input, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 0 } })],
+    ] as const)('refuses a %s body that decodes past the bound', async (encoding, compress) => {
+        const { url, server } = await serve({ 'content-encoding': encoding }, compress(Buffer.alloc(MAX_DIRECT_RESPONSE_BYTES + 1)));
+        try {
+            expect(await outcome(url)).toMatch(/larger than/);
+        } finally {
+            await close(server);
+        }
+    });
+
+    it('decodes a gzip body exactly at the bound', async () => {
+        const { url, server } = await serve({ 'content-encoding': 'gzip' }, gzipSync(Buffer.alloc(MAX_DIRECT_RESPONSE_BYTES), { level: 1 }));
+        try {
+            const response = await directLocalFetch(url, { method: 'GET' });
+            expect((await response.arrayBuffer()).byteLength).toBe(MAX_DIRECT_RESPONSE_BYTES);
+        } finally {
+            await close(server);
+        }
+    });
+
+    it('refuses a raw body past the bound', async () => {
+        const { url, server } = await serve({}, Buffer.alloc(MAX_DIRECT_RESPONSE_BYTES + 1));
+        try {
+            expect(await outcome(url)).toMatch(/larger than/);
+        } finally {
+            server.closeAllConnections();
+            await close(server);
+        }
+    });
+
+    it('refuses more than five content codings', async () => {
+        let body = Buffer.from('{}');
+        for (let i = 0; i < 6; i++) body = gzipSync(body);
+        const { url, server } = await serve({ 'content-encoding': 'gzip, gzip, gzip, gzip, gzip, gzip' }, body);
+        try {
+            expect(await outcome(url)).toMatch(/content codings/);
+        } finally {
+            await close(server);
+        }
+    });
+
+    it('decodes five content codings', async () => {
+        let body = Buffer.from('{"ok":true}');
+        for (let i = 0; i < 5; i++) body = gzipSync(body);
+        const { url, server } = await serve({ 'content-encoding': 'gzip, gzip, gzip, gzip, gzip' }, body);
+        try {
+            expect(await (await directLocalFetch(url, { method: 'GET' })).json()).toEqual({ ok: true });
+        } finally {
+            await close(server);
+        }
+    });
+
+    it('ends a body that stalls with an AbortError when the signal fires, which the client reports as a timeout', async () => {
+        const stalled = createServer((_req, res) => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.write('{"status":');
+        });
+        const port = await listen(stalled, '127.0.0.1');
+        try {
+            const error = await directLocalFetch(`http://127.0.0.1:${port}/verify/math`, {
+                method: 'GET',
+                signal: AbortSignal.timeout(200),
+            }).then(() => undefined, (e: unknown) => e as Error);
+            expect(error?.name).toBe('AbortError');
+
+            const client = new QWEDClient({ apiKey: 'secret-key', baseUrl: `http://127.0.0.1:${port}`, timeout: 200 });
+            await expect(client.health()).rejects.toMatchObject({ code: 'QWED-SYS-TIMEOUT' });
+        } finally {
+            stalled.closeAllConnections();
+            await close(stalled);
+        }
     });
 });
