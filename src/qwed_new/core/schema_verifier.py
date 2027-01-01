@@ -17,7 +17,7 @@ Example:
     result = verifier.verify(data, schema)  # VERIFIED - deterministic!
 """
 
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, Union
+from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple, Union
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -32,7 +32,7 @@ import json
 from qwed_new.core.diagnostics import DiagnosticResult
 from qwed_new.core.currency_minor_units import MINOR_UNITS, _minor_unit_problem, minor_units
 from qwed_new.core.json_schema_values import (
-    all_different, as_json, comparable, has_format, is_integer, is_multiple, is_number, is_one_of, json_equal,
+    all_different, as_json_with_reuse, comparable, has_format, is_integer, is_multiple, is_number, is_one_of, json_equal,
 )
 
 from .verification_context import VerificationContextDocument
@@ -43,6 +43,118 @@ from .verification_context import VerificationContextDocument
 # cannot say different things. Held with the verifier it was read from, so
 # one verifier's reading is never another's. None outside a verdict.
 _MATH_DELEGATION: ContextVar[Optional[Tuple[Any, bool]]] = ContextVar("qwed_schema_math_delegation", default=None)
+
+# Expanded-size bound for Python inputs that reuse a container along multiple
+# routes (#834). Parsed JSON trees never reuse a container and meet no new
+# bound; only when a container id appears more than once do we measure the
+# expanded size (1 + sum of children, scalar = 1) in one memoised pass and
+# fail closed with BLOCKED if it exceeds this limit.
+_MAX_REUSED_NODES = 100_000
+
+
+class WorkLimitExceeded(ValueError):
+    """A structure with reused containers exceeded the expanded-size bound."""
+
+
+class CyclicStructure(ValueError):
+    """A container references an ancestor along the current path."""
+
+
+def _expanded_size(value: Any, limit: int) -> int:
+    """Return the expanded node count of plain JSON value *value*, capped at
+    ``limit + 1``, in a single linear iterative pass with memoisation.
+
+    Each scalar counts as 1; each container counts as ``1 + sum(children)``.
+    Raises ``CyclicStructure`` if any container reaches an ancestor on the
+    active path.
+    """
+    if not isinstance(value, (dict, list)):
+        return 1
+    cap = limit + 1
+    memo: Dict[int, int] = {}
+    on_path: Set[int] = set()
+    stack: List[Tuple[Any, bool]] = [(value, False)]
+    while stack:
+        node, exiting = stack.pop()
+        node_id = id(node)
+        children = dict.values(node) if isinstance(node, dict) else node
+        if exiting:
+            on_path.discard(node_id)
+            total = 1
+            for child in children:
+                cid = id(child)
+                total += memo[cid] if cid in memo else 1
+                if total > cap:
+                    total = cap
+            memo[node_id] = total
+            continue
+        if node_id in memo:
+            continue
+        if node_id in on_path:
+            raise CyclicStructure("cyclic container reference")
+        on_path.add(node_id)
+        stack.append((node, True))
+        for child in children:
+            if isinstance(child, (dict, list)):
+                cid = id(child)
+                if cid in on_path:
+                    raise CyclicStructure("cyclic container reference")
+                if cid not in memo:
+                    stack.append((child, False))
+    return memo.get(id(value), 1)
+
+
+def _check_reused_size(value: Any) -> None:
+    """Raise ``WorkLimitExceeded`` if *value* expands past ``_MAX_REUSED_NODES``."""
+    if _expanded_size(value, _MAX_REUSED_NODES) > _MAX_REUSED_NODES:
+        raise WorkLimitExceeded(
+            f"reused structure exceeds maximum of {_MAX_REUSED_NODES} expanded nodes"
+        )
+
+
+def _has_cycle(value: Any) -> bool:
+    """Whether a container in *value* holds itself, at any depth. One pass,
+    each container entered once, so it is linear in the real size."""
+    done: Set[int] = set()
+    on_path: Set[int] = set()
+    stack: List[Tuple[Any, bool]] = [(value, False)]
+    while stack:
+        node, exiting = stack.pop()
+        node_id = id(node)
+        if exiting:
+            on_path.discard(node_id)
+            done.add(node_id)
+            continue
+        if node_id in on_path:
+            return True
+        if node_id in done:
+            continue
+        if isinstance(node, dict):
+            children = dict.values(node)
+        else:
+            # Only containers are stacked: *value* is one, since its copy
+            # went past the bound, and so is every child kept below.
+            base = next(b for b in (list, tuple, set, frozenset) if isinstance(node, b))
+            children = base.__iter__(node)
+        on_path.add(node_id)
+        stack.append((node, True))
+        stack.extend((child, False) for child in children if isinstance(child, (dict, list, tuple, set, frozenset)))
+    return False
+
+
+def _normalize_bounded(value: Any) -> Any:
+    """Normalize *value* to plain JSON values and bound expanded size only
+    when a container is reused. A cycle is reported as a cycle even when a
+    set met on the way was already past the bound."""
+    try:
+        copied, reused = as_json_with_reuse(value, check_reused=_check_reused_size)
+    except WorkLimitExceeded:
+        if _has_cycle(value):
+            raise CyclicStructure("cyclic container reference") from None
+        raise
+    if reused:
+        _check_reused_size(copied)
+    return copied
 
 
 def _reads_its_options_once(method):
@@ -442,6 +554,26 @@ class SchemaVerifier:
             return reading[1]
         return bool(self.enable_math_delegation)
 
+    @staticmethod
+    def _validation_error_blocked(
+        exc: Exception,
+        prefix: str = "Schema verification blocked",
+    ) -> DiagnosticResult:
+        """Fail closed on a cycle, work-limit, or unexpected validation error."""
+        if isinstance(exc, CyclicStructure):
+            reason = "input contains a cyclic container reference"
+        elif isinstance(exc, WorkLimitExceeded):
+            reason = "input or schema exceeds the validation work limit"
+        else:
+            reason = "an unexpected validation error occurred"
+        return DiagnosticResult.blocked(
+            f"{prefix}: {reason}",
+            {
+                "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
+                "error_type": type(exc).__name__,
+            },
+        )
+
     @_reads_its_options_once
     def verify(
         self, 
@@ -500,16 +632,12 @@ class SchemaVerifier:
 
         try:
             # Every check, the shape cache and the evidence read plain values.
-            schema = as_json(schema)
+            schema = _normalize_bounded(schema)
             schema_errors = self._schema_shape_errors(schema)
+        except CyclicStructure:
+            schema_errors = ["$: recursive schema definition"]
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
-            return DiagnosticResult.blocked(
-                "Schema verification blocked: an unexpected validation error occurred",
-                {
-                    "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
-                    "error_type": type(exc).__name__,
-                },
-            )
+            return self._validation_error_blocked(exc)
         if schema_errors:
             return DiagnosticResult.blocked(
                 "Schema verification blocked: the schema could not be parsed",
@@ -526,18 +654,12 @@ class SchemaVerifier:
         stats = {"paths_checked": 0, "constraints_checked": 0}
 
         try:
-            data = as_json(data)
+            data = _normalize_bounded(data)
             self._validate_node(data, schema, "$", issues, stats, strict, currency)
             if currency is not None:
                 self._check_amounts_in_minor_units(data, issues, stats, currency)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
-            return DiagnosticResult.blocked(
-                "Schema verification blocked: an unexpected validation error occurred",
-                {
-                    "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
-                    "error_type": type(exc).__name__,
-                },
-            )
+            return self._validation_error_blocked(exc)
 
         serialized_issues, error_count, warning_count = _serialize_issues(issues)
 
@@ -1822,14 +1944,10 @@ class SchemaVerifier:
         
         try:
             # The base check, the arithmetic and the evidence read one copy.
-            transaction = as_json(transaction)
+            transaction = _normalize_bounded(transaction)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
-            return DiagnosticResult.blocked(
-                "UCP transaction verification blocked: an unexpected validation error occurred",
-                {
-                    "constraint_id": _CONSTRAINT_ID_VALIDATION_ERROR,
-                    "error_type": type(exc).__name__,
-                },
+            return self._validation_error_blocked(
+                exc, prefix="UCP transaction verification blocked"
             )
 
         # The transaction may declare its own currency (e.g. "JPY"). Resolve
