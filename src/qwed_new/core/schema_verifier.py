@@ -56,7 +56,7 @@ class WorkLimitExceeded(ValueError):
     """A structure with reused containers exceeded the expanded-size bound."""
 
 
-class _CyclicStructure(ValueError):
+class CyclicStructure(ValueError):
     """A container references an ancestor along the current path."""
 
 
@@ -65,7 +65,7 @@ def _expanded_size(value: Any, limit: int) -> int:
     ``limit + 1``, in a single linear iterative pass with memoisation.
 
     Each scalar counts as 1; each container counts as ``1 + sum(children)``.
-    Raises ``_CyclicStructure`` if any container reaches an ancestor on the
+    Raises ``CyclicStructure`` if any container reaches an ancestor on the
     active path.
     """
     if not isinstance(value, (dict, list)):
@@ -91,14 +91,14 @@ def _expanded_size(value: Any, limit: int) -> int:
         if node_id in memo:
             continue
         if node_id in on_path:
-            raise _CyclicStructure("cyclic container reference")
+            raise CyclicStructure("cyclic container reference")
         on_path.add(node_id)
         stack.append((node, True))
         for child in children:
             if isinstance(child, (dict, list)):
                 cid = id(child)
                 if cid in on_path:
-                    raise _CyclicStructure("cyclic container reference")
+                    raise CyclicStructure("cyclic container reference")
                 if cid not in memo:
                     stack.append((child, False))
     return memo.get(id(value), 1)
@@ -524,7 +524,7 @@ class SchemaVerifier:
         prefix: str = "Schema verification blocked",
     ) -> DiagnosticResult:
         """Fail closed on a cycle, work-limit, or unexpected validation error."""
-        if isinstance(exc, _CyclicStructure):
+        if isinstance(exc, CyclicStructure):
             reason = "input contains a cyclic container reference"
         elif isinstance(exc, WorkLimitExceeded):
             reason = "input or schema exceeds the validation work limit"
@@ -598,7 +598,7 @@ class SchemaVerifier:
             # Every check, the shape cache and the evidence read plain values.
             schema = _normalize_bounded(schema)
             schema_errors = self._schema_shape_errors(schema)
-        except _CyclicStructure:
+        except CyclicStructure:
             schema_errors = ["$: recursive schema definition"]
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
             return self._validation_error_blocked(exc)

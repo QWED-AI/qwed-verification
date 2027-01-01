@@ -33,11 +33,20 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
-- **`SchemaVerifier`: a reused container whose expanded size exceeds 100,000
-  nodes is refused with `BLOCKED` (#834).** Applies to library callers that
-  pass shared Python containers in an instance, schema, or UCP transaction
-  (trees without reuse meet no new bound, and no server route uses
-  `SchemaVerifier`).
+- **`SchemaVerifier` no longer takes exponential time on an instance or a
+  schema that reuses a container (#834).** A Python value that holds one
+  dict, list, tuple or set at several places was walked once for each
+  route to it: 18 levels of `{"a": node, "b": node}` took about 2 s and was
+  `VERIFIED`, and each further level doubled the time. Now, when a
+  container is reached more than once in the instance, the schema or a UCP
+  transaction, its size with every route expanded is counted in one pass,
+  and past 100,000 nodes `verify` and `verify_ucp_transaction` answer
+  `BLOCKED` with a work-limit reason. Parsed JSON never reuses a container,
+  so it meets no new bound, and small reuse such as `[{}] * 90` stays
+  verified. A cyclic instance or transaction is refused as before, now
+  with a reason that names the cycle (`error_type` `CyclicStructure`). No
+  server route uses `SchemaVerifier`; this is for library callers.
+  Contributed by @satuo761156030-afk.
   - Regression tests: `tests/test_issue_834_reused_object_work_bound.py`.
 
 - **Agent tools: a permission's daily limit now holds on the tool-call route

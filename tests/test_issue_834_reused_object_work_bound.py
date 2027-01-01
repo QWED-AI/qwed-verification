@@ -288,6 +288,7 @@ def test_cyclic_instance_and_cyclic_schema_are_blocked():
     assert res_inst.status is DiagnosticStatus.BLOCKED
     assert res_inst.proof_ref is None
     assert res_inst.developer_fields["constraint_id"] == "schema_verifier.validation_error"
+    assert res_inst.developer_fields["error_type"] == "CyclicStructure"
     assert "cyclic" in res_inst.agent_message.lower()
 
     cyclic_schema: dict = {"type": "object", "properties": {}}
@@ -326,6 +327,7 @@ def test_ucp_transaction_reused_and_cyclic_inputs():
     assert res_cyclic.status is DiagnosticStatus.BLOCKED
     assert res_cyclic.proof_ref is None
     assert res_cyclic.developer_fields["constraint_id"] == "schema_verifier.validation_error"
+    assert res_cyclic.developer_fields["error_type"] == "CyclicStructure"
     assert "cyclic" in res_cyclic.agent_message.lower()
     assert "unexpected" not in res_cyclic.agent_message.lower()
 
