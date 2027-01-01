@@ -10,14 +10,14 @@ This module handles:
 
 import secrets
 from typing import List, Optional, Tuple
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlmodel import Session, col, select
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from qwed_new.auth.security import AGENT_TOKEN_HASH_PREFIX, hash_agent_token
 
 from qwed_new.core.agent_models import (
-    Agent, AgentPermission, AgentActivity,
+    Agent, AgentPermission, AgentActivity, ToolCall,
     AgentType, AgentStatus
 )
 from qwed_new.core.tool_approval import SAFE_OPERATIONS
@@ -180,39 +180,85 @@ class AgentRegistry:
         
         Returns:
             (allowed: bool, reason: Optional[str])
+
+        The permission rows are locked before they are read, and an answer
+        of True leaves the lock held, so that the caller records the attempt
+        (``approve_tool_call``) before another check can count: the caller
+        must then commit or roll back. A denial releases a lock this call
+        took; one taken inside the caller's transaction ends with it.
         """
-        # Get all permissions for this agent
-        statement = select(AgentPermission).where(
-            AgentPermission.agent_id == agent_id,
-            AgentPermission.permission_type == permission_type
-        )
-        
-        if resource:
-            statement = statement.where(AgentPermission.resource == resource)
-        
-        permissions = session.exec(statement).all()
-        
-        if not permissions:
-            return False, f"Agent does not have '{permission_type}' permission"
-        
-        # Check if any permission is valid
-        for perm in permissions:
-            # Check expiration
-            if perm.expires_at and _as_utc(perm.expires_at) < datetime.now(timezone.utc):
-                continue
-            
-            # Check daily usage limit
-            if perm.max_uses_per_day:
-                today_usage = self._count_permission_usage_today(
-                    session, agent_id, permission_type
+        bind = session.get_bind()
+        dialect = bind.dialect.name if bind is not None else ""
+        in_existing_tx = session.in_transaction()
+        began_immediate = False
+        if dialect == "sqlite":
+            if in_existing_tx:
+                # SQLite has no row locks, and the caller's transaction may
+                # not have begun one yet: writing the rows takes the database's
+                # write lock. The value is assigned to itself, so a limit
+                # another session has just changed is kept, not overwritten.
+                session.exec(
+                    update(AgentPermission)
+                    .where(
+                        col(AgentPermission.agent_id) == agent_id,
+                        col(AgentPermission.permission_type) == permission_type,
+                    )
+                    .values(max_uses_per_day=AgentPermission.max_uses_per_day)
+                    .execution_options(synchronize_session=False)
                 )
-                if today_usage >= perm.max_uses_per_day:
-                    return False, f"Daily limit ({perm.max_uses_per_day}) exceeded for '{permission_type}'"
-            
-            # Permission is valid
-            return True, None
-        
-        return False, f"All permissions for '{permission_type}' are expired or exhausted"
+            else:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                began_immediate = True
+
+        def _deny(reason: str) -> Tuple[bool, str]:
+            if began_immediate:
+                session.rollback()
+            return False, reason
+
+        try:
+            # Get all permissions for this agent
+            statement = select(AgentPermission).where(
+                AgentPermission.agent_id == agent_id,
+                AgentPermission.permission_type == permission_type
+            )
+
+            if resource:
+                statement = statement.where(AgentPermission.resource == resource)
+
+            if dialect and dialect != "sqlite":
+                # Lock the permission row(s) until commit so concurrent requests serialize.
+                statement = statement.with_for_update()
+
+            # Read under the lock, over any copy the session already holds.
+            permissions = session.exec(
+                statement.execution_options(populate_existing=True)
+            ).all()
+
+            if not permissions:
+                return _deny(f"Agent does not have '{permission_type}' permission")
+
+            # Check if any permission is valid
+            for perm in permissions:
+                # Check expiration
+                if perm.expires_at and _as_utc(perm.expires_at) < datetime.now(timezone.utc):
+                    continue
+
+                # Check daily usage limit
+                if perm.max_uses_per_day is not None:
+                    today_usage = self._count_permission_usage_today(
+                        session, agent_id, permission_type
+                    )
+                    if today_usage >= perm.max_uses_per_day:
+                        return _deny(f"Daily limit ({perm.max_uses_per_day}) exceeded for '{permission_type}'")
+
+                # Permission is valid
+                return True, None
+
+            return _deny(f"All permissions for '{permission_type}' are expired or exhausted")
+        except Exception:
+            if began_immediate:
+                session.rollback()
+            raise
     
     def log_activity(
         self,
@@ -378,18 +424,37 @@ class AgentRegistry:
         permission_type: str
     ) -> int:
         """
-        Count how many times agent used a permission today.
+        Count how many times an agent used a permission today (UTC).
+
+        For tool permissions (``use_tool_<tool>``), counts every ``ToolCall`` row
+        with the exact ``tool_name`` recorded today—i.e., every attempt that was
+        permitted by ``check_permission`` and reached ``approve_tool_call``,
+        whether or not the tool subsequently ran or succeeded. Matching
+        ``tool_name`` exactly prevents prefix-sharing tools (e.g.
+        ``send_email`` vs ``send_email_bulk``) from counting for each other.
+
+        For non-tool permissions, matches ``AgentActivity.activity_type`` exactly.
         """
         today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        tomorrow_start = today_start + timedelta(days=1)
 
-        statement = select(AgentActivity).where(
+        if permission_type.startswith("use_tool_"):
+            tool_name = permission_type[len("use_tool_"):]
+            statement = select(func.count(col(ToolCall.id))).where(
+                ToolCall.agent_id == agent_id,
+                ToolCall.tool_name == tool_name,
+                ToolCall.timestamp >= today_start,
+                ToolCall.timestamp < tomorrow_start,
+            )
+            return int(session.exec(statement).one())
+
+        statement = select(func.count(col(AgentActivity.id))).where(
             AgentActivity.agent_id == agent_id,
-            AgentActivity.activity_type.contains(permission_type),
-            AgentActivity.timestamp >= today_start
+            AgentActivity.activity_type == permission_type,
+            AgentActivity.timestamp >= today_start,
+            AgentActivity.timestamp < tomorrow_start,
         )
-        
-        activities = session.exec(statement).all()
-        return len(activities)
+        return int(session.exec(statement).one())
 
 # Global singleton
 agent_registry = AgentRegistry()

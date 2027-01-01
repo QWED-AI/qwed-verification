@@ -359,9 +359,12 @@ them.
 npm ci
 npm run typecheck   # tsc --noEmit for src/, then src/ and tests/ together
 npm run lint        # eslint src tests
-npx vitest run      # contract and client tests
 npm run build       # tsup -> dist/ (cjs + esm + .d.ts)
+npx vitest run      # contract and client tests; tests/proxy.test.ts runs dist/
 ```
+
+`npm test` builds `dist/` first. With `npx vitest run`, build first: the proxy
+tests start Node processes that import `dist/index.mjs`.
 
 The contract tests in `tests/contract.test.ts` parse responses captured from
 the server, stored in `sdk-fixtures/` at the repository root. The Go and Rust
