@@ -1628,9 +1628,9 @@ sqlalchemy==2.1.5 \
     --hash=sha256:f5bc7fb93f1c17efefeb062bc4d2742ad1b71d56c36e6e2898a371ac6a56839a \
     --hash=sha256:fb8dcd5e1cc12fdd4d490819ec7a56e8c02e86ca9087a472e28b422ff932bae0
     # via sqlmodel
-sqlglot==30.38.0 \
-    --hash=sha256:14821a4d618c2882fee96dd10cf96ec04b6a6acc34eba01ed83292a06b47feb1 \
-    --hash=sha256:ceb92eb0718d698417327b3b00c5490f20ba5e3f2915a1835f55d1d4d35fcf30
+sqlglot==30.41.0 \
+    --hash=sha256:82c34854caa8a70e8d7eb0527fed35a093a0625caa88537dee4ef9bee3d82fec \
+    --hash=sha256:fe974bf4560d68a748c2defe14eba2873af6308a16fb43aa482d7539d86ae502
     # via qwed (pyproject.toml)
 sqlmodel==0.0.49 \
     --hash=sha256:146ceb803610cc1d13bb2de7b78114cd3ad431aff4e10e19641f92dedd7dba5e \
