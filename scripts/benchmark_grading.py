@@ -4,32 +4,34 @@ Used by benchmark_finance.py, benchmark_hard.py and rescore_benchmarks.py.
 """
 
 import re
-from typing import Optional
+from decimal import Decimal
 
 _NUMBER = r"(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?"
-# A minus sign counts only when no digit, letter or bracket comes before it,
-# so that the last number of "10-3" is 3 and not -3.
+# A minus sign counts only when it is not a subtraction, so that the last
+# number of "10-3" and of "10 - 3" is 3 and not -3.
 _FINAL_NUMBER = re.compile(
-    rf"(?P<sign>(?<![\w)])-\s*)?\$?(?P<value>{_NUMBER})"
-    rf"(?:\s*/\s*(?P<divisor>{_NUMBER}))?\s*(?P<percent>%)?",
+    rf"(?P<sign>(?<![\w)])(?<![\d)%]\s)-\s*)?\$?(?P<value>{_NUMBER})"
+    rf"(?:\s*/\s*(?P<divisor>{_NUMBER}))?\s*(?P<percent>%|per\s?cent\b)?",
     re.IGNORECASE,
 )
+_NEGATED = re.compile(r"(?:\b(?:not|never|cannot)|n['’]t)(?:\s+(?:a|an|the|be))*\s+$")
 
 
-def final_number(answer: str) -> Optional[float]:
+def final_number(answer: str) -> Decimal | None:
     """The last number in an answer, or None when there is none.
 
     A model may show its working first ("$1500, then $11500"), so the last number
-    is its answer. "8/3" is read as a fraction and "5%" as 0.05.
+    is its answer. "8/3" is read as a fraction, and "5%" and "5 percent"
+    as 0.05.
     """
     without_separators = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", answer)
     matches = list(_FINAL_NUMBER.finditer(without_separators))
     if not matches:
         return None
     last = matches[-1]
-    value = float(last["value"])
+    value = Decimal(last["value"])
     if last["divisor"]:
-        divisor = float(last["divisor"])
+        divisor = Decimal(last["divisor"])
         if divisor == 0:
             return None
         value /= divisor
@@ -41,13 +43,23 @@ def final_number(answer: str) -> Optional[float]:
 def number_matches(answer: str, expected: float, tolerance: float) -> bool:
     """Whether the final number of an answer is within tolerance of the reference."""
     value = final_number(answer)
-    return value is not None and abs(value - expected) <= tolerance
+    return value is not None and is_close(value, expected, tolerance)
+
+
+def is_close(value: Decimal, expected: float, tolerance: float) -> bool:
+    """Compare in decimal, so that an answer exactly one cent off is one cent off."""
+    return abs(value - Decimal(str(expected))) <= Decimal(str(tolerance))
 
 
 def keyword_matches(answer: str, expected: str) -> bool:
     """Whether an answer contains the expected keyword as a whole word.
 
-    "invalid" is not "valid", and "incorrect" is not "correct".
+    "invalid" and "not valid" are not "valid". "March 1st" is "march 1".
     """
-    pattern = rf"(?<!\w){re.escape(expected.lower())}(?!\w)"
-    return re.search(pattern, answer.lower()) is not None
+    ordinal = "(?:st|nd|rd|th)?" if expected[-1:].isdigit() else ""
+    pattern = rf"(?<!\w){re.escape(expected.lower())}{ordinal}(?!\w)"
+    text = answer.lower()
+    return any(
+        not _NEGATED.search(text[: match.start()])
+        for match in re.finditer(pattern, text)
+    )

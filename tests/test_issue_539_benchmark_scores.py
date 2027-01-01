@@ -100,6 +100,12 @@ def test_a_defect_89_days_into_a_90_day_warranty_is_covered():
         ("-2.5", -2.5),
         ("npv is -$100", -100),
         ("10-3", 3),
+        ("10 - 3", 3),
+        ("(10 + 2) - 3", 3),
+        ("the result is -3", -3),
+        ("x = - 3", -3),
+        ("5 percent", 0.05),
+        ("5 per cent", 0.05),
         (".5", 0.5),
         ("1.5e3", 1500),
         ("1/0", None),
@@ -109,7 +115,15 @@ def test_a_defect_89_days_into_a_90_day_warranty_is_covered():
 )
 def test_final_number(answer, value):
     number = benchmark_grading.final_number(answer)
-    assert number == (None if value is None else pytest.approx(value))
+    assert number == (None if value is None else pytest.approx(Decimal(str(value))))
+
+
+@pytest.mark.parametrize(
+    "answer, matches",
+    [("11614.73", True), ("11614.71", True), ("11614.731", False), ("11614.70", False)],
+)
+def test_an_answer_exactly_one_cent_off_is_within_one_cent(answer, matches):
+    assert benchmark_grading.number_matches(answer, 11614.72, 0.01) is matches
 
 
 @pytest.mark.parametrize(
@@ -123,6 +137,12 @@ def test_final_number(answer, value):
         ("unsat", "sat", False),
         ("sometimes false", "sometimes false", True),
         ("on_time", "on_time", True),
+        ("not valid", "valid", False),
+        ("the argument isn't a valid one", "valid", False),
+        ("this cannot be correct", "correct", False),
+        ("not invalid but valid", "valid", True),
+        ("march 1st", "march 1", True),
+        ("march 15", "march 1", False),
     ],
 )
 def test_keyword_is_matched_as_a_whole_word(answer, expected, matches):
@@ -154,3 +174,23 @@ def test_published_score_is_what_the_stored_answers_get(suite, rescore, wrong_id
     readme = (ROOT / "benchmarks" / "README.md").read_text(encoding="utf-8")
     score = f"{len(details) - len(wrong_ids)}/{len(details)}"
     assert re.search(rf"^\| {suite} \| {score} \|$", readme, re.MULTILINE)
+
+
+@pytest.mark.parametrize(
+    "suite, rescore",
+    [
+        ("finance", rescore_benchmarks.rescore_finance),
+        ("hard", rescore_benchmarks.rescore_hard),
+    ],
+)
+@pytest.mark.parametrize("change", ["missing", "twice"])
+def test_a_run_without_every_answer_is_not_rescored(suite, rescore, change):
+    stored = _stored(suite)
+    details = stored["results"]["details"]
+    failed = details.pop()
+    if change == "twice":
+        details.append(copy.deepcopy(details[0]))
+    before = copy.deepcopy(stored)
+    with pytest.raises(ValueError, match="cover every question"):
+        rescore(stored)
+    assert stored == before, failed["id"]

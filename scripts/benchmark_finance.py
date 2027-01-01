@@ -20,7 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-from benchmark_grading import final_number
+from benchmark_grading import final_number, is_close
 from sympy import sympify, N
 
 # Azure Claude API config - USE ENVIRONMENT VARIABLES
@@ -247,7 +247,7 @@ def run_finance_benchmark():
             else:
                 # Round for comparison
                 claude_answer = round(claude_answer, 2)
-                claude_correct = abs(claude_answer - expected) <= FINANCE_TOLERANCE
+                claude_correct = is_close(claude_answer, expected, FINANCE_TOLERANCE)
             
             # Record result
             if claude_correct:

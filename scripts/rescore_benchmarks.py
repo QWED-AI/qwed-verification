@@ -16,6 +16,17 @@ from benchmark_hard import HARD_DATASET, verify_answer
 BENCHMARKS = Path(__file__).resolve().parent.parent / "benchmarks"
 
 
+def _check_complete(stored: dict, dataset: list) -> None:
+    """Refuse a run with a missing answer.
+
+    The suites count a failed model call as wrong but store no answer for it, so
+    a recount of the stored answers would drop it and raise the score.
+    """
+    ids = sorted(detail["id"] for detail in stored["results"]["details"])
+    if ids != sorted(item["id"] for item in dataset):
+        raise ValueError("The stored answers do not cover every question once; run the suite again.")
+
+
 def _summarise(stored: dict, group: str) -> None:
     """Recount the totals in place from the graded answers."""
     details = stored["results"]["details"]
@@ -32,6 +43,7 @@ def _summarise(stored: dict, group: str) -> None:
 
 def rescore_finance(stored: dict) -> dict:
     """Grade the stored finance answers against the current references."""
+    _check_complete(stored, FINANCE_DATASET)
     items = {item["id"]: item for item in FINANCE_DATASET}
     for detail in stored["results"]["details"]:
         item = items[detail["id"]]
@@ -47,6 +59,7 @@ def rescore_finance(stored: dict) -> dict:
 
 def rescore_hard(stored: dict) -> dict:
     """Grade the stored hard answers against the current references."""
+    _check_complete(stored, HARD_DATASET)
     items = {item["id"]: item for item in HARD_DATASET}
     for detail in stored["results"]["details"]:
         item = items[detail["id"]]
