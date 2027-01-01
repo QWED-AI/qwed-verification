@@ -63,6 +63,27 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
   the limit; only code that calls the registry can. Contributed by
   @volkan-creator.
   - Regression tests: `tests/test_issue_804_permission_daily_limit.py`.
+- **SQL with sqlglot 30.40.0 and 30.41.0.** They parse four functions into
+  kinds of their own, which the catalogue had not sorted, so a call to any
+  of them was refused and the catalogue test failed wherever they are
+  installed. Each computes only from its arguments:
+  - `CARDINALITY`, the number of elements of an array or map (30.40.0). It
+    was read by name before and admitted as a listed name; it is admitted
+    again, in the same dialects;
+  - `ARRAY_UNION` and `ZIP_WITH` (30.41.0), admitted only in Spark 3,
+    Databricks, Presto and Trino, where they are built in;
+  - `MAP_VALUES` (30.41.0), admitted only in Hive, Spark, Databricks,
+    DuckDB, Presto and Trino.
+
+  In any other dialect a bare call runs whatever routine the database holds
+  under that name, so it is refused there. A call with another number of
+  arguments is read by name and refused, and a function in `ZIP_WITH`'s
+  lambda is checked as anywhere else. Older sqlglot reads the last three by
+  name and refuses them everywhere, as before. 30.41.0 also reads Presto's
+  and Trino's `AT_TIMEZONE` and `WITH_TIMEZONE`, and Spark's `BIGINT(x)`, as
+  the expressions they are, so they are admitted there when what they hold
+  is. The server image and `requirements.txt` move to sqlglot 30.41.0.
+  - Regression tests: `tests/test_sql_function_catalogue.py`.
 
 ## [21.0.0] - 2026-12-29
 

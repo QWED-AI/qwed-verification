@@ -1,7 +1,8 @@
 """
 The functions sqlglot parses into a known expression, as of sqlglot 28.0.0,
-30.31.0, 30.34.0, 30.35.0, 30.36.0 and 30.39.0, sorted into those that stay inside the database and
-those that reach outside it (GHSA-wgcp-398q-m296).
+30.31.0, 30.34.0, 30.35.0, 30.36.0, 30.39.0 and 30.41.0, sorted into those
+that stay inside the database and those that reach outside it
+(GHSA-wgcp-398q-m296).
 
 SQLVerifier and SQLGuard admit a function sqlglot knows only when its kind
 is in ``TYPED_FUNCTIONS``. A kind a later sqlglot adds is not, so it is
@@ -36,12 +37,12 @@ TYPED_FUNCTIONS = frozenset({
     "arraycontainsall", "arraydistinct", "arrayexcept", "arrayfilter", "arrayfirst",
     "arrayinsert", "arrayintersect", "arraylast", "arraymax", "arraymin", "arrayoverlaps",
     "arrayposition", "arrayprepend", "arrayremove", "arrayremoveat", "arrayreverse",
-    "arraysize", "arrayslice", "arraysort", "arraysum", "arrayszip", "arraytostring",
+    "arraysize", "arrayslice", "arraysort", "arraysum", "arrayszip", "arraytostring", "arrayunion",
     "arrayunionagg", "arrayuniqueagg", "ascii", "asin", "asinh", "atan", "atan2", "atanh",
     "avg", "base64decodebinary", "base64decodestring", "base64encode", "bitlength",
     "bitmapbitposition", "bitmapbucketnumber", "bitmapconstructagg", "bitmapcount",
     "bitmaporagg", "bitwiseandagg", "bitwisecount", "bitwiseoragg", "bitwisexoragg", "booland",
-    "boolnot", "boolor", "boolxoragg", "bytelength", "case", "cast", "casttostrtype", "cbrt",
+    "boolnot", "boolor", "boolxoragg", "bytelength", "cardinality", "case", "cast", "casttostrtype", "cbrt",
     "ceil", "checkjson", "checkxml", "chr", "cityhash64", "coalesce", "codepointstobytes",
     "codepointstostring", "collate", "collation", "columns", "combinedaggfunc",
     "combinedparameterizedagg", "compress", "concat", "concatws", "connectbyroot", "contains",
@@ -80,7 +81,7 @@ TYPED_FUNCTIONS = frozenset({
     "least", "leastignorenulls", "left", "length", "levenshtein", "list", "ln", "localtime",
     "localtimestamp", "log", "logicaland", "logicalor", "lower", "lowerhex", "makeinterval",
     "manhattandistance", "map", "mapcat", "mapcontainskey", "mapdelete", "mapfromentries",
-    "mapinsert", "mapkeys", "mappick", "mapsize", "matchagainst", "max", "md5", "md5digest",
+    "mapinsert", "mapkeys", "mappick", "mapsize", "mapvalues", "matchagainst", "max", "md5", "md5digest",
     "md5numberlower64", "md5numberupper64", "median", "min", "minhash", "minhashcombine",
     "minute", "mode", "month", "monthname", "monthsbetween", "nanvl", "negative", "netfunc",
     "nextday", "normal", "normalize", "nthvalue", "ntile", "nullif", "numbertostr", "nvl2",
@@ -118,7 +119,7 @@ TYPED_FUNCTIONS = frozenset({
     "unixtotimestr", "unnest", "upper", "utcdate", "utctime", "utctimestamp", "uuid",
     "variance", "variancepop", "varmap", "week", "weekofyear", "weekstart",
     "weightstring", "widthbucket", "xmlelement", "xmlget", "xmltable", "xor", "year",
-    "yearofweek", "yearofweekiso", "zipf"
+    "yearofweek", "yearofweekiso", "zipf", "zipwith"
 })
 
 # Kinds above, and names an older sqlglot reads as calls by name, that are
@@ -132,6 +133,9 @@ BUILT_IN_ONLY_IN = {
     "ieeedivide": ("bigquery",),
     "ieee_divide": ("bigquery",),
     "currentpath": ("databricks", "trino"),
+    "arrayunion": ("presto", "spark"),
+    "mapvalues": ("duckdb", "hive", "presto"),
+    "zipwith": ("presto", "spark"),
 }
 
 
