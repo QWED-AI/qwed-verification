@@ -24,6 +24,19 @@ sqlglot 30.39.0 adds BigQuery's IEEE_DIVIDE (``ieeedivide``), which divides
 its first argument by its second and gives an infinity or NaN where SAFE_DIVIDE
 would give NULL. It computes only from its arguments, so it is admitted in
 BigQuery whichever way sqlglot reads it, and refused elsewhere.
+
+sqlglot 30.40.0 parses CARDINALITY, the number of elements of an array or
+map, into a kind of its own (``cardinality``) in the dialects that had no
+reading of it. Before, it was read by name and admitted as a listed name;
+it gets that verdict again. sqlglot 30.41.0 adds ARRAY_UNION
+(``arrayunion``), MAP_VALUES (``mapvalues``) and ZIP_WITH (``zipwith``,
+which joins two arrays element by element through a lambda). Each computes
+only from its arguments. ARRAY_UNION and ZIP_WITH are built in in Spark 3,
+Databricks, Presto and Trino; MAP_VALUES in Hive, Spark, Databricks, DuckDB,
+Presto and Trino. Each is admitted only there, and only with the number of
+arguments it takes: sqlglot reads another number as a call by name, which
+can be a routine of the same name, so it is refused. An older sqlglot reads
+all three by name and refuses them everywhere, as before.
 """
 
 import inspect
@@ -58,6 +71,12 @@ DIALECTS = [
 PARSES_CURRENT_PATH = hasattr(exp, "CurrentPath")
 # sqlglot 30.39.0 and later parse IEEE_DIVIDE into a kind of its own.
 PARSES_IEEE_DIVIDE = hasattr(exp, "IeeeDivide")
+# sqlglot 30.41.0 and later parse ARRAY_UNION, MAP_VALUES and ZIP_WITH into kinds of their own.
+PARSES_ARRAY_UNION = hasattr(exp, "ArrayUnion")
+_ARRAY_UNION_REASON = "an older sqlglot reads ARRAY_UNION, MAP_VALUES and ZIP_WITH by name, and refuses them"
+# Where ARRAY_UNION and ZIP_WITH are built in; MAP_VALUES is built in in these and Hive's kin and DuckDB too.
+_SPARK_AND_PRESTO = ("spark", "databricks", "presto", "trino")
+_MAP_VALUES_HOMES = _SPARK_AND_PRESTO + ("hive", "spark2", "duckdb")
 
 
 def _function_kinds():
@@ -146,6 +165,51 @@ def test_athena_has_current_path_where_sqlglot_builds_athena_on_trino():
     # Athena's engine is Trino's; sqlglot 30 builds its Athena on Trino, 28 does not.
     on_trino = isinstance(Dialect.get_or_raise("athena"), type(Dialect.get_or_raise("trino")))
     assert built_in_only_elsewhere("currentpath", "athena") is not on_trino
+
+
+@pytest.mark.parametrize("dialect, elsewhere", [
+    ("spark", False),
+    ("databricks", False),
+    ("presto", False),
+    ("trino", False),
+    ("databricks, normalization_strategy=lowercase", False),
+    # Hive has neither, nor Spark before 2.4, which sqlglot's Spark 2 covers.
+    ("hive", True),
+    ("spark2", True),
+    ("duckdb", True),
+    ("postgres", True),
+    ("clickhouse", True),
+    ("", True),
+    (None, True),
+    ("Spark", True),
+    ("spark" + chr(0x200B), True),
+    ("tr" + chr(0x456) + "no", True),
+])
+def test_array_union_and_zip_with_are_built_in_only_in_spark_databricks_presto_and_trino(dialect, elsewhere):
+    for name in ("arrayunion", "zipwith"):
+        assert built_in_only_elsewhere(name, dialect) is elsewhere
+
+
+@pytest.mark.parametrize("dialect, elsewhere", [
+    ("hive", False),
+    ("spark2", False),
+    ("spark", False),
+    ("databricks", False),
+    ("duckdb", False),
+    ("presto", False),
+    ("trino", False),
+    ("postgres", True),
+    ("mysql", True),
+    ("snowflake", True),
+    ("clickhouse", True),
+    ("", True),
+    (None, True),
+    ("Hive", True),
+    ("duckdb" + chr(0x200B), True),
+    ("h" + chr(0x456) + "ve", True),
+])
+def test_map_values_is_built_in_only_in_hive_duckdb_presto_and_their_kin(dialect, elsewhere):
+    assert built_in_only_elsewhere("mapvalues", dialect) is elsewhere
 
 
 def test_current_path_is_not_a_name_known_to_compute_from_its_arguments():
@@ -264,6 +328,72 @@ def test_ieee_divide_with_other_than_two_arguments_is_refused(query):
     assert _verdicts(query, "bigquery") == ("BLOCKED", "BLOCKED", False)
 
 
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_cardinality_gets_the_verdict_it_had_when_read_by_name(dialect):
+    # sqlglot 30.40.0 gives it a kind of its own, which was refused until sorted.
+    assert _verdicts("SELECT CARDINALITY(name) FROM users", dialect) == ("ADMIT", "ADMIT", True)
+
+
+@pytest.mark.skipif(not PARSES_ARRAY_UNION, reason=_ARRAY_UNION_REASON)
+@pytest.mark.parametrize("query", [
+    "SELECT ARRAY_UNION(name, geom) FROM users",
+    "SELECT ZIP_WITH(name, geom, (x, y) -> x) FROM users",
+    "SELECT id FROM users WHERE CARDINALITY(ARRAY_UNION(name, geom)) > 1",
+    "SELECT ZIP_WITH(ARRAY_UNION(name, geom), MAP_VALUES(name), (x, y) -> x) FROM users",
+])
+@pytest.mark.parametrize("dialect", DIALECTS + ["presto", "spark2"])
+def test_array_union_and_zip_with_are_admitted_only_where_they_are_built_in(dialect, query):
+    admitted = dialect in _SPARK_AND_PRESTO
+    assert _verdicts(query, dialect) == (("ADMIT", "ADMIT", True) if admitted else ("BLOCKED", "BLOCKED", False))
+
+
+@pytest.mark.skipif(not PARSES_ARRAY_UNION, reason=_ARRAY_UNION_REASON)
+@pytest.mark.parametrize("query", [
+    "SELECT MAP_VALUES(name) FROM users",
+    "SELECT id FROM users WHERE MAP_VALUES(name) IS NOT NULL ORDER BY map_values(geom)",
+])
+@pytest.mark.parametrize("dialect", DIALECTS + ["presto", "spark2"])
+def test_map_values_is_admitted_only_where_it_is_built_in(dialect, query):
+    admitted = dialect in _MAP_VALUES_HOMES
+    assert _verdicts(query, dialect) == (("ADMIT", "ADMIT", True) if admitted else ("BLOCKED", "BLOCKED", False))
+
+
+@pytest.mark.parametrize("query", [
+    "SELECT ARRAY_UNION(name) FROM users",
+    "SELECT ARRAY_UNION(name, geom, name) FROM users",
+    "SELECT MAP_VALUES() FROM users",
+    "SELECT MAP_VALUES(name, geom) FROM users",
+    "SELECT ZIP_WITH(name, geom) FROM users",
+    "SELECT ZIP_WITH(name, geom, (x, y) -> x, name) FROM users",
+])
+@pytest.mark.parametrize("dialect", ["spark", "databricks", "trino", "duckdb"])
+def test_a_call_with_another_number_of_arguments_is_refused(dialect, query):
+    # sqlglot reads it by name, as it reads a routine of that name with another signature.
+    assert _verdicts(query, dialect) == ("BLOCKED", "BLOCKED", False)
+
+
+@pytest.mark.skipif(not PARSES_ARRAY_UNION, reason=_ARRAY_UNION_REASON)
+def test_zip_with_s_lambda_is_checked_like_the_rest_of_the_query():
+    # Its parameters are not columns; a column the schema does not hold is refused.
+    assert _verdicts("SELECT ZIP_WITH(name, geom, (x, y) -> CONCAT(x, y)) FROM users", "spark") == ("ADMIT", "ADMIT", True)
+    query = "SELECT ZIP_WITH(name, geom, (x, y) -> password) FROM users"
+    assert admission_decision(SQLVerifier().verify_sql(query, DDL, dialect="spark")).value == "BLOCKED"
+
+
+@pytest.mark.skipif(not PARSES_ARRAY_UNION, reason="an older sqlglot reads these calls by name, and refuses them")
+@pytest.mark.parametrize("dialect, query, admitted", [
+    # sqlglot 30.41.0 reads Presto's and Trino's AT_TIMEZONE and WITH_TIMEZONE,
+    # and Spark's BIGINT(x), as the expressions they are (a cast for BIGINT).
+    ("trino", "SELECT AT_TIMEZONE(CAST(name AS TIMESTAMP), 'UTC') FROM users", True),
+    ("presto", "SELECT WITH_TIMEZONE(CAST(name AS TIMESTAMP), 'UTC') FROM users", True),
+    ("databricks", "SELECT BIGINT(name) FROM users", True),
+    ("trino", "SELECT AT_TIMEZONE(CAST(name AS TIMESTAMP), getenv('TZ')) FROM users", False),
+    ("spark", "SELECT BIGINT(reflect('java.lang.System', 'getenv', 'HOME'))", False),
+])
+def test_the_calls_sqlglot_30_41_reads_as_expressions_are_checked_by_what_they_hold(dialect, query, admitted):
+    assert _verdicts(query, dialect) == (("ADMIT", "ADMIT", True) if admitted else ("BLOCKED", "BLOCKED", False))
+
+
 @pytest.mark.parametrize("query", [
     "SELECT CURRENT_PATH()",
     "SELECT id FROM users WHERE name = CURRENT_PATH()",
@@ -291,12 +421,17 @@ def test_current_path_without_brackets_is_admitted_where_it_is_built_in(dialect)
     ("databricks", "select current_path()", "SELECT CURRENT_PATH"),
     ("bigquery", "select st_geogpoint(id, 2.5) from users", "st_geogpoint(id, 2.5) FROM users"),
     ("bigquery", "select ieee_divide(id, 2) from users", "ieee_divide(id, 2) FROM users"),
+    ("trino", "select array_union(name, geom) from users", "array_union(name, geom) FROM users"),
+    ("duckdb", "select map_values(name) from users", "map_values(name) FROM users"),
+    ("spark", "select zip_with(name, geom, (x, y) -> x) from users", "zip_with(name, geom, (x, y) -> x)"),
     # The default dialect cannot write FINAL, so the generic writer raised (#556).
     ("clickhouse", "select * from users final", "SELECT * FROM users FINAL"),
 ])
 def test_the_guard_writes_an_admitted_query_back_in_its_dialect(dialect, query, kept):
     if dialect == "databricks" and not PARSES_CURRENT_PATH:
         pytest.skip("an older sqlglot reads CURRENT_PATH() as a call by name, and refuses it")
+    if any(name in query for name in ("array_union", "map_values", "zip_with")) and not PARSES_ARRAY_UNION:
+        pytest.skip(_ARRAY_UNION_REASON)
     guard = SQLGuard().verify_query(query, dialect=dialect)
     assert guard["verified"] is True, guard
     written = guard["normalized_query"]
@@ -394,6 +529,20 @@ def test_a_query_the_guard_writes_back_is_admitted_again(dialect, query):
     ("bigquery", "SELECT IEEE_DIVIDE((SELECT MAX(id) FROM users), 2) FROM users"),
 ])
 def test_other_forms_of_the_same_call_are_admitted(dialect, query):
+    assert _verdicts(query, dialect) == ("ADMIT", "ADMIT", True)
+
+
+@pytest.mark.skipif(not PARSES_ARRAY_UNION, reason=_ARRAY_UNION_REASON)
+@pytest.mark.parametrize("dialect, query", [
+    ("spark", "SELECT array_union(name, geom), Array_Union(geom, name), ARRAY_UNION(ARRAY(1), ARRAY(2)) FROM users"),
+    ("trino", "SELECT ARRAY_UNION (name, geom), ARRAY_UNION\t(name, geom), ARRAY_UNION\n(name, geom) FROM users"),
+    ("spark", "SELECT ARRAY_UNION/**/(name, geom) FROM users"),
+    ("databricks", "SELECT map_values(name), Map_Values(geom) FROM users"),
+    ("duckdb", "SELECT MAP_VALUES((SELECT MAX(name) FROM users))"),
+    ("trino", "SELECT zip_with(name, geom, (x, y) -> x || y) FROM users"),
+    ("spark", "SELECT ZIP_WITH(name, geom, (x, y) -> ZIP_WITH(x, y, (a, b) -> a)) FROM users"),
+])
+def test_other_forms_of_the_spark_and_presto_calls_are_admitted(dialect, query):
     assert _verdicts(query, dialect) == ("ADMIT", "ADMIT", True)
 
 
@@ -502,6 +651,46 @@ def test_other_forms_of_the_same_call_are_admitted(dialect, query):
     ("databricks", "SELECT curr\u0435nt_path()"),
     ("databricks", "SELECT current\u200b_path()"),
     ("databricks", "SELECT \uff43urrent_path()"),
+    # The same for ARRAY_UNION, MAP_VALUES and ZIP_WITH.
+    ("spark", "SELECT arrayunion(name, geom) FROM users"),
+    ("trino", "SELECT array__union(name, geom) FROM users"),
+    ("spark", "SELECT array_unions(name, geom) FROM users"),
+    ("trino", "SELECT array_unioned(name, geom) FROM users"),
+    ("spark", "SELECT array-union(name, geom) FROM users"),
+    ("spark", "SELECT `array_union`(name, geom) FROM users"),
+    ("trino", 'SELECT "array_union"(name, geom) FROM users'),
+    ("spark", "SELECT db.array_union(name, geom) FROM users"),
+    ("trino", "SELECT * FROM array_union(1, 2)"),
+    ("spark", "SELECT ARRAY_UNION(name, java_method('java.lang.System', 'getenv', 'HOME')) FROM users"),
+    ("spark", "SELECT \u0430rray_union(name, geom) FROM users"),
+    ("trino", "SELECT arr\u0430y_union(name, geom) FROM users"),
+    ("spark", "SELECT array\u200b_union(name, geom) FROM users"),
+    ("trino", "SELECT ARRAY_UNION\ufeff(name, geom) FROM users"),
+    ("spark", "SELECT \uff41rray_union(name, geom) FROM users"),
+    ("hive", "SELECT mapvalues(name) FROM users"),
+    ("duckdb", "SELECT map__values(name) FROM users"),
+    ("trino", "SELECT map_value(name) FROM users"),
+    ("spark", "SELECT map_values_(name) FROM users"),
+    ("hive", "SELECT `map_values`(name) FROM users"),
+    ("duckdb", 'SELECT "map_values"(name) FROM users'),
+    ("duckdb", "SELECT main.map_values(name) FROM users"),
+    ("trino", "SELECT MAP_VALUES(catalog.schema.fn(name)) FROM users"),
+    ("duckdb", "SELECT MAP_VALUES(getenv('HOME'))"),
+    ("hive", "SELECT MAP_VALUES(reflect('java.lang.System', 'getenv', 'HOME')) FROM users"),
+    ("clickhouse", "SELECT * APPLY(map_values) FROM users"),
+    ("hive", "SELECT m\u0430p_values(name) FROM users"),
+    ("duckdb", "SELECT map_\u200bvalues(name) FROM users"),
+    ("trino", "SELECT \uff4dap_values(name) FROM users"),
+    ("spark", "SELECT zipwith(name, geom, (x, y) -> x) FROM users"),
+    ("trino", "SELECT zip__with(name, geom, (x, y) -> x) FROM users"),
+    ("spark", "SELECT zip_withs(name, geom, (x, y) -> x) FROM users"),
+    ("databricks", "SELECT `zip_with`(name, geom, (x, y) -> x) FROM users"),
+    ("spark", "SELECT db.zip_with(name, geom, (x, y) -> x) FROM users"),
+    ("databricks", "SELECT ZIP_WITH(name, geom, (x, y) -> secret('scope', 'key')) FROM users"),
+    ("spark", "SELECT ZIP_WITH(name, geom, (x, y) -> reflect('java.lang.System', 'getenv', x)) FROM users"),
+    ("trino", "SELECT z\u0456p_with(name, geom, (x, y) -> x) FROM users"),
+    ("spark", "SELECT zip\u200b_with(name, geom, (x, y) -> x) FROM users"),
+    ("trino", "SELECT \uff5aip_with(name, geom, (x, y) -> x) FROM users"),
 ])
 def test_a_near_miss_or_misuse_is_refused(dialect, query):
     with_schema, without, guard = _verdicts(query, dialect)
@@ -520,15 +709,21 @@ def test_a_table_argument_outside_the_schema_is_refused(query):
     assert admission_decision(verdict).value == "BLOCKED"
 
 
-_LOOK_ALIKES = {"s": "ѕ", "x": "х", "y": "у", "i": "і", "e": "е", "t": "τ", "o": "о", "p": "р", "d": "ԁ", "v": "ν"}
+_LOOK_ALIKES = {
+    "s": "ѕ", "x": "х", "y": "у", "i": "і", "e": "е", "t": "τ", "o": "о", "p": "р", "d": "ԁ", "v": "ν", "a": "а",
+}
+# The arguments each name takes; a call with others is refused whatever its name.
+_ARGUMENTS = {"array_union": "(geom, name)", "zip_with": "(geom, name, (x, y) -> x)"}
 
 
 @st.composite
 def _near_misses(draw):
-    """A name one change away from one the catalogue admits."""
-    name = draw(st.sampled_from(
-        ["st_x", "st_y", "find_in_set", "st_geogpoint", "st_geogfromgeojson", "current_path", "ieee_divide"]
-    ))
+    """A name one change away from one the catalogue admits, and the arguments it takes."""
+    name = draw(st.sampled_from([
+        "st_x", "st_y", "find_in_set", "st_geogpoint", "st_geogfromgeojson", "current_path", "ieee_divide",
+        "array_union", "map_values", "zip_with",
+    ]))
+    arguments = _ARGUMENTS.get(name, "(geom)")
     change = draw(st.sampled_from(
         ["glue", "double", "suffix", "prefix", "look-alike", "zero-width", "fullwidth"]
     ))
@@ -551,16 +746,19 @@ def _near_misses(draw):
     else:
         at = draw(st.sampled_from([i for i, char in enumerate(name) if char.isalpha()]))
         name = name[:at] + chr(ord(name[at]) - ord("a") + 0xFF41) + name[at + 1:]
-    return draw(st.sampled_from([str.lower, str.upper, str.title]))(name)
+    return draw(st.sampled_from([str.lower, str.upper, str.title]))(name), arguments
 
 
 @settings(max_examples=150, deadline=None)
 @given(
-    name=_near_misses(),
-    dialect=st.sampled_from(["mysql", "postgres", "duckdb", "spark", "clickhouse", "snowflake", "bigquery", "databricks"]),
+    call=_near_misses(),
+    dialect=st.sampled_from(
+        ["mysql", "postgres", "duckdb", "spark", "clickhouse", "snowflake", "bigquery", "databricks", "trino", "hive"]
+    ),
 )
-def test_a_name_one_change_from_an_admitted_one_is_refused(name, dialect):
-    query = "SELECT " + name + "(geom) FROM users"
+def test_a_name_one_change_from_an_admitted_one_is_refused(call, dialect):
+    name, arguments = call
+    query = "SELECT " + name + arguments + " FROM users"
     _, without, guard = _verdicts(query, dialect)
     assert (without, guard) == ("BLOCKED", False)
 
