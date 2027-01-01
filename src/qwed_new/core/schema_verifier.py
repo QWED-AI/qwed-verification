@@ -112,10 +112,46 @@ def _check_reused_size(value: Any) -> None:
         )
 
 
+def _has_cycle(value: Any) -> bool:
+    """Whether a container in *value* holds itself, at any depth. One pass,
+    each container entered once, so it is linear in the real size."""
+    done: Set[int] = set()
+    on_path: Set[int] = set()
+    stack: List[Tuple[Any, bool]] = [(value, False)]
+    while stack:
+        node, exiting = stack.pop()
+        node_id = id(node)
+        if exiting:
+            on_path.discard(node_id)
+            done.add(node_id)
+            continue
+        if node_id in on_path:
+            return True
+        if node_id in done:
+            continue
+        if isinstance(node, dict):
+            children = dict.values(node)
+        else:
+            base = next((b for b in (list, tuple, set, frozenset) if isinstance(node, b)), None)
+            if base is None:
+                continue
+            children = base.__iter__(node)
+        on_path.add(node_id)
+        stack.append((node, True))
+        stack.extend((child, False) for child in children if isinstance(child, (dict, list, tuple, set, frozenset)))
+    return False
+
+
 def _normalize_bounded(value: Any) -> Any:
     """Normalize *value* to plain JSON values and bound expanded size only
-    when a container is reused."""
-    copied, reused = as_json_with_reuse(value, check_reused=_check_reused_size)
+    when a container is reused. A cycle is reported as a cycle even when a
+    set met on the way was already past the bound."""
+    try:
+        copied, reused = as_json_with_reuse(value, check_reused=_check_reused_size)
+    except WorkLimitExceeded:
+        if _has_cycle(value):
+            raise CyclicStructure("cyclic container reference") from None
+        raise
     if reused:
         _check_reused_size(copied)
     return copied

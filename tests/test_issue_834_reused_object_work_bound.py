@@ -308,6 +308,34 @@ def test_cyclic_instance_and_cyclic_schema_are_blocked():
     assert res_mixed.developer_fields["constraint_id"] == "schema_verifier.parse_error"
 
 
+def _reused_tuple(depth: int) -> tuple:
+    shared: tuple = (0,)
+    for _ in range(depth):
+        shared = (shared, shared)
+    return shared
+
+
+def test_a_cycle_is_reported_even_when_a_set_on_the_way_is_past_the_bound():
+    verifier = SchemaVerifier()
+
+    schema: dict = {"properties": {}, "enum": [frozenset({_reused_tuple(16)})]}
+    schema["properties"]["self"] = schema
+    res_schema = verifier.verify({}, schema)
+    assert res_schema.status is DiagnosticStatus.BLOCKED
+    assert res_schema.proof_ref is None
+    assert res_schema.developer_fields["constraint_id"] == "schema_verifier.parse_error"
+
+    instance: dict = {"s": frozenset({_reused_tuple(16)})}
+    instance["self"] = instance
+    for result in (verifier.verify(instance, {}), verifier.verify_ucp_transaction(instance)):
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.proof_ref is None
+        assert result.developer_fields["error_type"] == "CyclicStructure"
+
+    # Without a cycle, the same set is refused for its size.
+    _assert_work_limit_blocked(verifier.verify({"s": frozenset({_reused_tuple(16)})}, {}))
+
+
 def test_ucp_transaction_reused_and_cyclic_inputs():
     verifier = SchemaVerifier()
 
