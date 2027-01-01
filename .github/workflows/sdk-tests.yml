@@ -140,6 +140,41 @@ jobs:
           node tests/node18-smoke.mjs
 
   # ============================================
+  # TypeScript SDK tests on Node 22
+  # ============================================
+  # #856 was found on Node 22, whose env proxy support differs from Node 26's
+  # (it tunnels plain http through the proxy with CONNECT too). Builds with
+  # the Node 26 toolchain, then runs the tests on Node 22.
+  typescript-node22:
+    name: TypeScript SDK tests (Node 22)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 26 (build toolchain)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Install + Build
+        run: |
+          cd sdk-ts
+          npm ci
+          npm run build
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+
+      - name: Test on Node 22
+        run: |
+          cd sdk-ts
+          npx vitest run
+
+  # ============================================
   # Go SDK
   # ============================================
   go-sdk:
@@ -211,7 +246,7 @@ jobs:
   # ============================================
   summary:
     name: SDK Test Summary
-    needs: [python-sdk, typescript-sdk, typescript-consumer-compat, go-sdk, rust-sdk]
+    needs: [python-sdk, typescript-sdk, typescript-consumer-compat, typescript-node22, go-sdk, rust-sdk]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -221,5 +256,6 @@ jobs:
           echo "Python:     ${{ needs.python-sdk.result }}"
           echo "TypeScript: ${{ needs.typescript-sdk.result }}"
           echo "TS-compat:  ${{ needs.typescript-consumer-compat.result }}"
+          echo "TS-node22:  ${{ needs.typescript-node22.result }}"
           echo "Go:         ${{ needs.go-sdk.result }}"
           echo "Rust:       ${{ needs.rust-sdk.result }}"

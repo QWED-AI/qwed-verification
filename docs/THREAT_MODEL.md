@@ -3,7 +3,7 @@
 > **Last reviewed 14 December 2026.** Written from the
 > source of each repository listed under *Scope*. Every statement names the file
 > it rests on. This repository was read at `main` 4183871a; the SQL dialect rules come from 4a016575 (#556). Section 6 comes from one reading of each repository at the release named under *Scope*;
-> for this repository, only the statements that later releases changed were updated since, up to 20.0.0: the rest was not read again;
+> for this repository, only the statements that later releases changed were updated since, up to 21.0.0: the rest was not read again;
 > statements marked *(to confirm)* are the least certain. Nothing here was
 > checked by running code.
 
@@ -35,7 +35,7 @@ QWED does **not** promise:
 
 | Component | Repository | Version read | Runs where |
 |---|---|---|---|
-| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | `main` 4183871a, updated for the changes up to 20.0.0 | Operator's server; integrator's process |
+| Core server, engines, SDKs (Python, TS, Go, Rust), GitHub Action | qwed-verification (this repository) | `main` 4183871a, updated for the changes up to 21.0.0 | Operator's server; integrator's process |
 | MCP server | `qwed-mcp` | 0.3.0 | User's machine, beside an MCP client |
 | Agent-to-agent gateway | `qwed-a2a` | 0.3.0 | Operator's server or in-process |
 | Commerce checkout guards | `qwed-ucp` | 0.5.0 (PyPI; Express middleware on npm) | Merchant's web server |
@@ -182,12 +182,12 @@ The core's own countermeasures are listed in the
 
 | Threat | Control | Status |
 |---|---|---|
-| A client reports "verified" the server did not admit | TS, Go and Rust require `admission == ADMIT`, `VERIFIED` and a non-empty `proof_ref` (`sdk-ts/src/client.ts:680`, `sdk-go/qwed.go:278`, `sdk-rust/src/lib.rs:194`). | Held |
+| A client reports "verified" the server did not admit | TS, Go and Rust require `admission == ADMIT`, `VERIFIED` and a non-empty `proof_ref` (`sdk-ts/src/client.ts:947`, `sdk-go/qwed.go:278`, `sdk-rust/src/lib.rs:194`). | Held |
 | Forged attestation accepted | SDKs verify against JWKS or pinned keys; JWKS only over https or loopback. No SDK checks the attestation in its default verify call. | Held, but opt-in in every SDK: the caller must call the check (`verifyAttestation` in TypeScript, `VerifyAttestation` in Go, `verify_attestation` in Rust and Python) |
 | The GitHub Action's Verification Context is passed on as an admitted result | The Action has no issuer key, so its `verification_context` output is an unsigned v1.0 document, even when its `admission` is `ADMIT`. `action.yml` and the README say a consumer following the QWED Security integration contract treats it as `DENY`, and `qwed context resolve` refuses it (`attestation_required`) (#838). | Held for a consumer that follows the contract; one that trusts a resolvable `proof_ref` alone can still admit it |
 | GitHub Action passes a refused result | Fails the step on a non-admitted result unless `fail_on_findings: false`. Exception: `verify-process` is a keyword lint, not an admission gate. It always reports `UNVERIFIABLE` and `DENY`, and fails the step only when an IRAC step or milestone is missing, so a passing step there does not mean an admitted result (`action_entrypoint.py`, `action.yml`). A completed scan with findings is `VERIFIED` and `DENY` (ADR-003, #841), so `action.yml` and the README say to gate on `admission == 'ADMIT'`, never on `verdict`. | Held by default, except `verify-process`, which never admits. A workflow that sets `fail_on_findings: false` and gates on `verdict` passes a scan with findings |
 | An integration passes on an output QWED refused | With `block_on_failure=True`, the LangChain callback and the CrewAI agent raise `QWEDVerificationBlocked` for an output QWED did not verify or could not check, before the caller or the next task gets it; model streaming and tools that are not QWED tools are refused (`qwed_sdk/langchain.py`, `qwed_sdk/crewai.py`). Not gated in LangChain, which sends the callback no event for them: chunks a runnable that is not a model yields during `stream`, and a chat model's v3 event stream without token callbacks. Fixed in 18.0.0 (GHSA-fw54-g3rr-hvhm); earlier releases ignored the option | Held from 18.0.0 with `block_on_failure=True`. The gaps are listed in the CHANGELOG, among them CrewAI's event bus, a task guardrail of the caller's own, agents that are not QWED agents, and a LangChain completion served from its cache |
-| API key and queries read on the network | The Python SDK makes a client only for `https://`, or `http://` to this machine, unless `allow_insecure_http=True` (`qwed_sdk/client.py:120`, #816, 18.0.0), and sends plain http to this machine straight there, whatever proxy is set (`qwed_sdk/attestation.py:137`, #852). The TypeScript SDK does the same unless `allowInsecureHttp: true`, checks each request's URL again and follows no redirect (`sdk-ts/src/client.ts:107`, #829). The Go SDK checks each request's URL by the same rule unless `WithAllowInsecureHTTP()`, and follows no redirect (`sdk-go/transport.go:66`, #828). The Rust SDK does as the Go SDK does, unless `with_allow_insecure_http()` (`sdk-rust/src/transport.rs:57`, #830), and sends plain http to this machine straight there, whatever proxy the environment names | Held by default in TypeScript, Go and Rust from 19.0.0, and in Python too: 18.0.x checked only the URL a client was made with, and with a proxy set for plain http sent requests for this machine to it (the opt-in allows `http://` to another machine for requests, never another scheme and never the key fetch: such a client verifies attestations only with pinned keys). Open in TypeScript where Node is told to use `HTTP_PROXY` (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`) and `NO_PROXY` does not name this machine: requests to this machine then go to that proxy (#856) |
+| API key and queries read on the network | The Python SDK makes a client only for `https://`, or `http://` to this machine, unless `allow_insecure_http=True` (`qwed_sdk/client.py:120`, #816, 18.0.0), and sends plain http to this machine straight there, whatever proxy is set (`qwed_sdk/attestation.py:137`, #852). The TypeScript SDK does the same unless `allowInsecureHttp: true`, checks each request's URL again and follows no redirect (`sdk-ts/src/client.ts:374`, #829); on Node it sends plain http to this machine with `node:http`, not `fetch`, so no proxy Node is told to use sees it (`sdk-ts/src/client.ts:119`, #856). The Go SDK checks each request's URL by the same rule unless `WithAllowInsecureHTTP()`, and follows no redirect (`sdk-go/transport.go:66`, #828). The Rust SDK does as the Go SDK does, unless `with_allow_insecure_http()` (`sdk-rust/src/transport.rs:57`, #830), and sends plain http to this machine straight there, whatever proxy the environment names | Held by default in TypeScript, Go and Rust from 19.0.0, and in Python too: 18.0.x checked only the URL a client was made with, and with a proxy set for plain http sent requests for this machine to it (the opt-in allows `http://` to another machine for requests, never another scheme and never the key fetch: such a client verifies attestations only with pinned keys). TypeScript up to 21.0.0, where Node was told to use `HTTP_PROXY` (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`) and `NO_PROXY` did not name this machine, sent requests to this machine to that proxy (#856) |
 | QWEDLocal | Maths and logic never return `verified`, and a check that passes `engine_timeout` is `UNKNOWN`, neither consistent nor inconsistent (#716); code goes through `CodeVerifier` and `admission_decision`; cache answers only the exact stored text | Held |
 
 ### 6.3 qwed-mcp
@@ -274,7 +274,7 @@ The core's own countermeasures are listed in the
    `fail_on_findings: false`, the SDKs' options that allow plain
    http, such as Python's `allow_insecure_http=True`).
 5. Pin package versions and container digests; the supported core line is
-   20.0.x only ([SECURITY.md](../SECURITY.md)).
+   21.0.x only ([SECURITY.md](../SECURITY.md)).
 6. Decide retention for the verification log: it holds query text.
 7. Name the `dialect` your database speaks on every `/verify/sql` request and
    batch SQL item: the same query text can mean something else in another
