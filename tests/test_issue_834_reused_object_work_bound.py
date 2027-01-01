@@ -335,3 +335,38 @@ def test_ucp_transaction_reused_and_cyclic_inputs():
     res_small = verifier.verify_ucp_transaction(tx_small)
     assert res_small.status is DiagnosticStatus.VERIFIED
     assert res_small.developer_fields["is_valid"] is True
+
+
+@pytest.mark.serial
+def test_nested_reused_frozenset_is_blocked_quickly():
+    node: frozenset = frozenset({0})
+    for _ in range(16):
+        node = frozenset({(0, node), (1, node)})
+
+    started = time.monotonic_ns()
+    result = SchemaVerifier().verify(node, {"type": "array"})
+    elapsed_ns = time.monotonic_ns() - started
+
+    _assert_work_limit_blocked(result)
+    assert elapsed_ns < _ONE_SECOND_NS
+
+    # Also cover Greptile's shared-frozenset pattern and cross-container sharing
+    # between outer structure and set members.
+    shared_set: frozenset = frozenset()
+    for _ in range(20):
+        shared_set = frozenset({shared_set, (shared_set,)})
+    started = time.monotonic_ns()
+    res_shared = SchemaVerifier().verify(shared_set, {"type": "array"})
+    elapsed_ns = time.monotonic_ns() - started
+    _assert_work_limit_blocked(res_shared)
+    assert elapsed_ns < _ONE_SECOND_NS
+
+    # Small reused tuple shared between outer dict and set stays VERIFIED.
+    shared_tuple = (1, 2)
+    res_small = SchemaVerifier().verify(
+        {"a": shared_tuple, "b": {shared_tuple}},
+        {"type": "object"},
+    )
+    assert res_small.status is DiagnosticStatus.VERIFIED
+    assert res_small.developer_fields["is_valid"] is True
+

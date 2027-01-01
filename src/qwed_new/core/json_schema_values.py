@@ -21,7 +21,7 @@ from decimal import Decimal
 from fractions import Fraction
 from ipaddress import IPv6Address
 from math import isfinite
-from typing import Any, Callable, Dict, Hashable, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Hashable, Iterable, List, Mapping, Optional, Set, Tuple
 
 # From here up a float's JSON text and its binary value can be different whole
 # numbers (1e23 is 99999999999999991611392 in binary).
@@ -136,18 +136,28 @@ def _copy_if_plain(value: Any) -> Optional[Tuple[Any, bool]]:
     return root_copy, reused
 
 
-def as_json_with_reuse(value: Any) -> Tuple[Any, bool]:
+def as_json_with_reuse(
+    value: Any,
+    *,
+    check_reused: Optional[Callable[[Any], None]] = None,
+) -> Tuple[Any, bool]:
     """Like ``as_json``, returning ``(copy, reused)`` where ``reused`` is True
     when any container in *value* was reached more than once (a DAG or a
-    cycle)."""
+    cycle).
+
+    When *check_reused* is provided and a set/frozenset is converted after
+    reuse has been observed, *check_reused* is called on the converted member
+    list before ``repr`` sorting so nested shared frozensets cannot expand
+    exponentially during sorting.
+    """
     plain = _copy_if_plain(value)
     if plain is not None:
         return plain
     copies: Dict[int, Tuple[Any, Any]] = {}
-    pending: List[Tuple[Any, Any]] = []
+    filled: Set[int] = set()
     reused = False
 
-    def copy(part: Any) -> Any:
+    def copy(part: Any, pending: List[Tuple[Any, Any]]) -> Any:
         nonlocal reused
         if type(part) in _PLAIN_SCALARS:
             return part
@@ -162,18 +172,42 @@ def as_json_with_reuse(value: Any) -> Tuple[Any, bool]:
             pending.append(entry)
         else:
             reused = True
+            if pid not in filled:
+                pending.append(entry)
         return entry[1]
 
-    result = copy(value)
-    while pending:
-        source, target = pending.pop()
-        if isinstance(source, dict):
-            _copy_object(source, target, copy)
-        else:
-            parts, parts_reused = _array_parts(source, copy)
-            if parts_reused:
-                reused = True
-            target.extend(parts)
+    def drain(pending: List[Tuple[Any, Any]]) -> None:
+        while pending:
+            source, target = pending.pop()
+            sid = id(source)
+            if sid in filled:
+                continue
+            filled.add(sid)
+            if isinstance(source, dict):
+                _copy_object(source, target, lambda part: copy(part, pending))
+            else:
+                target.extend(_array_parts(source, pending))
+
+    def _array_parts(source: Any, pending: List[Tuple[Any, Any]]) -> List[Any]:
+        base = next(base for base in (list, tuple, set, frozenset) if isinstance(source, base))
+        if base not in _SETS:
+            return [copy(part, pending) for part in base.__iter__(source)]
+        # Sorted by the plain members: the repr of a frozenset is in the order of
+        # this process. Share `copies`/`reused` across members and with the outer
+        # walk so reused tuples/frozensets are detected and not re-expanded.
+        converted = []
+        for part in base.__iter__(source):
+            local_pending: List[Tuple[Any, Any]] = []
+            part_copy = copy(part, local_pending)
+            drain(local_pending)
+            converted.append(part_copy)
+        if reused and check_reused is not None:
+            check_reused(converted)
+        return sorted(converted, key=repr)
+
+    top_pending: List[Tuple[Any, Any]] = []
+    result = copy(value, top_pending)
+    drain(top_pending)
     return result, reused
 
 
@@ -204,23 +238,6 @@ def _copy_object(source: Any, target: Dict[str, Any], copy: Callable[[Any], Any]
         target[str.__str__(name)] = copy(part)  # TypeError for no string
     if len(target) != dict.__len__(source):
         raise TypeError("two names in an object are the same text")
-
-
-def _array_parts(source: Any, copy: Callable[[Any], Any]) -> Tuple[List[Any], bool]:
-    """The copied parts of a list, tuple or set, in the evidence's order."""
-    base = next(base for base in (list, tuple, set, frozenset) if isinstance(source, base))
-    if base not in _SETS:
-        return [copy(part) for part in base.__iter__(source)], False
-    # Sorted by the plain members: the repr of a frozenset is in the order of
-    # this process.
-    converted = []
-    reused = False
-    for part in base.__iter__(source):
-        part_copy, part_reused = as_json_with_reuse(part)
-        if part_reused:
-            reused = True
-        converted.append(part_copy)
-    return sorted(converted, key=repr), reused
 
 
 def json_equal(left: Any, right: Any) -> bool:

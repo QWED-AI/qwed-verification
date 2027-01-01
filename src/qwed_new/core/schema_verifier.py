@@ -104,14 +104,20 @@ def _expanded_size(value: Any, limit: int) -> int:
     return memo.get(id(value), 1)
 
 
-def _normalize_bounded(value: Any) -> Any:
-    """Normalize *value* to plain JSON values and bound expanded size only
-    when a container is reused."""
-    copied, reused = as_json_with_reuse(value)
-    if reused and _expanded_size(copied, _MAX_REUSED_NODES) > _MAX_REUSED_NODES:
+def _check_reused_size(value: Any) -> None:
+    """Raise ``WorkLimitExceeded`` if *value* expands past ``_MAX_REUSED_NODES``."""
+    if _expanded_size(value, _MAX_REUSED_NODES) > _MAX_REUSED_NODES:
         raise WorkLimitExceeded(
             f"reused structure exceeds maximum of {_MAX_REUSED_NODES} expanded nodes"
         )
+
+
+def _normalize_bounded(value: Any) -> Any:
+    """Normalize *value* to plain JSON values and bound expanded size only
+    when a container is reused."""
+    copied, reused = as_json_with_reuse(value, check_reused=_check_reused_size)
+    if reused:
+        _check_reused_size(copied)
     return copied
 
 
