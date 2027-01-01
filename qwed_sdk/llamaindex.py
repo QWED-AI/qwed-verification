@@ -173,14 +173,9 @@ class QWEDQueryEngine:
     
     def _contains_math(self, text: str) -> bool:
         """Check if text contains mathematical expressions."""
-        patterns = [
-            r'\d+\s*[+\-*/]\s*\d+',
-            r'=\s*\d+',
-            r'\d+%',
-            r'result is \d+',
-            r'equals? \d+',
-        ]
-        return any(re.search(p, text, re.IGNORECASE) for p in patterns)
+        from ._math_detection import contains_math
+
+        return contains_math(text)
     
     def _is_factual(self, query: str) -> bool:
         """Check if query is asking for facts."""

@@ -13,7 +13,6 @@ Usage:
 
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass
-import re
 
 # Import QWED client
 try:
@@ -94,8 +93,9 @@ class QWEDQueryEngine:
         """
         try:
             # 1. Math Verification
+            math_result = None
             if self.verify_math and self._contains_math(response):
-                return _verification(self.client.verify_math(response))
+                math_result = _verification(self.client.verify_math(response))
 
             # 2. Fact Guard (RAG Verification)
             if self.verify_facts and source_nodes:
@@ -104,7 +104,13 @@ class QWEDQueryEngine:
 
                 # Check if response is supported by context
                 # "Fact Guard" (TF-IDF + NLI)
-                return _verification(self.client.verify_fact(claim=response, context=context_text))
+                fact_result = _verification(self.client.verify_fact(claim=response, context=context_text))
+                if math_result is not None and not math_result["verified"]:
+                    return math_result
+                return fact_result
+
+            if math_result is not None:
+                return math_result
 
             return {"verified": False, "status": "UNVERIFIABLE (no QWED engine checked the response)"}
 
@@ -112,8 +118,9 @@ class QWEDQueryEngine:
             return {"verified": False, "status": f"ERROR: {str(e)}"}
     
     def _contains_math(self, text: str) -> bool:
-        """Simple heuristic to check if text contains math."""
-        # Detect digits and math operators
-        return bool(re.search(r'\d', text) and re.search(r'[+\-*/=]', text))
+        """Check if text contains mathematical expressions."""
+        from .._math_detection import contains_math
+
+        return contains_math(text)
 
 __all__ = ["QWEDQueryEngine", "VerifiedResponse"]
