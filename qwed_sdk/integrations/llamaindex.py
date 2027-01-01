@@ -98,16 +98,16 @@ class QWEDQueryEngine:
                 math_result = _verification(self.client.verify_math(response))
 
             # 2. Fact Guard (RAG Verification)
+            if math_result is not None and not math_result["verified"]:
+                return math_result
+
             if self.verify_facts and source_nodes:
                 # Extract context from nodes
                 context_text = "\n".join([n.node.get_content() for n in source_nodes])
 
                 # Check if response is supported by context
                 # "Fact Guard" (TF-IDF + NLI)
-                fact_result = _verification(self.client.verify_fact(claim=response, context=context_text))
-                if math_result is not None and not math_result["verified"]:
-                    return math_result
-                return fact_result
+                return _verification(self.client.verify_fact(claim=response, context=context_text))
 
             if math_result is not None:
                 return math_result

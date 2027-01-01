@@ -33,6 +33,19 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **SDK integrations: share one math detector across LangChain and LlamaIndex
+  without matching ordinary words or dates (#626).** `qwed_sdk.langchain`,
+  `qwed_sdk.llamaindex`, and `qwed_sdk.integrations.llamaindex` now delegate
+  math detection to `qwed_sdk._math_detection.contains_math`, matching
+  `sqrt`/`sin`/`cos`/`tan` only as calls (`name(`), stripping only valid
+  same-separator calendar dates (including ISO timestamps and year-last dates)
+  while preserving signed and bracketed arithmetic and avoiding quadratic regex
+  backtracking on long digit or whitespace runs. In
+  `qwed_sdk.integrations.llamaindex`, `verify_fact` now runs when
+  `verify_facts` is enabled and `source_nodes` are present even after math
+  passes, while a math refusal returns immediately before `verify_fact` is
+  called. Contributed by @volkan-creator.
+  - Regression tests: `tests/test_issue_626_math_detector.py`.
 - **Agent tools: a permission's daily limit now holds on the tool-call route
   (#804).** `max_uses_per_day` was never reached there: the count looked for
   the permission's name inside activity types the route never writes, so it
