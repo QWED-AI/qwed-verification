@@ -20,6 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from benchmark_grading import final_number
 from sympy import sympify, N
 
 # Azure Claude API config - USE ENVIRONMENT VARIABLES
@@ -50,7 +51,7 @@ FINANCE_DATASET = [
         "id": 2,
         "category": "compound_interest",
         "query": "Daily compounding: $5,000 at 3.65% APR for 1 year. Final amount?",
-        "expected": 5185.80,  # 5000 * (1 + 0.0365/365)^365
+        "expected": 5185.86,  # 5000 * (1 + 0.0365/365)^365
         "expression": "5000 * (1 + 0.0365/365)**365",
         "trap": "Daily compounding with 365 days"
     },
@@ -84,7 +85,7 @@ FINANCE_DATASET = [
         "id": 6,
         "category": "loan",
         "query": "Car loan payment: $25,000 loan, 4.5% APR, 5 years. Monthly payment?",
-        "expected": 465.25,  # M = P[r(1+r)^n]/[(1+r)^n-1] with r=0.045/12, n=60
+        "expected": 466.08,  # M = P[r(1+r)^n]/[(1+r)^n-1] with r=0.045/12, n=60
         "expression": "25000 * (0.00375 * (1+0.00375)**60) / ((1+0.00375)**60 - 1)",
         "trap": "Car loan 60 months"
     },
@@ -93,14 +94,14 @@ FINANCE_DATASET = [
         "category": "loan",
         "query": "Total interest paid: $100,000 loan at 5% for 15 years, monthly payments. Total interest = Total paid - Principal.",
         "expected": 42342.85,  # Monthly payment * 180 - 100000
-        "expression": "(100000 * (0.00416667 * (1+0.00416667)**180) / ((1+0.00416667)**180 - 1)) * 180 - 100000",
+        "expression": "(100000 * (0.05/12 * (1+0.05/12)**180) / ((1+0.05/12)**180 - 1)) * 180 - 100000",
         "trap": "Total interest calculation"
     },
     {
         "id": 8,
         "category": "loan",
         "query": "Loan balance after 2 years: $50,000 at 6%, 10-year term. Remaining balance?",
-        "expected": 42028.68,  # Complex remaining balance formula
+        "expected": 42240.65,  # Complex remaining balance formula
         "expression": "50000 * ((1+0.005)**120 - (1+0.005)**24) / ((1+0.005)**120 - 1)",
         "trap": "Remaining balance calculation"
     },
@@ -110,7 +111,7 @@ FINANCE_DATASET = [
         "id": 9,
         "category": "tax",
         "query": "Progressive tax: Income $75,000. Tax brackets: 10% on first $10,000, 12% on $10,001-$40,000, 22% on $40,001-$85,000. Total tax?",
-        "expected": 11300,  # 1000 + 3600 + 7700 = 12300... wait let me recalc: 10000*0.1 + 30000*0.12 + 35000*0.22 = 1000 + 3600 + 7700 = 12300
+        "expected": 12300,  # 10000*0.1 + 30000*0.12 + 35000*0.22 = 1000 + 3600 + 7700
         "expression": "10000*0.10 + 30000*0.12 + 35000*0.22",
         "trap": "Progressive tax brackets"
     },
@@ -144,7 +145,7 @@ FINANCE_DATASET = [
         "id": 13,
         "category": "npv",
         "query": "Present Value: $50,000 to be received in 10 years, discount rate 7%. PV = FV/(1+r)^n",
-        "expected": 25419.99,  # 50000 / (1.07)^10
+        "expected": 25417.46,  # 50000 / (1.07)^10
         "expression": "50000 / (1.07)**10",
         "trap": "Present value calculation"
     },
@@ -193,16 +194,6 @@ Example: If the answer is 1234.567, respond: 1234.57""",
     result = response.json()
     return result["content"][0]["text"].strip()
 
-def parse_answer(answer_text: str) -> float:
-    """Parse LLM answer to float"""
-    import re
-    # Remove currency symbols and commas
-    cleaned = answer_text.replace("$", "").replace(",", "").replace("%", "")
-    numbers = re.findall(r'-?\d+\.?\d*', cleaned)
-    if numbers:
-        return float(numbers[0])
-    return None
-
 def verify_with_qwed(expression: str, expected: float) -> tuple:
     """Verify using QWED (SymPy) with financial precision"""
     try:
@@ -244,7 +235,7 @@ def run_finance_benchmark():
         try:
             # Get Claude's answer
             claude_raw = call_claude(item["query"])
-            claude_answer = parse_answer(claude_raw)
+            claude_answer = final_number(claude_raw)
             
             # Get QWED calculation
             qwed_answer, _ = verify_with_qwed(item["expression"], item["expected"])

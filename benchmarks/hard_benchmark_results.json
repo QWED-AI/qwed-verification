@@ -2,12 +2,12 @@
   "timestamp": "2025-12-22 18:45:09",
   "model": "claude-opus-4-5",
   "dataset_size": 40,
-  "claude_accuracy": "80.0%",
+  "claude_accuracy": "92.5%",
   "results": {
     "by_domain": {
       "chain": {
-        "correct": 7,
-        "wrong": 3
+        "correct": 10,
+        "wrong": 0
       },
       "contradiction": {
         "correct": 6,
@@ -18,12 +18,12 @@
         "wrong": 0
       },
       "temporal": {
-        "correct": 5,
-        "wrong": 1
+        "correct": 6,
+        "wrong": 0
       },
       "edge": {
-        "correct": 6,
-        "wrong": 2
+        "correct": 7,
+        "wrong": 1
       }
     },
     "details": [
@@ -49,7 +49,7 @@
         "trap": "Stats chain",
         "claude": "mean m = (2+4+6)/3 = 4\n\n(2-4)\u00b2 = 4\n(4-4)\u00b2 = 0\n(6-4)\u00b2 = 4\n\nsum = 4 + 0 + 4 = 8\n\nvariance = 8/3\n\n8/3",
         "expected": "2.67",
-        "correct": false
+        "correct": true
       },
       {
         "id": 4,
@@ -57,7 +57,7 @@
         "trap": "Round-trip conversion",
         "claude": "f=212\nc=100",
         "expected": "100",
-        "correct": false
+        "correct": true
       },
       {
         "id": 5,
@@ -89,7 +89,7 @@
         "trap": "Simple interest chain",
         "claude": "$1500, then $11500",
         "expected": "11500",
-        "correct": false
+        "correct": true
       },
       {
         "id": 9,
@@ -254,10 +254,10 @@
       {
         "id": 29,
         "domain": "temporal",
-        "trap": "Dec:31+Jan:31+Feb:28=90 exactly",
+        "trap": "Feb 28 is 89 days after Dec 1",
         "claude": "covered",
-        "expected": "expired",
-        "correct": false
+        "expected": "covered",
+        "correct": true
       },
       {
         "id": 30,
@@ -345,7 +345,7 @@
         "trap": "Complement probability",
         "claude": "5%",
         "expected": "0.05",
-        "correct": false
+        "correct": true
       }
     ]
   }

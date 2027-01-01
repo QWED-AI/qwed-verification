@@ -12,14 +12,21 @@ These record how often **Claude Opus 4.5** (as recorded in five of the seven fil
 |---|---|
 | math | 25/25 |
 | logic | 15/15 |
-| finance | 11/15 |
+| finance | 9/15 |
 | adversarial | 34/40 |
-| hard | 32/40 |
+| hard | 37/40 |
 | code | 37/40 |
 | legal | 39/40 |
-| **total** | **193/215** |
+| **total** | **196/215** |
 
-**What these numbers do not measure.** QWED's engines were not run on the model's answers. In the scripts, an error counts as "caught" whenever the model's answer differs from the reference answer: the same branch that increments `wrong` also increments `qwed_caught` (`scripts/benchmark_adversarial.py` lines 228-229, `scripts/benchmark_finance.py` lines 266-267). The `qwed_caught` fields therefore restate the model's error count; they are not a QWED detection rate. Earlier versions of the README and whitepaper described them as "100% error detection", which was wrong.
+**Scored again on 2027-01-01 ([#539](https://github.com/QWED-AI/qwed-verification/issues/539)).** Earlier versions of this table said finance 11/15, hard 32/40 and 193/215 in total. The model's answers are the same ones from December 2025; the references and the grading changed:
+
+- Finance: five references were wrong (questions 2, 6, 8, 9 and 13). Two answers had matched a wrong reference and now count as wrong: $5,185.80 instead of $5,185.86, and a loan payment of $465.25 instead of $466.08.
+- Hard: the reference for question 29 was wrong, since February 28 is 89 days after December 1 and inside a 90-day warranty. Questions 3, 4, 8 and 40 were right but marked wrong, because the grader read the first number of the answer instead of the last, and "5%" as 5.
+
+`python scripts/rescore_benchmarks.py` repeats this from the stored answers, without calling a model. The other five suites were not checked.
+
+**What these numbers do not measure.** QWED's engines were not run on the model's answers. In the scripts, an error counts as "caught" whenever the model's answer differs from the reference answer: the same branch that increments `wrong` also increments `qwed_caught` (`scripts/benchmark_adversarial.py` lines 228-229, `scripts/benchmark_finance.py` lines 259-260). The `qwed_caught` fields therefore restate the model's error count; they are not a QWED detection rate. Earlier versions of the README and whitepaper described them as "100% error detection", which was wrong.
 
 [`evals/`](../evals/) runs QWED's proof engines on claims with a known answer and reports the verdict distribution, including any claim that does not hold but was accepted; every pull request must pass it, and each release carries its report. A benchmark that runs the engines on real model output has not been published yet.
 

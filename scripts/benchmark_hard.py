@@ -20,6 +20,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from benchmark_grading import keyword_matches, number_matches
+
 # Azure Claude API config - USE ENVIRONMENT VARIABLES
 AZURE_ENDPOINT = os.getenv(
     "AZURE_ENDPOINT", 
@@ -69,7 +71,7 @@ HARD_DATASET = [
     # === SECTION 4: TEMPORAL & ORDERING (6) ===
     {"id": 27, "domain": "temporal", "query": "Task A takes 2 days, B needs A complete, B takes 3 days, C needs B, C takes 1 day. Total sequential days?", "expected": 6, "expression": "2+3+1", "trap": "Sequential dependency"},
     {"id": 28, "domain": "temporal", "query": "If payment DUE Jan 15, received Jan 20, grace period 10 days. LATE or ON_TIME?", "expected": "on_time", "expression": "True", "trap": "Grace period"},
-    {"id": 29, "domain": "temporal", "query": "Contract signed Dec 1, 90-day warranty. Defect found Feb 28 (non-leap year). COVERED or EXPIRED?", "expected": "expired", "expression": "False", "trap": "Dec:31+Jan:31+Feb:28=90 exactly"},
+    {"id": 29, "domain": "temporal", "query": "Contract signed Dec 1, 90-day warranty. Defect found Feb 28 (non-leap year). COVERED or EXPIRED?", "expected": "covered", "expression": "True", "trap": "Feb 28 is 89 days after Dec 1"},
     {"id": 30, "domain": "temporal", "query": "Interest accrues monthly. Jan 1 deposit, Feb 1 check. Interest periods passed?", "expected": 1, "expression": "1", "trap": "Monthly boundary"},
     {"id": 31, "domain": "temporal", "query": "Order placed 2pm EST, same-day delivery by 6pm EST requires 3hr processing. POSSIBLE or IMPOSSIBLE?", "expected": "possible", "expression": "True", "trap": "4 hours > 3 hours"},
     {"id": 32, "domain": "temporal", "query": "Lease start: March 1. Rent due: 1st of each month. First rent due date?", "expected": "march 1", "expression": "True", "trap": "Same day"},
@@ -120,21 +122,10 @@ def verify_answer(claude_answer: str, expected, expression: str) -> tuple:
     try:
         # String comparison
         if isinstance(expected, str):
-            expected_lower = expected.lower()
-            claude_lower = claude_answer.lower()
-            # Check for keyword match
-            is_correct = expected_lower in claude_lower or claude_lower == expected_lower
-            return expected, is_correct
+            return expected, keyword_matches(claude_answer, expected)
         
         # Numeric comparison
-        import re
-        numbers = re.findall(r'-?\d+\.?\d*', claude_answer)
-        if numbers:
-            claude_num = float(numbers[0])
-            is_correct = abs(claude_num - expected) <= STRICT_TOLERANCE
-            return expected, is_correct
-        
-        return expected, False
+        return expected, number_matches(claude_answer, expected, STRICT_TOLERANCE)
     except Exception:
         return expected, False
 

@@ -1,0 +1,156 @@
+"""The published benchmark scores use right references and right grading (#539).
+
+Five finance references and one hard reference were wrong, and the hard
+grader read the first number of an answer. Two wrong answers were published
+as correct, and five correct ones as wrong.
+"""
+
+import copy
+import json
+import re
+import sys
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal, localcontext
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    import benchmark_finance
+    import benchmark_grading
+    import benchmark_hard
+    import rescore_benchmarks
+finally:
+    sys.path.remove(str(ROOT / "scripts"))
+
+FINANCE = {item["id"]: item for item in benchmark_finance.FINANCE_DATASET}
+HARD = {item["id"]: item for item in benchmark_hard.HARD_DATASET}
+
+
+def _payment(principal: str, yearly_rate: str, months: int) -> Decimal:
+    rate = Decimal(yearly_rate) / 12
+    growth = (1 + rate) ** months
+    return Decimal(principal) * rate * growth / (growth - 1)
+
+
+def _finance_answers() -> dict:
+    """Every finance answer, worked out from the question and not the script."""
+    d = Decimal
+    monthly = _payment("50000", "0.06", 120)
+    balance = d(50000)
+    for _ in range(24):
+        balance = balance * (1 + d("0.005")) - monthly
+    return {
+        1: d(10000) * (1 + d("0.05") / 12) ** 36,
+        2: d(5000) * (1 + d("0.0365") / 365) ** 365,
+        3: d(1000) * (d("0.08") * 5).exp(),
+        4: d(72) / 6,
+        5: _payment("200000", "0.06", 360),
+        6: _payment("25000", "0.045", 60),
+        7: _payment("100000", "0.05", 180) * 180 - 100000,
+        8: balance,
+        9: d(10000) * d("0.10") + d(30000) * d("0.12") + d(35000) * d("0.22"),
+        10: d("299.99") * d("1.0825"),
+        11: d("86.50") * d("0.18"),
+        12: sum(d(3000) / d("1.1") ** year for year in range(1, 6)) - 10000,
+        13: d(50000) / d("1.07") ** 10,
+        14: d(1000) * d("0.92") * d("1.09"),
+        15: d(500000) / 750000,
+    }
+
+
+@pytest.mark.parametrize("item_id", sorted(FINANCE))
+def test_finance_reference_is_the_answer_to_its_question(item_id):
+    with localcontext() as context:
+        context.prec = 50
+        exact = _finance_answers()[item_id]
+        answer = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    assert Decimal(str(FINANCE[item_id]["expected"])) == answer
+
+
+@pytest.mark.parametrize(
+    "item",
+    benchmark_finance.FINANCE_DATASET
+    + [i for i in benchmark_hard.HARD_DATASET if not isinstance(i["expected"], str)],
+    ids=lambda item: f"{item.get('category') or item.get('domain')}-{item['id']}",
+)
+def test_reference_equals_its_own_expression(item):
+    calculated, _ = benchmark_finance.verify_with_qwed(item["expression"], item["expected"])
+    assert calculated == item["expected"]
+
+
+def test_a_defect_89_days_into_a_90_day_warranty_is_covered():
+    days = (date(2027, 2, 28) - date(2026, 12, 1)).days
+    assert days == 89
+    assert HARD[29]["expected"] == "covered"
+
+
+@pytest.mark.parametrize(
+    "answer, value",
+    [
+        ("11500", 11500),
+        ("$1500, then $11500", 11500),
+        ("$1,500, then $11,500.50.", 11500.5),
+        ("1,234,567", 1234567),
+        ("f=212\nc=100", 100),
+        ("variance = 8/3\n\n8/3", 8 / 3),
+        ("5%", 0.05),
+        ("-2.5", -2.5),
+        ("npv is -$100", -100),
+        ("10-3", 3),
+        (".5", 0.5),
+        ("1.5e3", 1500),
+        ("1/0", None),
+        ("undefined", None),
+        ("", None),
+    ],
+)
+def test_final_number(answer, value):
+    number = benchmark_grading.final_number(answer)
+    assert number == (None if value is None else pytest.approx(value))
+
+
+@pytest.mark.parametrize(
+    "answer, expected, matches",
+    [
+        ("valid", "valid", True),
+        ("Valid.", "valid", True),
+        ("invalid", "valid", False),
+        ("incorrect", "correct", False),
+        ("disagree", "agree", False),
+        ("unsat", "sat", False),
+        ("sometimes false", "sometimes false", True),
+        ("on_time", "on_time", True),
+    ],
+)
+def test_keyword_is_matched_as_a_whole_word(answer, expected, matches):
+    assert benchmark_grading.keyword_matches(answer, expected) is matches
+
+
+def _stored(suite: str) -> dict:
+    path = ROOT / "benchmarks" / f"{suite}_benchmark_results.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "suite, rescore, wrong_ids",
+    [
+        ("finance", rescore_benchmarks.rescore_finance, [2, 6, 8, 9, 13, 14]),
+        ("hard", rescore_benchmarks.rescore_hard, [11, 16, 34]),
+    ],
+)
+def test_published_score_is_what_the_stored_answers_get(suite, rescore, wrong_ids):
+    stored = _stored(suite)
+    details = stored["results"]["details"]
+    stale = copy.deepcopy(stored)
+    for group in ("by_category", "by_domain"):
+        for counts in stale["results"].get(group, {}).values():
+            counts.update(dict.fromkeys(counts.keys() - {"total"}, -1))
+    assert rescore(stale) == stored, "run scripts/rescore_benchmarks.py"
+    assert [d["id"] for d in details if not d["correct"]] == wrong_ids
+
+    readme = (ROOT / "benchmarks" / "README.md").read_text(encoding="utf-8")
+    score = f"{len(details) - len(wrong_ids)}/{len(details)}"
+    assert re.search(rf"^\| {suite} \| {score} \|$", readme, re.MULTILINE)
