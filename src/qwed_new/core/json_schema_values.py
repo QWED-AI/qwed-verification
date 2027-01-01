@@ -84,38 +84,24 @@ def _kind(value: Any) -> str:
     raise TypeError(f"not a JSON value: {type(value).__name__}")
 
 
-def _copy_if_plain(
-    value: Any,
-    max_nodes: Optional[int] = None,
-) -> Optional[Tuple[Any, bool]]:
+def _copy_if_plain(value: Any) -> Optional[Tuple[Any, bool]]:
     """Return ``(copy, reused)`` if *value* is made of plain dicts with string
     names, lists, strings, numbers, booleans and None, as parsed JSON is.
-
     ``reused`` is True when any container was reached more than once (a DAG or
-    a cycle). Returns None if there is anything else in it (including a
-    subclass of those), or if *max_nodes* is given and *value* exceeds it so
-    the caller can classify cycles vs work limits without copying wide inputs.
-    """
+    a cycle). None if there is anything else in it, also a subclass of those."""
     if type(value) in _PLAIN_SCALARS:
         return value, False
-    t = type(value)
-    if t not in _PLAIN_CONTAINERS:
-        return None
-    if max_nodes is not None and len(value) >= max_nodes:
+    if type(value) not in _PLAIN_CONTAINERS:
         return None
     root_copy = value.copy()
     copies: Dict[int, Any] = {id(value): root_copy}
     originals = [value]  # so that no id is used again
     pending: List[Any] = [root_copy]
     reused = False
-    nodes = 1
     for node in pending:  # which grows as containers are found
         if type(node) is dict:
             for place, part in node.items():
                 if type(place) is not str:
-                    return None
-                nodes += 1
-                if max_nodes is not None and nodes > max_nodes:
                     return None
                 if type(part) in _PLAIN_SCALARS:
                     continue
@@ -124,8 +110,6 @@ def _copy_if_plain(
                 pid = id(part)
                 copied = copies.get(pid)
                 if copied is None:
-                    if max_nodes is not None and len(part) > max_nodes - nodes:
-                        return None
                     copied = part.copy()
                     copies[pid] = copied
                     originals.append(part)
@@ -135,9 +119,6 @@ def _copy_if_plain(
                 node[place] = copied
         else:
             for place, part in enumerate(node):
-                nodes += 1
-                if max_nodes is not None and nodes > max_nodes:
-                    return None
                 if type(part) in _PLAIN_SCALARS:
                     continue
                 if type(part) not in _PLAIN_CONTAINERS:
@@ -145,8 +126,6 @@ def _copy_if_plain(
                 pid = id(part)
                 copied = copies.get(pid)
                 if copied is None:
-                    if max_nodes is not None and len(part) > max_nodes - nodes:
-                        return None
                     copied = part.copy()
                     copies[pid] = copied
                     originals.append(part)
@@ -155,6 +134,47 @@ def _copy_if_plain(
                     reused = True
                 node[place] = copied
     return root_copy, reused
+
+
+def as_json_with_reuse(value: Any) -> Tuple[Any, bool]:
+    """Like ``as_json``, returning ``(copy, reused)`` where ``reused`` is True
+    when any container in *value* was reached more than once (a DAG or a
+    cycle)."""
+    plain = _copy_if_plain(value)
+    if plain is not None:
+        return plain
+    copies: Dict[int, Tuple[Any, Any]] = {}
+    pending: List[Tuple[Any, Any]] = []
+    reused = False
+
+    def copy(part: Any) -> Any:
+        nonlocal reused
+        if type(part) in _PLAIN_SCALARS:
+            return part
+        kind = _kind(part)
+        if kind not in _CONTAINERS:
+            return _plain_scalar(kind, part)
+        pid = id(part)
+        entry = copies.get(pid)
+        if entry is None:
+            entry = (part, [] if kind == "array" else {})
+            copies[pid] = entry
+            pending.append(entry)
+        else:
+            reused = True
+        return entry[1]
+
+    result = copy(value)
+    while pending:
+        source, target = pending.pop()
+        if isinstance(source, dict):
+            _copy_object(source, target, copy)
+        else:
+            parts, parts_reused = _array_parts(source, copy)
+            if parts_reused:
+                reused = True
+            target.extend(parts)
+    return result, reused
 
 
 def as_json(value: Any) -> Any:
@@ -168,36 +188,8 @@ def as_json(value: Any) -> Any:
     date, a name that is no string. A part that is used many times is copied
     once, and one that holds itself gives a copy that does; in a set, that or
     too many sets in each other raises RecursionError."""
-    plain = _copy_if_plain(value)
-    if plain is not None:
-        return plain[0]
-    return _as_json_slow(value)
-
-
-def _as_json_slow(value: Any) -> Any:
-    """Fallback normalization for tuples, sets, frozensets, and subclasses."""
-    copies: Dict[int, Tuple[Any, Any]] = {}
-    pending: List[Tuple[Any, Any]] = []
-
-    def copy(part: Any) -> Any:
-        if type(part) in _PLAIN_SCALARS:
-            return part
-        kind = _kind(part)
-        if kind not in _CONTAINERS:
-            return _plain_scalar(kind, part)
-        if id(part) not in copies:
-            copies[id(part)] = part, [] if kind == "array" else {}
-            pending.append(copies[id(part)])
-        return copies[id(part)][1]
-
-    result = copy(value)
-    while pending:
-        source, target = pending.pop()
-        if isinstance(source, dict):
-            _copy_object(source, target, copy)
-        else:
-            target.extend(_array_parts(source, copy))
-    return result
+    copy, _ = as_json_with_reuse(value)
+    return copy
 
 
 def _plain_scalar(kind: str, value: Any) -> Any:
@@ -214,14 +206,21 @@ def _copy_object(source: Any, target: Dict[str, Any], copy: Callable[[Any], Any]
         raise TypeError("two names in an object are the same text")
 
 
-def _array_parts(source: Any, copy: Callable[[Any], Any]) -> List[Any]:
+def _array_parts(source: Any, copy: Callable[[Any], Any]) -> Tuple[List[Any], bool]:
     """The copied parts of a list, tuple or set, in the evidence's order."""
     base = next(base for base in (list, tuple, set, frozenset) if isinstance(source, base))
     if base not in _SETS:
-        return [copy(part) for part in base.__iter__(source)]
+        return [copy(part) for part in base.__iter__(source)], False
     # Sorted by the plain members: the repr of a frozenset is in the order of
     # this process.
-    return sorted(map(as_json, base.__iter__(source)), key=repr)
+    converted = []
+    reused = False
+    for part in base.__iter__(source):
+        part_copy, part_reused = as_json_with_reuse(part)
+        if part_reused:
+            reused = True
+        converted.append(part_copy)
+    return sorted(converted, key=repr), reused
 
 
 def json_equal(left: Any, right: Any) -> bool:

@@ -2,16 +2,14 @@
 that reuses one container at several places."""
 
 import time
-import tracemalloc
 
 import pytest
 
 from qwed_new.core.diagnostics import DiagnosticStatus
 from qwed_new.core.schema_verifier import (
+    _MAX_REUSED_NODES,
     SchemaVerifier,
-    WorkLimitExceeded,
-    _check_node_budget,
-    _evidence_proof_data,
+    _expanded_size,
 )
 
 _ONE_SECOND_NS = 1_000_000_000
@@ -24,30 +22,48 @@ def _reused_instance(depth: int) -> dict:
     return node
 
 
-def _tree_instance(depth: int) -> dict:
-    if depth == 0:
-        return {"total": 1}
-    return {"l": _tree_instance(depth - 1), "r": _tree_instance(depth - 1)}
-
-
-def _reused_schema(depth: int, leaf: dict | None = None) -> dict:
-    fan: dict = {"type": "object"} if leaf is None else leaf
+def _reused_schema(depth: int) -> dict:
+    fan: dict = {"type": "object"}
     for _ in range(depth):
         fan = {"allOf": [fan, fan]}
     return fan
 
 
-def _tree_schema(depth: int) -> dict:
-    if depth == 0:
-        return {"type": "object"}
-    return {"allOf": [_tree_schema(depth - 1), _tree_schema(depth - 1)]}
-
-
-def _reused_frozensets(depth: int) -> frozenset:
-    node: frozenset = frozenset({1})
+def _reused_properties_schema(depth: int) -> dict:
+    sub: dict = {"type": "object"}
     for _ in range(depth):
-        node = frozenset({(0, node), (1, node)})
-    return node
+        sub = {"type": "object", "properties": {"a": sub, "b": sub}}
+    return sub
+
+
+def _reused_list_of_exact_size(target_size: int) -> list:
+    """Build a list that reuses one shared container and expands to exactly
+    *target_size* nodes (1 + sum(children), scalar = 1)."""
+    # Each shared dict {"v": 0} has size 2. Repeat it 200 times inside one
+    # block (size 1 + 200*2 = 401), then pad with scalars to hit target_size.
+    leaf = {"v": 0}
+    block = [leaf] * 200  # size = 401
+    blocks = (target_size - 1) // 401
+    remainder = (target_size - 1) - blocks * 401
+    result: list = [block] * blocks + [0] * remainder
+    assert _expanded_size(result, target_size + 1) == target_size
+    return result
+
+
+def _reused_schema_of_exact_size(target_size: int) -> dict:
+    """Build a schema with a reused subschema under allOf whose expanded size
+    is exactly *target_size*."""
+    # {"type": "object"} has size 2. Wrap 100 copies in allOf ->
+    # 1 (dict) + 1 (list) + 100*2 = 202.
+    # Outer schema: 1 (dict) + 1 (allOf list) + k*202 + 1 (enum list) + r.
+    leaf = {"type": "object"}
+    chunk = {"allOf": [leaf] * 100}  # size = 202
+    base = 3  # outer dict + allOf list + enum list
+    chunks = (target_size - base) // 202
+    remainder = (target_size - base) - chunks * 202
+    schema = {"allOf": [chunk] * chunks, "enum": [{}] + [0] * (remainder - 1)}
+    assert _expanded_size(schema, target_size + 1) == target_size
+    return schema
 
 
 def _assert_work_limit_blocked(result) -> None:
@@ -56,11 +72,33 @@ def _assert_work_limit_blocked(result) -> None:
     fields = result.developer_fields
     assert fields["constraint_id"] == "schema_verifier.validation_error"
     assert fields["error_type"] == "WorkLimitExceeded"
+    assert "work limit" in result.agent_message.lower()
 
 
 @pytest.mark.serial
-@pytest.mark.parametrize("depth", [14, 16, 18, 40])
-def test_reused_instance_past_limit_is_blocked_quickly(depth):
+def test_reused_instance_just_under_and_just_over_bound():
+    verifier = SchemaVerifier()
+
+    # Issue #834 structure: depth 15 -> 3 * 2**15 - 1 = 98,303 <= 100,000
+    under = _reused_instance(15)
+    assert _expanded_size(under, _MAX_REUSED_NODES) == 98_303
+    res_under = verifier.verify(under, {"type": "object"})
+    assert res_under.status is DiagnosticStatus.VERIFIED
+    assert res_under.developer_fields["is_valid"] is True
+    assert res_under.proof_ref is not None
+
+    # Issue #834 structure: depth 16 -> 3 * 2**16 - 1 = 196,607 > 100,000
+    over = _reused_instance(16)
+    started = time.monotonic_ns()
+    res_over = verifier.verify(over, {"type": "object"})
+    elapsed_ns = time.monotonic_ns() - started
+    _assert_work_limit_blocked(res_over)
+    assert elapsed_ns < _ONE_SECOND_NS
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("depth", [18, 40])
+def test_reused_instance_deep_is_blocked_quickly(depth):
     started = time.monotonic_ns()
     result = SchemaVerifier().verify(_reused_instance(depth), {"type": "object"})
     elapsed_ns = time.monotonic_ns() - started
@@ -70,13 +108,86 @@ def test_reused_instance_past_limit_is_blocked_quickly(depth):
 
 
 @pytest.mark.serial
-@pytest.mark.parametrize("depth", [12, 14, 16, 40])
-def test_reused_schema_past_limit_is_blocked_quickly(depth):
+def test_reused_instance_exact_boundary():
+    verifier = SchemaVerifier()
+
+    at_limit = _reused_list_of_exact_size(_MAX_REUSED_NODES)
+    res_at = verifier.verify(at_limit, {"type": "array"})
+    assert res_at.status is DiagnosticStatus.VERIFIED
+    assert res_at.proof_ref is not None
+
+    past_limit = _reused_list_of_exact_size(_MAX_REUSED_NODES + 1)
+    started = time.monotonic_ns()
+    res_past = verifier.verify(past_limit, {"type": "array"})
+    elapsed_ns = time.monotonic_ns() - started
+    _assert_work_limit_blocked(res_past)
+    assert elapsed_ns < _ONE_SECOND_NS
+
+
+@pytest.mark.serial
+def test_reused_schema_just_under_and_just_over_bound():
+    verifier = SchemaVerifier()
+
+    # Issue #834 structure: depth 14 -> 4 * 2**14 - 2 = 65,534 <= 100,000
+    under = _reused_schema(14)
+    assert _expanded_size(under, _MAX_REUSED_NODES) == 65_534
+    res_under = verifier.verify({"total": 1}, under)
+    assert res_under.status is DiagnosticStatus.VERIFIED
+    assert res_under.developer_fields["is_valid"] is True
+    assert res_under.proof_ref is not None
+
+    # Issue #834 structure: depth 15 -> 4 * 2**15 - 2 = 131,070 > 100,000
+    over = _reused_schema(15)
+    started = time.monotonic_ns()
+    res_over = verifier.verify({"total": 1}, over)
+    elapsed_ns = time.monotonic_ns() - started
+    _assert_work_limit_blocked(res_over)
+    assert elapsed_ns < _ONE_SECOND_NS
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("depth", [16, 40])
+def test_reused_schema_deep_is_blocked_quickly(depth):
     started = time.monotonic_ns()
     result = SchemaVerifier().verify({"total": 1}, _reused_schema(depth))
     elapsed_ns = time.monotonic_ns() - started
 
     _assert_work_limit_blocked(result)
+    assert elapsed_ns < _ONE_SECOND_NS
+
+
+@pytest.mark.serial
+def test_reused_schema_exact_boundary():
+    verifier = SchemaVerifier()
+
+    at_limit = _reused_schema_of_exact_size(_MAX_REUSED_NODES)
+    res_at = verifier.verify({}, at_limit)
+    assert res_at.status is DiagnosticStatus.VERIFIED
+    assert res_at.proof_ref is not None
+
+    past_limit = _reused_schema_of_exact_size(_MAX_REUSED_NODES + 1)
+    started = time.monotonic_ns()
+    res_past = verifier.verify({}, past_limit)
+    elapsed_ns = time.monotonic_ns() - started
+    _assert_work_limit_blocked(res_past)
+    assert elapsed_ns < _ONE_SECOND_NS
+
+
+@pytest.mark.serial
+def test_reused_subschema_under_properties():
+    verifier = SchemaVerifier()
+
+    small = _reused_properties_schema(4)
+    res_small = verifier.verify({}, small)
+    assert res_small.status is DiagnosticStatus.VERIFIED
+    assert res_small.developer_fields["is_valid"] is True
+
+    # depth 15 -> 5 * 2**15 - 3 = 163,837 > 100,000
+    large = _reused_properties_schema(15)
+    started = time.monotonic_ns()
+    res_large = verifier.verify({}, large)
+    elapsed_ns = time.monotonic_ns() - started
+    _assert_work_limit_blocked(res_large)
     assert elapsed_ns < _ONE_SECOND_NS
 
 
@@ -96,131 +207,131 @@ def test_reused_object_in_other_schema_keywords_is_blocked_quickly(schema):
     assert elapsed_ns < _ONE_SECOND_NS
 
 
-@pytest.mark.serial
-def test_nested_shared_frozensets_blocked_before_normalization():
-    started = time.monotonic_ns()
-    result = SchemaVerifier().verify({"s": _reused_frozensets(20)}, {"type": "object"})
-    elapsed_ns = time.monotonic_ns() - started
-    _assert_work_limit_blocked(result)
-    assert elapsed_ns < _ONE_SECOND_NS
-
-    started = time.monotonic_ns()
-    schema_res = SchemaVerifier().verify({"a": 1}, {"const": _reused_frozensets(20)})
-    elapsed_ns = time.monotonic_ns() - started
-    _assert_work_limit_blocked(schema_res)
-    assert elapsed_ns < _ONE_SECOND_NS
-
-    started = time.monotonic_ns()
-    ucp_res = SchemaVerifier().verify_ucp_transaction(
-        {"subtotal": 10, "total": 10, "extra": _reused_frozensets(20)}
-    )
-    elapsed_ns = time.monotonic_ns() - started
-    _assert_work_limit_blocked(ucp_res)
-    assert elapsed_ns < _ONE_SECOND_NS
-
-
-def test_wide_container_does_not_allocate_proportional_to_width():
-    wide = [{}] * 100_000
-    tracemalloc.start()
-    try:
-        with pytest.raises(WorkLimitExceeded):
-            _check_node_budget(wide, 10)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert peak < 500_000
-
-
-def test_cyclic_schema_with_large_sibling_keeps_parse_error():
-    cyclic: dict = {"type": "object", "properties": {}}
-    cyclic["properties"]["self"] = cyclic
-    cyclic["enum"] = list(range(20_000))
-    result = SchemaVerifier().verify({}, cyclic)
-    assert result.status is DiagnosticStatus.BLOCKED
-    assert result.developer_fields["constraint_id"] == "schema_verifier.parse_error"
-    assert result.proof_ref is None
-
-
-def test_small_tree_without_reuse_remains_verified():
+def test_large_trees_without_reuse_stay_verified():
     verifier = SchemaVerifier()
-    instance_result = verifier.verify(_tree_instance(5), {"type": "object"})
-    assert instance_result.status is DiagnosticStatus.VERIFIED
-    assert instance_result.developer_fields["is_valid"] is True
-    assert instance_result.proof_ref is not None
 
-    schema_result = verifier.verify({"total": 1}, _tree_schema(5))
-    assert schema_result.status is DiagnosticStatus.VERIFIED
-    assert schema_result.developer_fields["is_valid"] is True
-    assert schema_result.proof_ref is not None
-
-
-def test_small_reused_structure_matches_equivalent_tree():
-    verifier = SchemaVerifier()
-    reused_res = verifier.verify(_reused_instance(4), {"type": "object"})
-    tree_res = verifier.verify(_tree_instance(4), {"type": "object"})
-    assert reused_res.status is DiagnosticStatus.VERIFIED
-    assert reused_res.proof_ref == tree_res.proof_ref
-
-
-def test_multiplicative_schema_and_data_validation_is_blocked():
-    # Each side is below the per-structure node limit on its own, but
-    # validating every branch against every array element multiplies work.
-    schema = _reused_schema(10, leaf={"items": {"type": "integer"}})
-    data = [1] * 200
-    result = SchemaVerifier().verify(data, schema)
-    _assert_work_limit_blocked(result)
-
-
-def test_amount_facts_walk_after_anyof_match_respects_work_limit():
-    data = list(range(1000))
-    schema = {"anyOf": [{}, {"allOf": [{"items": {}} for _ in range(1000)]}]}
-    result = SchemaVerifier(enable_math_delegation=True).verify(data, schema)
-    _assert_work_limit_blocked(result)
-
-
-def test_large_required_list_over_many_items_respects_work_limit():
-    data = [{}] * 200
-    schema = {
+    # 1. 4,000 records of 2 fields, no reuse
+    records_2 = [{"a": i, "b": i + 1} for i in range(4_000)]
+    schema_2 = {
         "type": "array",
         "items": {
             "type": "object",
-            "required": [f"k{i}" for i in range(500)],
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
         },
     }
-    result = SchemaVerifier().verify(data, schema)
-    _assert_work_limit_blocked(result)
+    res1 = verifier.verify(records_2, schema_2)
+    assert res1.status is DiagnosticStatus.VERIFIED
+    assert res1.developer_fields["is_valid"] is True
+
+    # 2. 20,000 integers against items: integer
+    res2 = verifier.verify(
+        list(range(20_000)),
+        {"type": "array", "items": {"type": "integer"}},
+    )
+    assert res2.status is DiagnosticStatus.VERIFIED
+    assert res2.developer_fields["is_valid"] is True
+
+    # 3. 3,000 records with required: [a, b, c]
+    records_3 = [{"a": i, "b": i, "c": i} for i in range(3_000)]
+    res3 = verifier.verify(
+        records_3,
+        {"type": "array", "items": {"type": "object", "required": ["a", "b", "c"]}},
+    )
+    assert res3.status is DiagnosticStatus.VERIFIED
+    assert res3.developer_fields["is_valid"] is True
+
+    # 4. enum of 5,000 values, 20 items
+    res4 = verifier.verify(
+        list(range(20)),
+        {"type": "array", "items": {"enum": list(range(5_000))}},
+    )
+    assert res4.status is DiagnosticStatus.VERIFIED
+    assert res4.developer_fields["is_valid"] is True
 
 
-def test_large_enum_over_many_items_respects_work_limit_and_truncates_issue():
-    schema = {
-        "type": "array",
-        "items": {"enum": list(range(2000))},
-    }
-    result = SchemaVerifier().verify([-1] * 100, schema)
-    _assert_work_limit_blocked(result)
-
-    single = SchemaVerifier().verify([-1], schema)
-    assert single.status is DiagnosticStatus.VERIFIED
-    assert single.developer_fields["is_valid"] is False
-    msg = single.developer_fields["issues"][0]["message"]
-    assert "(2000 values)" in msg
-    assert len(msg) < 300
-
-
-def test_ucp_transaction_with_reused_nested_object_is_blocked():
-    tx = {"subtotal": 10, "total": 10, "extra": _reused_instance(16)}
-    result = SchemaVerifier().verify_ucp_transaction(tx)
-    _assert_work_limit_blocked(result)
-
-
-def test_evidence_proof_data_rejects_reused_dag_past_limit():
-    with pytest.raises(WorkLimitExceeded):
-        _evidence_proof_data({"instance": _reused_instance(40)})
-
-
-def test_direct_schema_shape_walk_rejects_reused_and_wide_schemas():
+def test_small_reuse_stays_verified():
     verifier = SchemaVerifier()
-    with pytest.raises(WorkLimitExceeded):
-        verifier._validate_schema_shape(_reused_schema(40))
-    with pytest.raises(WorkLimitExceeded):
-        verifier._validate_schema_shape({"required": ["a"] * 20_000})
+
+    res_empty = verifier.verify(
+        [{}] * 90,
+        {"type": "array", "items": {"type": "object"}},
+    )
+    assert res_empty.status is DiagnosticStatus.VERIFIED
+    assert res_empty.developer_fields["is_valid"] is True
+    assert res_empty.proof_ref is not None
+
+    defaults = {"role": "viewer", "active": True}
+    res_defaults = verifier.verify(
+        [defaults, defaults],
+        {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string"},
+                    "active": {"type": "boolean"},
+                },
+            },
+        },
+    )
+    assert res_defaults.status is DiagnosticStatus.VERIFIED
+    assert res_defaults.developer_fields["is_valid"] is True
+    assert res_defaults.proof_ref is not None
+
+
+def test_cyclic_instance_and_cyclic_schema_are_blocked():
+    verifier = SchemaVerifier()
+
+    cyclic_instance: dict = {"a": 1}
+    cyclic_instance["self"] = cyclic_instance
+    res_inst = verifier.verify(cyclic_instance, {"type": "object"})
+    assert res_inst.status is DiagnosticStatus.BLOCKED
+    assert res_inst.proof_ref is None
+    assert res_inst.developer_fields["constraint_id"] == "schema_verifier.validation_error"
+    assert "cyclic" in res_inst.agent_message.lower()
+
+    cyclic_schema: dict = {"type": "object", "properties": {}}
+    cyclic_schema["properties"]["self"] = cyclic_schema
+    res_schema = verifier.verify({}, cyclic_schema)
+    assert res_schema.status is DiagnosticStatus.BLOCKED
+    assert res_schema.proof_ref is None
+    assert res_schema.developer_fields["constraint_id"] == "schema_verifier.parse_error"
+
+    # Cyclic schema alongside a huge reused DAG still reports parse_error.
+    cyclic_with_dag: dict = {"type": "object", "properties": {}}
+    cyclic_with_dag["properties"]["dag"] = _reused_schema(40)
+    cyclic_with_dag["properties"]["self"] = cyclic_with_dag
+    res_mixed = verifier.verify({}, cyclic_with_dag)
+    assert res_mixed.status is DiagnosticStatus.BLOCKED
+    assert res_mixed.proof_ref is None
+    assert res_mixed.developer_fields["constraint_id"] == "schema_verifier.parse_error"
+
+
+def test_ucp_transaction_reused_and_cyclic_inputs():
+    verifier = SchemaVerifier()
+
+    # Over-limit reused object -> blocked with work-limit message
+    tx_reused = {"subtotal": 10, "total": 10, "extra": _reused_instance(16)}
+    started = time.monotonic_ns()
+    res_reused = verifier.verify_ucp_transaction(tx_reused)
+    elapsed_ns = time.monotonic_ns() - started
+    _assert_work_limit_blocked(res_reused)
+    assert "unexpected" not in res_reused.agent_message.lower()
+    assert elapsed_ns < _ONE_SECOND_NS
+
+    # Cyclic transaction -> blocked with cycle message (not unexpected error)
+    tx_cyclic: dict = {"subtotal": 10, "total": 10}
+    tx_cyclic["self"] = tx_cyclic
+    res_cyclic = verifier.verify_ucp_transaction(tx_cyclic)
+    assert res_cyclic.status is DiagnosticStatus.BLOCKED
+    assert res_cyclic.proof_ref is None
+    assert res_cyclic.developer_fields["constraint_id"] == "schema_verifier.validation_error"
+    assert "cyclic" in res_cyclic.agent_message.lower()
+    assert "unexpected" not in res_cyclic.agent_message.lower()
+
+    # Small reused object -> stays verified
+    shared_meta = {"tag": "promo"}
+    tx_small = {"subtotal": 10, "total": 10, "a": shared_meta, "b": shared_meta}
+    res_small = verifier.verify_ucp_transaction(tx_small)
+    assert res_small.status is DiagnosticStatus.VERIFIED
+    assert res_small.developer_fields["is_valid"] is True

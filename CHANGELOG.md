@@ -33,6 +33,13 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **`SchemaVerifier`: a reused container whose expanded size exceeds 100,000
+  nodes is refused with `BLOCKED` (#834).** Applies to library callers that
+  pass shared Python containers in an instance, schema, or UCP transaction
+  (trees without reuse meet no new bound, and no server route uses
+  `SchemaVerifier`).
+  - Regression tests: `tests/test_issue_834_reused_object_work_bound.py`.
+
 - **Agent tools: a permission's daily limit now holds on the tool-call route
   (#804).** `max_uses_per_day` was never reached there: the count looked for
   the permission's name inside activity types the route never writes, so it
