@@ -14,6 +14,8 @@ from decimal import (
     DivisionByZero,
     Inexact,
     InvalidOperation,
+    MAX_EMAX,
+    MIN_EMIN,
     Overflow,
     ROUND_HALF_EVEN,
     ROUND_HALF_UP,
@@ -39,6 +41,39 @@ def _invoice_context() -> Context:
         flags=[],
         traps=[InvalidOperation, DivisionByZero, Overflow, Inexact],
     )
+
+
+def _minor_unit_quantum(units: int) -> Decimal:
+    """Build 10**-units without depending on the ambient Decimal context."""
+    return Decimal((0, (1,), -units))
+
+
+def _quantize_half_up(amount: Decimal, precision: Decimal) -> Decimal:
+    """Quantize a finite Decimal with ROUND_HALF_UP using sufficient context range."""
+    if not amount.is_finite():
+        raise ValueError(f"Money amount must be finite, got {amount!r}")
+    if not precision.is_finite():
+        raise ValueError(f"Rounding precision must be finite, got {precision!r}")
+    _, _, p_exp = precision.as_tuple()
+    if amount.is_zero():
+        needed_prec = 1
+        needed_bound = abs(p_exp) + 2
+    else:
+        adjusted = amount.adjusted()
+        needed_prec = max(1, adjusted - p_exp + 2)
+        needed_bound = max(abs(p_exp), abs(adjusted)) + 2
+    ctx = Context(
+        prec=needed_prec,
+        rounding=ROUND_HALF_UP,
+        Emin=max(MIN_EMIN, -needed_bound),
+        Emax=min(MAX_EMAX, needed_bound),
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
+    with localcontext(ctx):
+        return amount.quantize(precision, rounding=ROUND_HALF_UP)
 
 
 class UnitMismatchError(Exception):
@@ -70,7 +105,7 @@ class Money:
         >>> print(total)  # Money(118.59, INR)
     """
     
-    # Default precision: 2 decimal places for most currencies
+    # Kept for compatibility; round() uses the currency's minor unit by default.
     DEFAULT_PRECISION = Decimal("0.01")
     
     def __init__(self, amount: Union[str, int, float, Decimal], currency: str = "INR"):
@@ -154,7 +189,12 @@ class Money:
     
     def __str__(self) -> str:
         """Human-readable string."""
-        return f"{self.currency} {self.amount:.2f}"
+        currency = self.currency
+        units = minor_units(currency)
+        if units is None:
+            return f"{currency} {self.amount}"
+        rounded = _quantize_half_up(self.amount, _minor_unit_quantum(units))
+        return f"{currency} {rounded:.{units}f}"
     
     def _validate_currency(self, other: "Money") -> None:
         """Ensure both Money objects have the same currency."""
@@ -164,19 +204,32 @@ class Money:
                 f"Use convert() to change currency first."
             )
     
-    def round(self, precision: Decimal = None) -> "Money":
+    def round(self, precision: Optional[Decimal] = None) -> "Money":
         """
         Round the amount to specified precision.
-        
+
         Args:
-            precision: Decimal precision (default: 0.01 for 2 decimal places)
-        
+            precision: Decimal precision. When omitted (``None``), uses the
+                currency's minor unit from ``qwed_new.core.currency_minor_units``.
+
         Returns:
             New Money object with rounded amount
+
+        Raises:
+            ValueError: If ``precision`` is ``None`` and the currency has no
+                listed minor unit, or if the amount or precision is not finite.
         """
-        precision = precision or self.DEFAULT_PRECISION
-        rounded = self.amount.quantize(precision, rounding=ROUND_HALF_UP)
-        return Money(str(rounded), self.currency)
+        currency = self.currency
+        if precision is None:
+            units = minor_units(currency)
+            if units is None:
+                raise ValueError(
+                    f"Unknown currency minor unit for {currency!r}: "
+                    "pass an explicit precision to round()"
+                )
+            precision = _minor_unit_quantum(units)
+        rounded = _quantize_half_up(self.amount, precision)
+        return Money(str(rounded), currency)
     
     def to_float(self) -> float:
         """

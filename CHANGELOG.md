@@ -10,6 +10,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **`Money.round()` and `Money.__str__()` use each currency's minor unit
+  (#876).** `Money.round()` without a precision rounded every currency to
+  `Decimal("0.01")`, so `JPY` was rounded to a cent and `KWD` lost its third
+  place; it now rounds to the minor unit from
+  `qwed_new.core.currency_minor_units` and raises `ValueError` for an
+  unlisted currency. Passing an explicit `precision` still works for any
+  currency (including `Decimal("0")`, which is no longer treated as unset).
+  The rounding quantum and context precision/exponent bounds are computed
+  without relying on the ambient `Decimal` context, so high-precision
+  currencies such as `ETH` round reliably even for large amounts or tight
+  caller contexts. `Money.__str__()` now rounds with the same
+  `ROUND_HALF_UP` helper and formats with the currency's minor unit, or as
+  given when the currency is not listed.
+  - **Upgrading (breaking change, major release):** to keep the old
+    two-decimal rounding behaviour, pass `precision=Decimal("0.01")` to
+    `Money.round()`.
+  - Regression tests: `tests/test_money_round_and_str.py`.
+
 ## [22.0.0] - 2027-01-02
 
 A major release, with one advisory. `QWEDLocal.verify_math` no longer runs
@@ -55,9 +75,9 @@ path ends in `/v22`. Read "Upgrading to 22.0.0" below.
   from 28.0.0, and before 30.41.0 all three are refused in every dialect.
 - **A stored `proof_ref`:** no server route refuses an answer 21.0.0 gave.
   Audit records and signed tokens are not affected.
-- **Not fixed yet:** `Money.round()` rounds to a cent, and `str(Money)` shows
-  two places, whatever the currency (#876). A schema's `pattern` has no time
-  limit (#868).
+- **Not fixed yet:** a schema's `pattern` has no time limit (#868).
+  (`Money.round()` and `str(Money)` still round to a cent and show two
+  places in 22.0.0; fixed under `[Unreleased]`, #876.)
 
 ### Security
 
