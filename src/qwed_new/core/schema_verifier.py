@@ -132,9 +132,9 @@ def _has_cycle(value: Any) -> bool:
         if isinstance(node, dict):
             children = dict.values(node)
         else:
-            base = next((b for b in (list, tuple, set, frozenset) if isinstance(node, b)), None)
-            if base is None:
-                continue
+            # Only containers are stacked: *value* is one, since its copy
+            # went past the bound, and so is every child kept below.
+            base = next(b for b in (list, tuple, set, frozenset) if isinstance(node, b))
             children = base.__iter__(node)
         on_path.add(node_id)
         stack.append((node, True))
