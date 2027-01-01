@@ -11,7 +11,6 @@
 # CI and workflows, including this file.
 /.github/ @rahuldass19
 /.circleci/ @rahuldass19
-/.buildkite/ @rahuldass19
 
 # The soundness eval and the boundary check.
 /evals/ @rahuldass19

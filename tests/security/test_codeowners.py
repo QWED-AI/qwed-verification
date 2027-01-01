@@ -19,7 +19,6 @@ OWNER = "@rahuldass19"
 RULES = [
     "/.github/",
     "/.circleci/",
-    "/.buildkite/",
     "/evals/",
     "/scripts/",
     "/.qwed.*",

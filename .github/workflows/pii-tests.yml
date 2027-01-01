@@ -3,9 +3,9 @@ name: PII tests
 # The PII masking tests need the pii extra (Presidio) and spaCy's
 # en_core_web_lg model, about 1 GB in memory. The other CI jobs do not install
 # them, so without this job those tests skip everywhere. A GitHub-hosted
-# ubuntu-latest runner has the memory for it (the Buildkite agent does not:
-# build #1284 was killed at test_pii_masking). Standard runners are free for
-# public repositories.
+# ubuntu-latest runner has the memory for it (the Buildkite agent this
+# repository used did not: build #1284 was killed at test_pii_masking).
+# Standard runners are free for public repositories.
 on:
   pull_request:
     branches: [ main ]
