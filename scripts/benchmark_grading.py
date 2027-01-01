@@ -10,7 +10,7 @@ _NUMBER = r"(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?"
 # A minus sign counts only when it is not a subtraction, so that the last
 # number of "10-3" and of "10 - 3" is 3 and not -3.
 _FINAL_NUMBER = re.compile(
-    rf"(?P<sign>(?<![\w)])(?<![\d)%]\s)-\s*)?\$?(?P<value>{_NUMBER})"
+    rf"(?P<sign>(?<![\w)])(?<![\d)%] )-\s*)?\$?(?P<value>{_NUMBER})"
     rf"(?:\s*/\s*(?P<divisor>{_NUMBER}))?\s*(?P<percent>%|per\s?cent\b)?",
     re.IGNORECASE,
 )
@@ -24,8 +24,10 @@ def final_number(answer: str) -> Decimal | None:
     is its answer. "8/3" is read as a fraction, and "5%" and "5 percent"
     as 0.05.
     """
-    without_separators = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", answer)
-    matches = list(_FINAL_NUMBER.finditer(without_separators))
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", answer)
+    # "10  - 3" is a subtraction too; "-3" on a line of its own is not.
+    text = re.sub(r"\s+(?=-\s)|[^\S\n]+", " ", text)
+    matches = list(_FINAL_NUMBER.finditer(text))
     if not matches:
         return None
     last = matches[-1]
