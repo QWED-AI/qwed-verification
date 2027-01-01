@@ -70,15 +70,26 @@ def test_finance_reference_is_the_answer_to_its_question(item_id):
     assert Decimal(str(FINANCE[item_id]["expected"])) == answer
 
 
-@pytest.mark.parametrize(
-    "item",
-    benchmark_finance.FINANCE_DATASET
-    + [i for i in benchmark_hard.HARD_DATASET if not isinstance(i["expected"], str)],
-    ids=lambda item: f"{item.get('category') or item.get('domain')}-{item['id']}",
-)
-def test_reference_equals_its_own_expression(item):
-    calculated, _ = benchmark_finance.verify_with_qwed(item["expression"], item["expected"])
-    assert calculated == item["expected"]
+# The answer to every numeric hard question, worked out by hand.
+HARD_ANSWERS = {
+    1: 1, 2: 100, 3: 2.67, 4: 100, 5: 210, 7: 0.3, 8: 11500, 9: 4, 10: 16,
+    26: 10, 27: 6, 30: 1, 35: 1, 37: 1000, 38: 1, 39: 98, 40: 0.05,
+}
+
+
+def test_hard_reference_is_the_answer_to_its_question():
+    numeric = {i: q["expected"] for i, q in HARD.items() if not isinstance(q["expected"], str)}
+    assert numeric == HARD_ANSWERS
+
+
+def test_references_are_calculated_from_the_expression():
+    dataset = [
+        {"expression": "3 * 4"},
+        {"expression": "10 / 3"},
+        {"expression": "False", "expected": "unsat"},
+    ]
+    benchmark_grading.add_references(dataset)
+    assert [str(item["expected"]) for item in dataset] == ["12", "3.33", "unsat"]
 
 
 def test_a_defect_89_days_into_a_90_day_warranty_is_covered():

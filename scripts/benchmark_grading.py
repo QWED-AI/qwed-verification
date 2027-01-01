@@ -6,6 +6,8 @@ Used by benchmark_finance.py, benchmark_hard.py and rescore_benchmarks.py.
 import re
 from decimal import Decimal
 
+from sympy import N, sympify
+
 _NUMBER = r"(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?"
 # A minus sign counts only when it is not a subtraction, so that the last
 # number of "10-3" and of "10 - 3" is 3 and not -3.
@@ -15,6 +17,17 @@ _FINAL_NUMBER = re.compile(
     re.IGNORECASE,
 )
 _NEGATED = re.compile(r"(?:\b(?:not|never|cannot)|n['’]t)(?:\s+(?:a|an|the|be))*\s+$")
+
+
+def add_references(dataset: list) -> None:
+    """Calculate the reference of every numeric question from its expression.
+
+    Only a keyword, such as "unsat", is written in the dataset itself.
+    """
+    for item in dataset:
+        if "expected" not in item:
+            value = round(float(N(sympify(item["expression"]))), 2)
+            item["expected"] = int(value) if value.is_integer() else value
 
 
 def final_number(answer: str) -> Decimal | None:
