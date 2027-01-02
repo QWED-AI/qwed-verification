@@ -365,7 +365,7 @@ no longer load every `@types` package by themselves.
 ```bash
 npm ci
 npm run typecheck   # TypeScript 7: src/, then src/ and tests/ together
-npm run lint        # eslint src tests
+npm run lint        # eslint src tests consumer-check
 npm run build       # tsup -> dist/ (cjs + esm + .d.ts)
 npm run typecheck:consumer  # TypeScript 7 compiles consumer-check/ against dist/
 npx vitest run      # contract and client tests; tests/proxy.test.ts runs dist/

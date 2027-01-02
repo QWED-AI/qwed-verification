@@ -94,7 +94,8 @@ updates:
       # rollup-plugin-dts needs the compiler API TS 7 dropped, and no
       # @typescript-eslint release accepts typescript >=6.1.0; TS 7 is
       # installed separately as `@typescript/native` (npm:typescript@~7.1.2),
-      # which only `npm run typecheck` uses. A bump of
+      # which only the type checks (`npm run typecheck` and
+      # `typecheck:consumer`) use. A bump of
       # `typescript` to 7 fails ERESOLVE, and left in npm-deps it would block
       # every other update in the group (see the closed #400), so both are
       # grouped alone. No `ignore` rule: the bump stays visible so it is
