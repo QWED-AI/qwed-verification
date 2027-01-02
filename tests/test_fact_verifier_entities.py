@@ -292,3 +292,183 @@ class TestMultiEntityAndSentenceInitialCases:
         assert items[0]["developer_fields"]["deterministic_verdict"] == "SUPPORTED"
         assert items[1]["developer_fields"]["deterministic_verdict"] == "NEUTRAL"
         assert items[2]["developer_fields"]["deterministic_verdict"] == "NEUTRAL"
+
+
+class TestReviewContradictionCases:
+    """Wrong claims that must never produce heuristic SUPPORTED."""
+
+    @pytest.mark.parametrize(
+        "claim, context, expected_claim_token, expected_context_token",
+        [
+            ("The margin was -5%.", "The margin was 5%.", "-5%", "5%"),
+            ("The margin was \u22125%.", "The margin was 5%.", "\u22125%", "5%"),
+            (
+                "Revenue was ($5 million).",
+                "Revenue was $5 million.",
+                "($5 million)",
+                "$5 million",
+            ),
+            ("The fee is .9%.", "The fee is .5%.", ".9%", ".5%"),
+            ("The release is 1.2.3.", "The release is 1.2.4.", "1.2.3", "1.2.4"),
+            ("Revenue was $9bn.", "Revenue was $4bn.", "$9bn", "$4bn"),
+            ("The dose is 5mcg.", "The dose is 50mcg.", "5mcg", "50mcg"),
+            (
+                "It was built in the 1920s.",
+                "It was built in the 1880s.",
+                "1920s",
+                "1880s",
+            ),
+            (
+                "The fee is \u20ac100.",
+                "The fee is 100 dollars.",
+                "\u20ac100",
+                "100 dollars",
+            ),
+            (
+                "The fee is \u20ac100.",
+                "The fee is 100 pesos.",
+                "\u20ac100",
+                "100",
+            ),
+            (
+                "The cable is 5 meters long.",
+                "The cable is 5 feet long.",
+                "5 meters",
+                "5 feet",
+            ),
+            (
+                "The probe was built by ESA in 2010.",
+                "The probe was built by NASA in 2010.",
+                "ESA",
+                "NASA",
+            ),
+            (
+                "The firm was founded by McDonald in 2010.",
+                "The firm was founded by MacArthur in 2010.",
+                "McDonald",
+                "MacArthur",
+            ),
+            (
+                "The office is in Z\u00fcrich.",
+                "The office is in Gen\u00e8ve.",
+                "Z\u00fcrich",
+                "Gen\u00e8ve",
+            ),
+            (
+                "The loan rate is 7%.",
+                "The loan rate is 5%. The savings rate is 7%.",
+                "7%",
+                "5%",
+            ),
+            ("The range is 5-10.", "The range is 5-12.", "10", "12"),
+            (
+                "The probe was built by Hope in 2010.",
+                "We hope the probe was built in 2010.",
+                "Hope",
+                "",
+            ),
+        ],
+    )
+    def test_contradicting_claims_not_supported(
+        self,
+        verifier: FactVerifier,
+        claim: str,
+        context: str,
+        expected_claim_token: str,
+        expected_context_token: str,
+    ):
+        result = verifier.verify_fact(claim, context)
+        assert result.status == DiagnosticStatus.UNVERIFIABLE
+        assert result.is_verified is False
+        assert result.proof_ref is None
+        assert result.developer_fields["deterministic_verdict"] != "SUPPORTED"
+        assert result.developer_fields["deterministic_confidence"] < 0.7
+        evidence = result.developer_fields["evidence"]
+        assert expected_claim_token in evidence
+        if expected_context_token:
+            assert expected_context_token in evidence
+
+
+class TestReviewEquivalentSupportedCases:
+    """Right claims and paraphrases that must remain heuristically SUPPORTED."""
+
+    @pytest.mark.parametrize(
+        "claim, context",
+        [
+            ("Revenue was $5M.", "Revenue was $5,000,000."),
+            ("The fee is $5k.", "The fee is $5,000."),
+            (
+                "Revenue was 4200 million dollars in 2025.",
+                "Revenue was 4.2 billion dollars in 2025.",
+            ),
+            ("The warehouse holds 2025 items.", "The warehouse holds 2,025 items."),
+            ("The warehouse holds 2,025 items.", "The warehouse holds 2025 items."),
+            (
+                "The first launch was on January 1st, 2025.",
+                "The first launch was on January 1, 2025.",
+            ),
+            ("The road is 5 km long.", "The road is 5 kilometers long."),
+            (
+                "Built in 1889, the Eiffel Tower is in Paris.",
+                (
+                    "The Eiffel Tower is in Paris. It was completed in 1889. "
+                    "Gustave Eiffel designed it."
+                ),
+            ),
+            (
+                "According to the report, revenue was $4M in 2025.",
+                "Revenue was $4M in 2025, Acme said in the report.",
+            ),
+            ("Revenue was ($5 million).", "Revenue was -$5 million."),
+            ("The range is 5-10.", "The range is 5-10."),
+            ("The fee is \u20ac100.", "The fee is 100 EUR."),
+            ("The release is 1.2.3.", "The release is 1.2.3."),
+        ],
+    )
+    def test_equivalent_claims_remain_supported(
+        self,
+        verifier: FactVerifier,
+        claim: str,
+        context: str,
+    ):
+        result = verifier.verify_fact(claim, context)
+        assert result.status == DiagnosticStatus.UNVERIFIABLE
+        assert result.is_verified is False
+        assert result.proof_ref is None
+        assert result.developer_fields["deterministic_verdict"] == "SUPPORTED"
+
+
+class TestLinearNumberMatchingAndBoundedEvidence:
+    """Number matching must scale linearly and cap mismatch sentences in evidence."""
+
+    def test_large_number_list_does_not_compare_quadratically(self, monkeypatch):
+        verifier = FactVerifier(use_llm_fallback=False)
+        calls = 0
+        orig_numbers_match = FactVerifier._numbers_match
+
+        def counted_match(claim_entry, context_entry):
+            nonlocal calls
+            calls += 1
+            return orig_numbers_match(claim_entry, context_entry)
+
+        monkeypatch.setattr(verifier, "_numbers_match", counted_match)
+
+        n = 1000
+        text = "Values: " + " ".join(str(i) for i in range(3000, 3000 + n)) + "."
+        score, details = verifier._match_entities(text, text)
+
+        assert score == pytest.approx(1.0)
+        assert len(details["numbers"]["matched"]) == n
+        # Linear forward + reverse index lookups perform at most 2*n comparisons
+        assert calls <= 2 * n
+
+    def test_many_mismatches_bounded_in_evidence(self, verifier: FactVerifier):
+        claim = "Metrics: " + " ".join(f"{i}%" for i in range(1, 50)) + "."
+        context = "Metrics: " + " ".join(f"{i + 100}%" for i in range(1, 50)) + "."
+        result = verifier.verify_fact(claim, context)
+        evidence = result.developer_fields["evidence"]
+        assert result.developer_fields["deterministic_verdict"] == "NEUTRAL"
+        expected_cap = FactVerifier._MAX_EVIDENCE_MISMATCHES
+        assert evidence.count("Entity mismatch") == expected_cap
+        assert "additional entity mismatch(es)" in evidence
+
