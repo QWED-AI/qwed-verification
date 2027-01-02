@@ -24,8 +24,8 @@ slug: /whitepaper
 
 > **Errata (October 2026).** This is the archived v1.1.0 text. The following statements in it are wrong or out of date and should not be cited:
 >
-> 1. **"100% error detection" (Abstract, Sections 6 and 9).** The benchmark scripts never ran QWED's engines on the model's answers; an error was counted as "caught" whenever the answer differed from the reference answer. The data shows Claude Opus 4.5 answering 193 of 215 questions correctly; it does not measure QWED. See [benchmarks/README.md](../benchmarks/README.md).
-> 2. **The $12,889 compound-interest failure (Abstract).** It did not occur in the benchmark data (compound interest: 4 of 4 correct). Section 6.4 already calls it illustrative.
+> 1. **"100% error detection" (Abstract, Sections 6 and 9).** The benchmark scripts never ran QWED's engines on the model's answers; an error was counted as "caught" whenever the answer differed from the reference answer. The data shows Claude Opus 4.5 answering 196 of 215 questions correctly (193 until two suites were scored again in January 2027); it does not measure QWED. See [benchmarks/README.md](../benchmarks/README.md).
+> 2. **The $12,889 compound-interest failure (Abstract).** It did not occur in the benchmark data (compound interest: 3 of 4 correct, and the wrong answer was $0.06 off). Section 6.4 already calls it illustrative.
 > 3. **Section 6 tables.** Category sizes, per-category accuracy and the per-engine "ablation" do not match the raw results in `benchmarks/*_benchmark_results.json`; no engine was run.
 > 4. **Engine counts.** QWED now has 13 engines and 9 policy guards, not eight engines.
 > 5. **Guarantees.** Statements that QWED eliminates the impact of hallucinations, guarantees accurate conversion, or safely evaluates logic without `eval()` risk are contradicted by later advisories that fixed false `VERIFIED` results and code-injection bugs (GHSA-q27q-98j4-9pfv, GHSA-xmm6-8r3x-j567, GHSA-4v5r-g7f4-vvgc, GHSA-mfh5-3c8f-975p, GHSA-j622-qffp-rc27).
@@ -429,7 +429,7 @@ This three-layer approach eliminates the "messy parsing" problem entirely. QWED 
 **Code Reference:**
 
 - `src/qwed_new/core/schemas.py` - Singular field definitions
-- `scripts/benchmark_finance.py` line 198 - `parse_answer()` extracts first number (fallback only if function calling unavailable)
+- `scripts/benchmark_grading.py` - `final_number()` reads the last number of a free-text benchmark answer
 - `src/qwed_new/providers/azure_openai.py` - `tool_choice=EXACT_TOOL`
 
 ---

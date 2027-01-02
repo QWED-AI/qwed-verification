@@ -3,18 +3,18 @@
   "model": "claude-opus-4-5",
   "tolerance": 0.01,
   "dataset_size": 15,
-  "claude_accuracy": "73.3%",
+  "claude_accuracy": "60.0%",
   "results": {
     "by_category": {
       "compound_interest": {
-        "correct": 4,
-        "wrong": 0,
-        "qwed_caught": 0
-      },
-      "loan": {
         "correct": 3,
         "wrong": 1,
         "qwed_caught": 1
+      },
+      "loan": {
+        "correct": 2,
+        "wrong": 2,
+        "qwed_caught": 2
       },
       "tax": {
         "correct": 2,
@@ -52,9 +52,9 @@
         "category": "compound_interest",
         "trap": "Daily compounding with 365 days",
         "claude_answer": "5185.8",
-        "expected": "5185.8",
+        "expected": "5185.86",
         "qwed_answer": "5185.86",
-        "correct": true
+        "correct": false
       },
       {
         "id": 3,
@@ -88,9 +88,9 @@
         "category": "loan",
         "trap": "Car loan 60 months",
         "claude_answer": "465.25",
-        "expected": "465.25",
+        "expected": "466.08",
         "qwed_answer": "466.08",
-        "correct": true
+        "correct": false
       },
       {
         "id": 7,
@@ -98,7 +98,7 @@
         "trap": "Total interest calculation",
         "claude_answer": "42342.85",
         "expected": "42342.85",
-        "qwed_answer": "42342.89",
+        "qwed_answer": "42342.85",
         "correct": true
       },
       {
@@ -106,7 +106,7 @@
         "category": "loan",
         "trap": "Remaining balance calculation",
         "claude_answer": "41428.51",
-        "expected": "42028.68",
+        "expected": "42240.65",
         "qwed_answer": "42240.65",
         "correct": false
       },
@@ -115,7 +115,7 @@
         "category": "tax",
         "trap": "Progressive tax brackets",
         "claude_answer": "11280.0",
-        "expected": "11300",
+        "expected": "12300",
         "qwed_answer": "12300.0",
         "correct": false
       },
@@ -151,7 +151,7 @@
         "category": "npv",
         "trap": "Present value calculation",
         "claude_answer": "25420.19",
-        "expected": "25419.99",
+        "expected": "25417.46",
         "qwed_answer": "25417.46",
         "correct": false
       },

@@ -48,6 +48,12 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Fixed
 
+- **The December 2025 finance and hard benchmark scores are corrected
+  (#539).** Six reference answers were wrong, and the hard suite's grader read
+  the first number of an answer instead of the last. Graded again from the
+  stored answers, finance is 9/15 (was 11/15), hard is 37/40 (was 32/40) and
+  the total is 196/215 (was 193/215). `scripts/rescore_benchmarks.py` repeats
+  this without calling a model.
 - **`SchemaVerifier` no longer takes exponential time on an instance or a
   schema that reuses a container (#834).** A Python value that holds one
   dict, list, tuple or set at several places was walked once for each
