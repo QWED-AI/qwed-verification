@@ -26,7 +26,7 @@ These record how often **Claude Opus 4.5** (as recorded in five of the seven fil
 
 `python scripts/rescore_benchmarks.py` repeats this from the stored answers, without calling a model. The other five suites were not checked.
 
-**What these numbers do not measure.** QWED's engines were not run on the model's answers. In the scripts, an error counts as "caught" whenever the model's answer differs from the reference answer: the same branch that increments `wrong` also increments `qwed_caught` (`scripts/benchmark_adversarial.py` lines 228-229, `scripts/benchmark_finance.py` lines 259-260). The `qwed_caught` fields therefore restate the model's error count; they are not a QWED detection rate. Earlier versions of the README and whitepaper described them as "100% error detection", which was wrong.
+**What these numbers do not measure.** QWED's engines were not run on the model's answers. In the scripts, an error counts as "caught" whenever the model's answer differs from the reference answer: the same branch that increments `wrong` also increments `qwed_caught` (`scripts/benchmark_adversarial.py` lines 228-229, `scripts/benchmark_finance.py` lines 243-244). The `qwed_caught` fields therefore restate the model's error count; they are not a QWED detection rate. Earlier versions of the README and whitepaper described them as "100% error detection", which was wrong.
 
 [`evals/`](../evals/) runs QWED's proof engines on claims with a known answer and reports the verdict distribution, including any claim that does not hold but was accepted; every pull request must pass it, and each release carries its report. A benchmark that runs the engines on real model output has not been published yet.
 

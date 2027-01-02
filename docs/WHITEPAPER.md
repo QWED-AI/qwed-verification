@@ -429,7 +429,7 @@ This three-layer approach eliminates the "messy parsing" problem entirely. QWED 
 **Code Reference:**
 
 - `src/qwed_new/core/schemas.py` - Singular field definitions
-- `scripts/benchmark_finance.py` line 198 - `parse_answer()` extracts first number (fallback only if function calling unavailable)
+- `scripts/benchmark_grading.py` - `final_number()` reads the last number of a free-text benchmark answer
 - `src/qwed_new/providers/azure_openai.py` - `tool_choice=EXACT_TOOL`
 
 ---

@@ -69,10 +69,15 @@ def is_close(value: Decimal, expected: float, tolerance: float) -> bool:
 def keyword_matches(answer: str, expected: str) -> bool:
     """Whether an answer contains the expected keyword as a whole word.
 
-    "invalid" and "not valid" are not "valid". "March 1st" is "march 1".
+    "invalid" and "not valid" are not "valid". "March 1st" is "march 1", and
+    "unsatisfiable" is "unsat".
     """
-    ordinal = "(?:st|nd|rd|th)?" if expected[-1:].isdigit() else ""
-    pattern = rf"(?<!\w){re.escape(expected.lower())}{ordinal}(?!\w)"
+    ending = ""
+    if expected[-1:].isdigit():
+        ending = "(?:st|nd|rd|th)?"
+    elif expected.lower() in ("sat", "unsat"):
+        ending = "(?:isfiable)?"
+    pattern = rf"(?<!\w){re.escape(expected.lower())}{ending}(?!\w)"
     text = answer.lower()
     return any(
         not _NEGATED.search(text[: match.start()])
