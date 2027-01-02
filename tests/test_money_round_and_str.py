@@ -229,3 +229,12 @@ def test_str_matches_round_on_half_values(
     money = Money(amount, currency)
     assert str(money.round().amount) == expected_amount
     assert str(money) == expected_str
+
+
+@pytest.mark.parametrize(("raw_amount", "expected_str"), [(1.5, "USD 1.5"), (2, "USD 2")])
+def test_str_handles_non_decimal_amount_without_raising(
+    raw_amount: float | int, expected_str: str
+):
+    money = Money("1", "USD")
+    money.amount = raw_amount
+    assert str(money) == expected_str

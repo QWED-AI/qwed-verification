@@ -212,7 +212,11 @@ class Money:
         """Human-readable string."""
         currency = self.currency
         units = minor_units(currency)
-        if units is None or not self.amount.is_finite():
+        if (
+            units is None
+            or not isinstance(self.amount, Decimal)
+            or not self.amount.is_finite()
+        ):
             return f"{currency} {self.amount}"
         try:
             rounded = _quantize_half_up(self.amount, _minor_unit_quantum(units))

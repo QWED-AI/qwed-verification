@@ -78,9 +78,9 @@ path ends in `/v22`. Read "Upgrading to 22.0.0" below.
   from 28.0.0, and before 30.41.0 all three are refused in every dialect.
 - **A stored `proof_ref`:** no server route refuses an answer 21.0.0 gave.
   Audit records and signed tokens are not affected.
-- **Not fixed yet:** a schema's `pattern` has no time limit (#868).
-  (`Money.round()` and `str(Money)` still round to a cent and show two
-  places in 22.0.0; fixed under `[Unreleased]`, #876.)
+- **Not fixed yet:** `Money.round()` rounds to a cent, and `str(Money)` shows
+  two places, whatever the currency (#876). A schema's `pattern` has no time
+  limit (#868).
 
 ### Security
 
