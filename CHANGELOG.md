@@ -10,6 +10,26 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`FactVerifier` no longer reports a heuristic `SUPPORTED` verdict when a
+  claim contradicts the context's year, number/amount/rate, unit, currency, or
+  named entity (#720).** Previously, high lexical overlap let claims with a
+  wrong year (`1925` vs `1889`), figure (`9.8 million` vs `4.2 million`),
+  rate (`15%` vs `5%`), sign (`-5%` vs `5%`), currency (`€100` vs
+  `100 dollars`), unit (`5 meters` vs `5 feet`), or name (`London` vs
+  `Paris`, `ESA` vs `NASA`, `McDonald` vs `MacArthur`, `Zürich` vs `Genève`)
+  score `>= 0.7` and return `deterministic_verdict: "SUPPORTED"`.
+  `FactVerifier` now normalizes signs, decimals, scale factors (`k`, `M`,
+  `B`, `T` via `Decimal`), currencies (symbols, codes, and words; fail closed
+  when only one side specifies a currency), measurement units, and Unicode
+  proper nouns/acronyms; counts four-digit years once; flags unparsed
+  digit-bearing tokens absent from the context; checks the top cited sentence
+  for conflicting same-kind figures; matches numbers in linear time; and caps
+  mismatched claims at `NEUTRAL` / `INSUFFICIENT_EVIDENCE` (`confidence <= 0.65`)
+  while keeping the `UNVERIFIABLE` fail-closed boundary unchanged.
+  - Regression tests: `tests/test_fact_verifier_entities.py`.
+
 ## [22.0.0] - 2027-01-02
 
 A major release, with one advisory. `QWEDLocal.verify_math` no longer runs
