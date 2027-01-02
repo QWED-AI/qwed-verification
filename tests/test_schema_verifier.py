@@ -1550,5 +1550,86 @@ class TestFormatWarning:
         assert result.developer_fields["issues"][0]["severity"] == "WARNING"
 
 
+class TestPatternTimeLimit:
+    """Catastrophic backtracking patterns must fail closed within the verify() budget."""
+
+    @pytest.mark.timeout(20)
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            r"^(a+)+$",
+            r"^(\w+\s?)*$",
+        ],
+    )
+    def test_slow_pattern_returns_blocked_with_limit_constraint_id(self, verifier, pattern):
+        """Slow regexes must stop within the limit and fail closed with BLOCKED."""
+        result = verifier.verify("a" * 28 + "!", {"type": "string", "pattern": pattern})
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.is_verified is False
+        assert result.proof_ref is None
+        assert result.constraint_id == "schema_verifier.pattern_time_limit"
+
+    @pytest.mark.timeout(20)
+    def test_slow_pattern_inside_not_returns_blocked(self, verifier):
+        """A stopped pattern inside `not` must not count as a mismatch."""
+        schema = {"not": {"type": "string", "pattern": r"^(a+)+$"}}
+        result = verifier.verify("a" * 28 + "!", schema)
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.constraint_id == "schema_verifier.pattern_time_limit"
+
+    @pytest.mark.timeout(20)
+    def test_slow_pattern_inside_any_of_returns_blocked(self, verifier):
+        """A stopped pattern inside `anyOf` must block rather than fall through."""
+        schema = {
+            "anyOf": [
+                {"type": "string", "pattern": r"^(a+)+$"},
+                {"type": "string"},
+            ]
+        }
+        result = verifier.verify("a" * 28 + "!", schema)
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.constraint_id == "schema_verifier.pattern_time_limit"
+
+    @pytest.mark.timeout(20)
+    def test_slow_pattern_inside_one_of_returns_blocked(self, verifier):
+        """A stopped pattern inside `oneOf` must block rather than count as 0/1 match."""
+        schema = {
+            "oneOf": [
+                {"type": "string", "pattern": r"^(a+)+$"},
+                {"type": "string"},
+            ]
+        }
+        result = verifier.verify("a" * 28 + "!", schema)
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.constraint_id == "schema_verifier.pattern_time_limit"
+
+    @pytest.mark.timeout(20)
+    def test_time_limit_applies_to_whole_verify_call(self, verifier):
+        """Cumulative pattern checks in one verify() call share one time budget."""
+        # Each individual check (~23 chars) is under the per-call budget, but
+        # 20 items together exceed the single-call budget.
+        schema = {
+            "type": "array",
+            "items": {"type": "string", "pattern": r"^(a+)+$"},
+        }
+        data = ["a" * 23 + "!"] * 20
+        result = verifier.verify(data, schema)
+        assert result.status is DiagnosticStatus.BLOCKED
+        assert result.constraint_id == "schema_verifier.pattern_time_limit"
+
+    def test_ordinary_pattern_preserves_verdict_and_proof_ref(self, verifier):
+        """Ordinary patterns still produce deterministic VERIFIED verdicts and proof_ref."""
+        schema = {"type": "string", "pattern": r"^[a-z]+$"}
+        ok = verifier.verify("hello", schema)
+        assert_verified(ok)
+        assert ok.developer_fields["is_valid"] is True
+        assert ok.constraint_id == "schema_verifier.schema_valid"
+
+        bad = verifier.verify("HELLO", schema)
+        assert_invalid(bad)
+        assert bad.constraint_id == "schema_verifier.schema_violation"
+        assert bad.developer_fields["issues"][0]["type"] == "pattern_violation"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
