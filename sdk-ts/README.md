@@ -355,13 +355,26 @@ nothing from `devDependencies`. Raising `engines.node` to match the lint
 toolchain would reject real Node 18 users for a constraint that cannot affect
 them.
 
+Two TypeScript compilers are installed. `npm run typecheck` runs TypeScript 7,
+installed as `@typescript/native`. TypeScript 7 has no JavaScript API, and
+`tsup`, which writes the `.d.ts` files, and `typescript-eslint` still need it,
+so `typescript` stays on 6.0, the last line `typescript-eslint` accepts. Both
+read `tsconfig.json`; `types: ["node"]` is set because TypeScript 6 and later
+no longer load every `@types` package by themselves.
+
 ```bash
 npm ci
-npm run typecheck   # tsc --noEmit for src/, then src/ and tests/ together
-npm run lint        # eslint src tests
+npm run typecheck   # TypeScript 7: src/, then src/ and tests/ together
+npm run lint        # eslint src tests consumer-check
 npm run build       # tsup -> dist/ (cjs + esm + .d.ts)
+npm run typecheck:consumer  # TypeScript 7 compiles consumer-check/ against dist/
 npx vitest run      # contract and client tests; tests/proxy.test.ts runs dist/
 ```
+
+`npm run typecheck:consumer` compiles `consumer-check/consumer.ts` as a
+project that installs the package would, through `package.json`'s `types`,
+with module resolution `bundler` and `NodeNext`, and without Node's types, as
+in a browser. Build first.
 
 `npm test` builds `dist/` first. With `npx vitest run`, build first: the proxy
 tests start Node processes that import `dist/index.mjs`.

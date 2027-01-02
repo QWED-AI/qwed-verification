@@ -5,6 +5,9 @@
         "lib": [
             "ES2022"
         ],
+        "types": [
+            "node"
+        ],
         "moduleResolution": "bundler",
         "strict": true,
         "esModuleInterop": true,
