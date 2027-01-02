@@ -28,11 +28,18 @@ from decimal import (
 import math
 import re
 import json
+import time
 
 from qwed_new.core.diagnostics import DiagnosticResult
 from qwed_new.core.currency_minor_units import MINOR_UNITS, _minor_unit_problem, minor_units
 from qwed_new.core.json_schema_values import (
     all_different, as_json_with_reuse, comparable, has_format, is_integer, is_multiple, is_number, is_one_of, json_equal,
+)
+from qwed_new.core.pattern_worker import (
+    PATTERN_TIMEOUT_NS,
+    PATTERN_TIMEOUT_SECONDS,
+    PatternTimeLimitExceeded,
+    search_pattern_bounded,
 )
 
 from .verification_context import VerificationContextDocument
@@ -43,6 +50,7 @@ from .verification_context import VerificationContextDocument
 # cannot say different things. Held with the verifier it was read from, so
 # one verifier's reading is never another's. None outside a verdict.
 _MATH_DELEGATION: ContextVar[Optional[Tuple[Any, bool]]] = ContextVar("qwed_schema_math_delegation", default=None)
+_PATTERN_DEADLINE_NS: ContextVar[Optional[int]] = ContextVar("qwed_schema_pattern_deadline_ns", default=None)
 
 # Expanded-size bound for Python inputs that reuse a container along multiple
 # routes (#834). Parsed JSON trees never reuse a container and meet no new
@@ -190,6 +198,7 @@ class SchemaIssue:
 # Constraint identifiers for DiagnosticResult developer_fields.
 _CONSTRAINT_ID_PARSE_ERROR = "schema_verifier.parse_error"
 _CONSTRAINT_ID_VALIDATION_ERROR = "schema_verifier.validation_error"
+_CONSTRAINT_ID_PATTERN_TIME_LIMIT = "schema_verifier.pattern_time_limit"
 _CONSTRAINT_ID_SCHEMA_VALID = "schema_verifier.schema_valid"
 _CONSTRAINT_ID_SCHEMA_VIOLATION = "schema_verifier.schema_violation"
 _CONSTRAINT_ID_UCP_VALID = "schema_verifier.ucp_valid"
@@ -559,7 +568,16 @@ class SchemaVerifier:
         exc: Exception,
         prefix: str = "Schema verification blocked",
     ) -> DiagnosticResult:
-        """Fail closed on a cycle, work-limit, or unexpected validation error."""
+        """Fail closed on a cycle, work-limit, pattern timeout, or unexpected error."""
+        if isinstance(exc, PatternTimeLimitExceeded):
+            return DiagnosticResult.blocked(
+                f"{prefix}: pattern matching exceeded the {PATTERN_TIMEOUT_SECONDS:g}s time limit",
+                {
+                    "constraint_id": _CONSTRAINT_ID_PATTERN_TIME_LIMIT,
+                    "error_type": type(exc).__name__,
+                    "time_limit_seconds": PATTERN_TIMEOUT_SECONDS,
+                },
+            )
         if isinstance(exc, CyclicStructure):
             reason = "input contains a cyclic container reference"
         elif isinstance(exc, WorkLimitExceeded):
@@ -655,7 +673,13 @@ class SchemaVerifier:
 
         try:
             data = _normalize_bounded(data)
-            self._validate_node(data, schema, "$", issues, stats, strict, currency)
+            deadline_token = _PATTERN_DEADLINE_NS.set(
+                time.monotonic_ns() + PATTERN_TIMEOUT_NS
+            )
+            try:
+                self._validate_node(data, schema, "$", issues, stats, strict, currency)
+            finally:
+                _PATTERN_DEADLINE_NS.reset(deadline_token)
             if currency is not None:
                 self._check_amounts_in_minor_units(data, issues, stats, currency)
         except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
@@ -1384,7 +1408,9 @@ class SchemaVerifier:
         # pattern
         if "pattern" in schema:
             stats["constraints_checked"] += 1
-            if not re.search(schema["pattern"], data):
+            if not search_pattern_bounded(
+                schema["pattern"], data, deadline_ns=_PATTERN_DEADLINE_NS.get()
+            ):
                 issues.append(SchemaIssue(
                     path=path,
                     issue_type="pattern_violation",
