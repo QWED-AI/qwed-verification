@@ -10,6 +10,55 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ## [Unreleased]
 
+## [22.0.0] - 2027-01-02
+
+A major release, with one advisory. `QWEDLocal.verify_math` no longer runs
+Python code that a model writes into `symbols(..., cls=...)`
+(GHSA-f779-mxc5-p58f, high). The TypeScript SDK on Node sends plain http for
+this machine past any proxy (#856), `SchemaVerifier` stops at a work bound on
+a value that reuses a container (#834), and an agent tool's daily limit holds
+(#804). The major version is for answers that change for the same input:
+QWEDLocal refuses some expressions it evaluated, a daily limit of 0 refuses
+every use, and `SchemaVerifier` refuses some values it verified. The Go module
+path ends in `/v22`. Read "Upgrading to 22.0.0" below.
+
+### Upgrading to 22.0.0
+
+- **`QWEDLocal.verify_math` (GHSA-f779-mxc5-p58f):** a model's SymPy
+  expression may call an allowed function but not pass one as a value, so
+  `cls=sympy.simplify`, `simplify(x, measure=sympy.expand)` or a bare
+  `sympy.simplify` is refused. `Symbol`, `symbols`, `Rational` and
+  `Integer` take a string only as a positional argument, and keyword values
+  only `True` or `False` (`real=True`). Such an answer now fails with "the
+  expression is not allowed". The constants `sympy.pi`, `E`, `oo`, `zoo`
+  and `nan` are values as before.
+- **Agent tools, for code that calls the registry (#804):** a
+  `max_uses_per_day` of 0 refuses every use; it was read as no limit. Leave
+  it `None` for no limit. A tool's uses are today's `ToolCall` rows for
+  its exact name, which `ToolApprovalSystem.approve_tool_call` writes
+  whether or not the tool then runs. `check_permission` records nothing: a
+  caller that uses it alone must call `approve_tool_call` after it, in the
+  same session, or the use is not counted. The server's tool-call route
+  calls both.
+- **`SchemaVerifier`, for library callers (#834):** a Python value that
+  reuses a container so that, with every route expanded, it passes 100,000
+  nodes is `BLOCKED` with a work-limit reason. A cyclic value is refused as
+  before, now with `error_type` `CyclicStructure`. Parsed JSON is not
+  affected.
+- **TypeScript SDK (#856):** on Node, a test that replaces
+  `globalThis.fetch` to answer a client whose base URL is
+  `http://localhost` no longer sees its requests. Run a local server, or
+  give the client an `https://` base URL.
+- **SQL:** the server image and `requirements.txt` move to sqlglot 30.41.0.
+  With it, `ARRAY_UNION`, `ZIP_WITH` and `MAP_VALUES` are admitted only in
+  the dialects where they are built in. The package still allows sqlglot
+  from 28.0.0, and before 30.41.0 all three are refused in every dialect.
+- **A stored `proof_ref`:** no server route refuses an answer 21.0.0 gave.
+  Audit records and signed tokens are not affected.
+- **Not fixed yet:** `Money.round()` rounds to a cent, and `str(Money)` shows
+  two places, whatever the currency (#876). A schema's `pattern` has no time
+  limit (#868).
+
 ### Security
 
 - **`QWEDLocal.verify_math` no longer runs Python code from the model's
