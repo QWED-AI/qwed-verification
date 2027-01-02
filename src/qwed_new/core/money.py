@@ -358,8 +358,7 @@ def verify_invoice_total(
                 f"Invoice total is within explicit tolerance {tolerance} "
                 f"(difference: {diff})"
             )
-        # The amounts as given: Money's str() shows two places, which hides a
-        # difference in a currency with three (KWD 108.251).
+        # The amounts as given, so the message shows exactly what was compared.
         return False, (
             f"Math error detected: {currency} {sub} + {currency} {tx} = {currency} {calculated}, "
             f"but invoice claims {currency} {claimed}. Difference: {diff}"
