@@ -12,6 +12,21 @@ and 8.0.0 and earlier in [docs/CHANGELOG-archive.md](docs/CHANGELOG-archive.md).
 
 ### Security
 
+- **`QWEDLocal.verify_math` no longer runs Python code from the model's
+  expression through `symbols(..., cls=...)`
+  ([GHSA-f779-mxc5-p58f](https://github.com/QWED-AI/qwed-verification/security/advisories/GHSA-f779-mxc5-p58f),
+  high).** The allow-list let a string through as an argument of `Symbol`,
+  `symbols`, `Rational` or `Integer`, keyword values included, and let an
+  allowed function be a keyword value. `symbols()` calls `cls` on each
+  name, so `sympy.symbols("<code>", cls=sympy.simplify)` sent the string to
+  `simplify()` and on to `eval()`, and the code ran in the maths worker as
+  the calling user. A model steered by a prompt injection in the query could
+  send it. A function may now only be called, never passed as a value, and
+  the evaluator refuses one too; a string may only be a positional argument
+  of those four constructors, and their keyword values must be `True` or
+  `False` (`real=True`). No server route evaluates a model's expression.
+  Reported by @RXCommit.
+  - Regression tests: `tests/test_ghsa_f779_sympy_function_as_value.py`.
 - **The TypeScript SDK no longer sends requests for this machine to a proxy
   Node is told to use (#856).** With `NODE_USE_ENV_PROXY=1` or
   `--use-env-proxy`, and `HTTP_PROXY` set, Node's `fetch` sent a request for
