@@ -12,8 +12,8 @@ import {
     type VerifyAttestationOptions,
 } from '@qwed-ai/sdk';
 
-export async function admitted(expression: string): Promise<boolean> {
-    const client = new QWEDClient({ apiKey: 'placeholder', baseUrl: 'https://qwed.example' });
+export async function admitted(apiKey: string, expression: string): Promise<boolean> {
+    const client = new QWEDClient({ apiKey, baseUrl: 'https://qwed.example' });
     try {
         const result: VerificationResponse = await client.verifyMath(expression);
         return isAdmitted(result);
