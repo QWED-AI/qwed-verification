@@ -73,7 +73,7 @@ jobs:
           cd sdk-ts
           npm ci
       
-      - name: Typecheck
+      - name: Typecheck (TypeScript 7)
         run: |
           cd sdk-ts
           npm run typecheck
@@ -82,6 +82,12 @@ jobs:
         run: |
           cd sdk-ts
           npm run build
+
+      # The built .d.ts, as a project that installs the package compiles it.
+      - name: Typecheck a consumer of the built package (TypeScript 7)
+        run: |
+          cd sdk-ts
+          npm run typecheck:consumer
       
       - name: Lint
         run: |
