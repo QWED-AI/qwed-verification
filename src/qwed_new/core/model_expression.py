@@ -135,6 +135,16 @@ def _evaluate_sympy_literal_node(node: ast.AST):
     return _coerce_sympy_literal_value(literal_value)
 
 
+def _is_function_value(value) -> bool:
+    """True for a function or class, which an argument must not be
+    (GHSA-f779). A SymPy expression is a value, callable or not."""
+    if sympy is not None and isinstance(value, sympy.Basic):
+        return False
+    if isinstance(value, (tuple, list)):
+        return any(_is_function_value(element) for element in value)
+    return callable(value)
+
+
 def _evaluate_sympy_call_node(node: ast.Call, namespace: dict):
     """Evaluate a validated SymPy call expression."""
     func = _evaluate_sympy_ast(node.func, namespace)
@@ -144,6 +154,8 @@ def _evaluate_sympy_call_node(node: ast.Call, namespace: dict):
         if keyword.arg is None:
             raise DisallowedExpressionError("Keyword unpacking is not allowed")
         kwargs[keyword.arg] = _evaluate_sympy_ast(keyword.value, namespace)
+    if any(_is_function_value(value) for value in [*args, *kwargs.values()]):
+        raise DisallowedExpressionError("A function is passed as a value")
     return func(*args, **kwargs)
 
 
@@ -320,6 +332,13 @@ _SAFE_SYMPY_BUILTINS = {"abs": abs, "int": int}
 # Only Symbol/symbols/Rational/Integer/constants take string args safely.
 _SYMPY_SAFE_STRING_FUNCS = {'Symbol', 'symbols', 'Rational', 'Integer'}
 _SYMPY_FUNCS_REJECTING_STRING_ARGS = _ALLOWED_SYMPY_FUNCS - _SYMPY_SAFE_STRING_FUNCS
+# The allowed names of the sympy module that are values, not functions.
+_SYMPY_CONSTANTS = {'pi', 'E', 'oo', 'zoo', 'nan'}
+
+
+def _is_bool_constant(node: ast.AST) -> bool:
+    """True for a literal ``True`` or ``False``."""
+    return isinstance(node, ast.Constant) and isinstance(node.value, bool)
 
 
 def _is_safe_sympy_call(node: ast.Call) -> bool:
@@ -334,6 +353,10 @@ def _is_safe_sympy_call(node: ast.Call) -> bool:
         # Only reject string args for functions that evaluate strings
         if node.func.attr in _SYMPY_FUNCS_REJECTING_STRING_ARGS:
             return not _has_string_arg(node)
+        # A safe-string constructor takes assumptions (real=True) and nothing
+        # else by keyword: symbols(cls=f) calls f on each name (GHSA-f779).
+        if node.func.attr in _SYMPY_SAFE_STRING_FUNCS:
+            return all(_is_bool_constant(keyword.value) for keyword in node.keywords)
     elif isinstance(node.func, ast.Name):
         if node.func.id not in {'abs', 'int'}:
             return False
@@ -359,8 +382,8 @@ def _is_safe_sympy_node(node: ast.AST) -> bool:
 
 
 def _collect_allowed_string_nodes(tree: ast.AST) -> set:
-    """Return the id()s of string literals that are DIRECT arguments of a
-    safe-string sympy call (Symbol/symbols/Rational/Integer).
+    """Return the id()s of string literals that are DIRECT positional
+    arguments of a safe-string sympy call (Symbol/symbols/Rational/Integer).
 
     These constructors take a string without routing it through sympify()'s
     eval sink, so they are the only place a string literal may legally appear.
@@ -373,18 +396,42 @@ def _collect_allowed_string_nodes(tree: ast.AST) -> set:
         fn = node.func
         name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
         if name in _SYMPY_SAFE_STRING_FUNCS:
-            arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
-            allowed.update(id(argument) for argument in arguments if _is_string_constant(argument))
+            allowed.update(id(argument) for argument in node.args if _is_string_constant(argument))
     return allowed
+
+
+def _function_used_as_value(tree: ast.AST) -> bool:
+    """True if a function is passed, not called: a function given as an
+    argument can be called on a string a safe-string constructor accepted
+    (``symbols("...", cls=sympy.simplify)``, GHSA-f779). ``sympy`` may only
+    be read from, and ``abs``, ``int`` and the sympy functions only called;
+    the constants (``sympy.pi``) are values."""
+    callees, read_from = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            callees.add(id(node.func))
+        elif isinstance(node, ast.Attribute):
+            read_from.add(id(node.value))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr not in _SYMPY_CONSTANTS and id(node) not in callees:
+            return True
+        if isinstance(node, ast.Name):
+            if node.id == 'sympy' and id(node) not in read_from:
+                return True
+            if node.id in _SAFE_SYMPY_BUILTINS and id(node) not in callees:
+                return True
+    return False
 
 
 def _is_safe_sympy_ast(tree: ast.AST) -> bool:
     """Validate that an AST tree only contains allowed SymPy operations.
 
-    A string literal is allowed ONLY as the direct argument of a safe-string
-    constructor; any other string node (nested in a container, passed to a
-    sympify-backed function, or standing alone) is rejected. This is the
-    authoritative string gate — _has_string_arg stays as defense in depth.
+    A string literal is allowed ONLY as the direct positional argument of a
+    safe-string constructor; any other string node (nested in a container,
+    passed to a sympify-backed function, a keyword value, or standing alone)
+    is rejected. This is the authoritative string gate — _has_string_arg
+    stays as defense in depth. A function may only be called, never passed
+    as a value.
     """
     allowed_strings = _collect_allowed_string_nodes(tree)
     for node in ast.walk(tree):
@@ -392,7 +439,7 @@ def _is_safe_sympy_ast(tree: ast.AST) -> bool:
             return False
         if not _is_safe_sympy_node(node):
             return False
-    return True
+    return not _function_used_as_value(tree)
 
 
 def _is_safe_sympy_expr(expr_str: str) -> bool:
