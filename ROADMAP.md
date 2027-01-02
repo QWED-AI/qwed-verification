@@ -46,7 +46,8 @@ Release history is in [CHANGELOG.md](CHANGELOG.md) and on [GitHub Releases](http
 - A protected column read by a join, an array path in `FROM`, a slice or a date unit is refused; by default the TypeScript, Go and Rust SDKs send the API key over https or to this machine only, each with an opt-in that turns that off, and the Python SDK sends requests for this machine past any proxy; a completed GitHub Action scan with findings is `VERIFIED` with admission `DENY` (v19.0.0)
 - `ConfigGuard` and `MCPPoisonGuard` verify nothing they have not read; QWEDLocal runs a model's maths and logic under a time limit; `SchemaVerifier` reads numbers, equality and formats as JSON Schema does (v20.0.0)
 - A protected column read through the alias of a bracketed join (with a schema), or after a keyword such as `SQL_CACHE`, is refused; `verify_invoice_total` compares totals exactly, at each currency's minor unit (v21.0.0)
-- Security and soundness fixes (v7.2.0 to v21.0.0)
+- A model's maths in QWEDLocal may call an allowed SymPy function but not pass one as a value; on Node the TypeScript SDK sends plain http for this machine past any proxy; `SchemaVerifier` stops at a work bound on a reused container; an agent tool's daily limit holds (v22.0.0)
+- Security and soundness fixes (v7.2.0 to v22.0.0)
 - OpenSSF Best Practices: Gold
 - SDKs for TypeScript, Go and Rust
 
