@@ -14,8 +14,6 @@ from decimal import (
     DivisionByZero,
     Inexact,
     InvalidOperation,
-    MAX_EMAX,
-    MIN_EMIN,
     Overflow,
     ROUND_HALF_EVEN,
     ROUND_HALF_UP,
@@ -27,6 +25,7 @@ from qwed_new.core.currency_minor_units import _minor_unit_problem, minor_units
 
 _INVOICE_DECIMAL_PRECISION = 400
 _INVOICE_EXPONENT_BOUND = 999999
+_ROUND_MAX_PRECISION = _INVOICE_DECIMAL_PRECISION
 
 
 def _invoice_context() -> Context:
@@ -48,8 +47,22 @@ def _minor_unit_quantum(units: int) -> Decimal:
     return Decimal((0, (1,), -units))
 
 
+def _normalize_precision(precision: object) -> Decimal:
+    """Validate and convert an explicit rounding precision to a finite Decimal."""
+    if isinstance(precision, bool) or not isinstance(precision, (Decimal, int)):
+        raise TypeError(
+            "Rounding precision must be a Decimal, int, or None, "
+            f"got {type(precision).__name__}"
+        )
+    if isinstance(precision, int):
+        precision = Decimal(precision)
+    if not precision.is_finite():
+        raise ValueError(f"Rounding precision must be finite, got {precision!r}")
+    return precision
+
+
 def _quantize_half_up(amount: Decimal, precision: Decimal) -> Decimal:
-    """Quantize a finite Decimal with ROUND_HALF_UP using sufficient context range."""
+    """Quantize a finite Decimal with ROUND_HALF_UP using bounded context range."""
     if not amount.is_finite():
         raise ValueError(f"Money amount must be finite, got {amount!r}")
     if not precision.is_finite():
@@ -62,11 +75,19 @@ def _quantize_half_up(amount: Decimal, precision: Decimal) -> Decimal:
         adjusted = amount.adjusted()
         needed_prec = max(1, adjusted - p_exp + 2)
         needed_bound = max(abs(p_exp), abs(adjusted)) + 2
+    if needed_prec > _ROUND_MAX_PRECISION:
+        raise ValueError(
+            f"Cannot round amount: requires more than {_ROUND_MAX_PRECISION} significant digits"
+        )
+    if needed_bound > _INVOICE_EXPONENT_BOUND:
+        raise ValueError(
+            f"Cannot round amount: exponent magnitude exceeds {_INVOICE_EXPONENT_BOUND}"
+        )
     ctx = Context(
         prec=needed_prec,
         rounding=ROUND_HALF_UP,
-        Emin=max(MIN_EMIN, -needed_bound),
-        Emax=min(MAX_EMAX, needed_bound),
+        Emin=-_INVOICE_EXPONENT_BOUND,
+        Emax=_INVOICE_EXPONENT_BOUND,
         capitals=1,
         clamp=0,
         flags=[],
@@ -191,9 +212,12 @@ class Money:
         """Human-readable string."""
         currency = self.currency
         units = minor_units(currency)
-        if units is None:
+        if units is None or not self.amount.is_finite():
             return f"{currency} {self.amount}"
-        rounded = _quantize_half_up(self.amount, _minor_unit_quantum(units))
+        try:
+            rounded = _quantize_half_up(self.amount, _minor_unit_quantum(units))
+        except ValueError:
+            return f"{currency} {self.amount}"
         return f"{currency} {rounded:.{units}f}"
     
     def _validate_currency(self, other: "Money") -> None:
@@ -204,20 +228,24 @@ class Money:
                 f"Use convert() to change currency first."
             )
     
-    def round(self, precision: Optional[Decimal] = None) -> "Money":
+    def round(self, precision: Optional[Union[Decimal, int]] = None) -> "Money":
         """
         Round the amount to specified precision.
 
         Args:
-            precision: Decimal precision. When omitted (``None``), uses the
-                currency's minor unit from ``qwed_new.core.currency_minor_units``.
+            precision: Decimal or non-bool int precision. When omitted (``None``),
+                uses the currency's minor unit from
+                ``qwed_new.core.currency_minor_units``.
 
         Returns:
             New Money object with rounded amount
 
         Raises:
+            TypeError: If ``precision`` is not ``None``, ``Decimal``, or a
+                non-bool ``int``.
             ValueError: If ``precision`` is ``None`` and the currency has no
-                listed minor unit, or if the amount or precision is not finite.
+                listed minor unit, if the amount or precision is not finite, or
+                if rounding exceeds the configured precision or exponent bounds.
         """
         currency = self.currency
         if precision is None:
@@ -228,6 +256,8 @@ class Money:
                     "pass an explicit precision to round()"
                 )
             precision = _minor_unit_quantum(units)
+        else:
+            precision = _normalize_precision(precision)
         rounded = _quantize_half_up(self.amount, precision)
         return Money(str(rounded), currency)
     

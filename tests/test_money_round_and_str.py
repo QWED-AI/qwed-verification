@@ -165,13 +165,67 @@ def test_round_and_str_zero_with_extreme_exponent():
 
 
 @pytest.mark.parametrize("bad_value", [Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")])
-def test_round_and_str_reject_non_finite_values(bad_value: Decimal):
+def test_round_rejects_non_finite_and_str_falls_back(bad_value: Decimal):
     money = Money("1", "USD")
     money.amount = bad_value
     with pytest.raises(ValueError, match="finite"):
         money.round()
-    with pytest.raises(ValueError, match="finite"):
-        str(money)
+    assert str(money) == f"USD {bad_value}"
 
     with pytest.raises(ValueError, match="finite"):
         Money("1", "USD").round(precision=bad_value)
+
+
+def test_round_handles_clamp_low_prec_large_eth_and_1e30():
+    with localcontext(Context(prec=28, Emax=9, Emin=-9, clamp=1)):
+        assert str(Money("1.235", "USD").round().amount) == "1.24"
+
+    large_eth = Money("12345678901.5", "ETH").round()
+    assert str(large_eth.amount) == f"12345678901.5{'0' * 17}"
+
+    for prec in (16, 3):
+        with localcontext(Context(prec=prec)):
+            assert str(Money("1", "ETH").round().amount) == f"1.{'0' * 18}"
+
+    big_usd = Money("1E+30", "USD").round()
+    assert str(big_usd.amount) == f"1{'0' * 30}.00"
+
+
+def test_round_rejects_huge_exponent_and_str_falls_back():
+    huge = Money("1E+1000000000", "USD")
+    with pytest.raises(ValueError, match="significant digits"):
+        huge.round()
+    assert str(huge) == "USD 1E+1000000000"
+
+    tiny = Money("1E-1000000000", "USD")
+    with pytest.raises(ValueError, match="exponent magnitude"):
+        tiny.round()
+    assert str(tiny) == "USD 1E-1000000000"
+
+    with pytest.raises(ValueError, match="significant digits"):
+        Money("1", "USD").round(precision=Decimal("1E-1000"))
+
+
+def test_round_int_and_invalid_precision_types():
+    assert str(Money("1.235", "USD").round(1).amount) == "1"
+    assert str(Money("1.235", "USD").round(0).amount) == "1"
+
+    for bad_precision in ("0.01", 0.01, True, False):
+        with pytest.raises(TypeError, match="Decimal, int, or None"):
+            Money("1.235", "USD").round(bad_precision)
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "expected_amount", "expected_str"),
+    [
+        ("2.5", "JPY", "3", "JPY 3"),
+        ("1.2345", "KWD", "1.235", "KWD 1.235"),
+        ("0.125", "USD", "0.13", "USD 0.13"),
+    ],
+)
+def test_str_matches_round_on_half_values(
+    amount: str, currency: str, expected_amount: str, expected_str: str
+):
+    money = Money(amount, currency)
+    assert str(money.round().amount) == expected_amount
+    assert str(money) == expected_str
