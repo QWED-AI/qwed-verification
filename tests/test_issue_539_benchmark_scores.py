@@ -86,10 +86,12 @@ def test_references_are_calculated_from_the_expression():
     dataset = [
         {"expression": "3 * 4"},
         {"expression": "10 / 3"},
+        {"expression": "2.675"},
+        {"expression": "-2.675"},
         {"expression": "False", "expected": "unsat"},
     ]
     benchmark_grading.add_references(dataset)
-    assert [str(item["expected"]) for item in dataset] == ["12", "3.33", "unsat"]
+    assert [str(item["expected"]) for item in dataset] == ["12", "3.33", "2.68", "-2.68", "unsat"]
 
 
 def test_a_defect_89_days_into_a_90_day_warranty_is_covered():

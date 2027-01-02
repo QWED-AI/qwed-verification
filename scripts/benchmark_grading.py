@@ -4,7 +4,7 @@ Used by benchmark_finance.py, benchmark_hard.py and rescore_benchmarks.py.
 """
 
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sympy import N, sympify
 
@@ -26,8 +26,10 @@ def add_references(dataset: list) -> None:
     """
     for item in dataset:
         if "expected" not in item:
-            value = round(float(N(sympify(item["expression"]))), 2)
-            item["expected"] = int(value) if value.is_integer() else value
+            # Exact fractions, so that 2.675 is rounded to 2.68 and not to 2.67
+            exact = N(sympify(item["expression"], rational=True), 50)
+            value = Decimal(str(exact)).quantize(Decimal("0.01"), ROUND_HALF_UP)
+            item["expected"] = int(value) if value == int(value) else float(value)
 
 
 def final_number(answer: str) -> Decimal | None:
