@@ -18,6 +18,7 @@ import math
 import hashlib
 import logging
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 
 from qwed_new.core.failure_cause import diagnostic_for_exception
 from qwed_new.providers.base import ProviderConfigError, TranslationRefused
@@ -107,7 +108,35 @@ class FactVerifier:
         'yes', 'correct', 'true', 'right', 'indeed', 'certainly', 'definitely',
         'absolutely', 'confirmed', 'verified', 'proven', 'accurate', 'valid'
     }
-    
+
+    # Bounded entity extraction patterns (ReDoS-safe)
+    _NUMBER_PATTERN = re.compile(
+        r"(?<![A-Za-z0-9.])"
+        r"([$€£¥₹])?"
+        r"(\d{1,3}(?:,\d{3}){1,6}|\d{1,20})"
+        r"(?:\.(\d{1,10}))?"
+        r"(?:\s{0,3}(%|percent\b|thousand\b|million\b|billion\b|trillion\b|[KMBTkmbt]\b"
+        r"|(?:km|kg|mg|cm|mm|kb|mb|gb|tb|ms|hz|khz|mhz|ghz|st|nd|rd|th)\b))?"
+        r"(?![A-Za-z0-9]|\.\d)",
+        re.IGNORECASE,
+    )
+    _YEAR_PATTERN = re.compile(r"\b[12]\d{3}\b")
+    _NAME_PATTERN = re.compile(r"\b[A-Z][a-z]{1,40}\b")
+    _SENTENCE_START_PATTERN = re.compile(r"[.!?]\s{1,50}|\n\s{0,20}")
+
+    _UNIT_ALIASES = {
+        "%": "%",
+        "percent": "%",
+        "k": "k",
+        "thousand": "k",
+        "m": "m",
+        "million": "m",
+        "b": "b",
+        "billion": "b",
+        "t": "t",
+        "trillion": "t",
+    }
+
     def __init__(self, use_llm_fallback: bool = True):
         """
         Initialize the Fact Verifier.
@@ -194,7 +223,7 @@ class FactVerifier:
             methods_used.append({"name": "keyword_overlap", "advisory_only": False})
 
             # Step 5: Entity matching (numbers, dates, names)
-            entity_match, entity_details = self._match_entities(claim, context)
+            entity_match, entity_details = self._match_entities(claim, context, citations=citations)
             scores["entity_match"] = entity_match
             methods_used.append({"name": "entity_matching", "advisory_only": False})
 
@@ -472,49 +501,263 @@ class FactVerifier:
         score = len(matched) / len(claim_tokens)
         
         return score, {
-            "matched": list(matched),
-            "missing": list(missing),
+            "matched": sorted(matched),
+            "missing": sorted(missing),
             "total_claim_keywords": len(claim_tokens)
         }
     
     # =========================================================================
     # Entity Matching
     # =========================================================================
-    
-    def _match_entities(self, claim: str, context: str) -> Tuple[float, Dict]:
+
+    @staticmethod
+    def _normalize_decimal_str(raw_num: str) -> str:
+        """Normalize numeric strings using Decimal without scientific notation."""
+        cleaned = raw_num.replace(",", "")
+        try:
+            dec = Decimal(cleaned)
+        except InvalidOperation:
+            return cleaned
+        if dec == dec.to_integral_value():
+            return str(dec.to_integral_value())
+        return format(dec, "f").rstrip("0").rstrip(".")
+
+    def _extract_numeric_and_year_entities(
+        self, text: str
+    ) -> Tuple[List[Tuple[str, str, str, str]], List[str]]:
+        """Extract normalized numeric/amount/rate entities and 4-digit years without double-counting."""
+        years: Dict[str, None] = {}
+        numbers: Dict[Tuple[str, str, str], str] = {}
+
+        for match in self._NUMBER_PATTERN.finditer(text):
+            currency = match.group(1) or ""
+            int_part = match.group(2)
+            frac_part = match.group(3)
+            unit_raw = match.group(4) or ""
+            display = match.group(0).strip()
+
+            if (
+                not currency
+                and frac_part is None
+                and not unit_raw
+                and self._YEAR_PATTERN.fullmatch(int_part)
+            ):
+                years.setdefault(int_part, None)
+                continue
+
+            num_str = int_part.replace(",", "") + (
+                f".{frac_part}" if frac_part is not None else ""
+            )
+            norm_num = self._normalize_decimal_str(num_str)
+            unit_lower = unit_raw.lower()
+            norm_unit = self._UNIT_ALIASES.get(unit_lower, unit_lower)
+            key = (norm_num, norm_unit, currency)
+            numbers.setdefault(key, display)
+
+        number_entries = [
+            (norm_num, norm_unit, currency, display)
+            for (norm_num, norm_unit, currency), display in numbers.items()
+        ]
+        return number_entries, list(years.keys())
+
+    @staticmethod
+    def _numbers_match(
+        claim_entry: Tuple[str, str, str, str],
+        context_entry: Tuple[str, str, str, str],
+    ) -> bool:
+        """Check whether two normalized numeric entities represent the same value."""
+        c_num, c_unit, c_curr, _ = claim_entry
+        ctx_num, ctx_unit, ctx_curr, _ = context_entry
+        if c_num != ctx_num or c_unit != ctx_unit:
+            return False
+        if c_curr and ctx_curr and c_curr != ctx_curr:
+            return False
+        return True
+
+    def _extract_name_entities(self, text: str) -> Tuple[List[str], List[str]]:
+        """Extract (mid_sentence_names, sentence_initial_names), preserving order and excluding stopwords."""
+        sentence_starts = {0}
+        leading_ws = re.match(r"\s{1,50}", text)
+        if leading_ws:
+            sentence_starts.add(leading_ws.end())
+        for match in self._SENTENCE_START_PATTERN.finditer(text):
+            sentence_starts.add(match.end())
+
+        mid_names: Dict[str, None] = {}
+        init_names: Dict[str, None] = {}
+        for match in self._NAME_PATTERN.finditer(text):
+            word = match.group(0)
+            if word.lower() in self.STOPWORDS:
+                continue
+            if match.start() in sentence_starts:
+                init_names.setdefault(word, None)
+            else:
+                mid_names.setdefault(word, None)
+
+        init_only = [word for word in init_names if word not in mid_names]
+        return list(mid_names.keys()), init_only
+
+    def _match_entities(
+        self,
+        claim: str,
+        context: str,
+        citations: Optional[List[Citation]] = None,
+    ) -> Tuple[float, Dict]:
         """
-        Extract and match entities (numbers, dates, names).
+        Extract and match entities (numbers/amounts, years, names) without
+        double-counting 4-digit years, and record entity mismatches.
         """
-        # Extract numbers (Max 20 digits to avoid ReDoS)
-        claim_numbers = set(re.findall(r'\b\d{1,20}(?:\.\d{1,10})?\b', claim))
-        context_numbers = set(re.findall(r'\b\d{1,20}(?:\.\d{1,10})?\b', context))
-        
-        # Extract years (4-digit numbers starting with 1 or 2)
-        claim_years = set(re.findall(r'\b[12]\d{3}\b', claim))
-        context_years = set(re.findall(r'\b[12]\d{3}\b', context))
-        
-        # Extract potential proper nouns (capitalized words not at sentence start)
-        claim_names = set(re.findall(r'(?<![.!?]\s)[A-Z][a-z]+', claim))
-        context_names = set(re.findall(r'(?<![.!?]\s)[A-Z][a-z]+', context))
-        
-        # Calculate matches
-        number_matches = claim_numbers & context_numbers
-        year_matches = claim_years & context_years
-        name_matches = claim_names & context_names
-        
+        claim_num_entries, claim_years = self._extract_numeric_and_year_entities(claim)
+        context_num_entries, context_years = self._extract_numeric_and_year_entities(context)
+
+        # Match numbers / amounts / percentages
+        matched_number_displays: List[str] = []
+        unmatched_number_displays: List[str] = []
+        matched_context_num_indices: set[int] = set()
+        for c_entry in claim_num_entries:
+            matched_idx = next(
+                (
+                    idx
+                    for idx, ctx_entry in enumerate(context_num_entries)
+                    if self._numbers_match(c_entry, ctx_entry)
+                ),
+                None,
+            )
+            if matched_idx is not None:
+                matched_number_displays.append(c_entry[3])
+                matched_context_num_indices.add(matched_idx)
+            else:
+                unmatched_number_displays.append(c_entry[3])
+
+        # Match years (counted once, never duplicated in numbers)
+        context_year_set = set(context_years)
+        claim_year_set = set(claim_years)
+        matched_years = [year for year in claim_years if year in context_year_set]
+        unmatched_years = [year for year in claim_years if year not in context_year_set]
+
+        # Match proper nouns / capitalized named entities
+        claim_mid_names, claim_init_names = self._extract_name_entities(claim)
+        context_mid_names, context_init_names = self._extract_name_entities(context)
+        context_all_names = list(dict.fromkeys(context_mid_names + context_init_names))
+        context_all_name_set = set(context_all_names)
+        context_tokens = self._tokenize(context)
+        claim_tokens = self._tokenize(claim)
+
+        claim_all_name_set = set(claim_mid_names) | set(claim_init_names)
+        unmatched_context_names = [
+            name
+            for name in context_all_names
+            if name not in claim_all_name_set and name.lower() not in claim_tokens
+        ]
+
+        tracked_claim_names: List[str] = list(claim_mid_names)
+        for name in claim_init_names:
+            if name in context_all_name_set or name.lower() in context_tokens:
+                tracked_claim_names.append(name)
+            elif unmatched_context_names:
+                tracked_claim_names.append(name)
+
+        matched_names = [
+            name
+            for name in tracked_claim_names
+            if name in context_all_name_set or name.lower() in context_tokens
+        ]
+        unmatched_names = [
+            name
+            for name in tracked_claim_names
+            if name not in context_all_name_set and name.lower() not in context_tokens
+        ]
+
+        # Gather same-kind conflicting values, preferring top cited sentences
+        cited_text = " ".join(c.sentence for c in (citations or [])[:3])
+        cited_num_entries, cited_years = (
+            self._extract_numeric_and_year_entities(cited_text)
+            if cited_text
+            else ([], [])
+        )
+        cited_mid_names, cited_init_names = (
+            self._extract_name_entities(cited_text) if cited_text else ([], [])
+        )
+        cited_all_names = list(dict.fromkeys(cited_mid_names + cited_init_names))
+
+        def _unmatched_ctx_numbers(entries: List[Tuple[str, str, str, str]]) -> List[str]:
+            return [
+                entry[3]
+                for entry in entries
+                if not any(self._numbers_match(c_entry, entry) for c_entry in claim_num_entries)
+            ]
+
+        conflicting_numbers = _unmatched_ctx_numbers(cited_num_entries) or [
+            entry[3]
+            for idx, entry in enumerate(context_num_entries)
+            if idx not in matched_context_num_indices
+        ]
+        conflicting_years = [
+            year for year in cited_years if year not in claim_year_set
+        ] or [year for year in context_years if year not in claim_year_set]
+        conflicting_names = [
+            name
+            for name in cited_all_names
+            if name not in claim_all_name_set and name.lower() not in claim_tokens
+        ] or unmatched_context_names
+
+        mismatches: List[Dict[str, Any]] = []
+        for year in unmatched_years:
+            mismatches.append(
+                {
+                    "type": "year",
+                    "claim_value": year,
+                    "context_values": conflicting_years[:3],
+                }
+            )
+        for num_display in unmatched_number_displays:
+            mismatches.append(
+                {
+                    "type": "number",
+                    "claim_value": num_display,
+                    "context_values": conflicting_numbers[:3],
+                }
+            )
+        for name in unmatched_names:
+            mismatches.append(
+                {
+                    "type": "name",
+                    "claim_value": name,
+                    "context_values": conflicting_names[:3],
+                }
+            )
+
         # Calculate score
-        total_entities = len(claim_numbers) + len(claim_years) + len(claim_names)
-        matched_entities = len(number_matches) + len(year_matches) + len(name_matches)
-        
+        claim_numbers_display = [entry[3] for entry in claim_num_entries]
+        total_entities = (
+            len(claim_numbers_display) + len(claim_years) + len(tracked_claim_names)
+        )
+        matched_entities = (
+            len(matched_number_displays) + len(matched_years) + len(matched_names)
+        )
+
         if total_entities == 0:
             score = 1.0  # No entities to match = neutral
         else:
             score = matched_entities / total_entities
-        
+
         return score, {
-            "numbers": {"in_claim": list(claim_numbers), "matched": list(number_matches)},
-            "years": {"in_claim": list(claim_years), "matched": list(year_matches)},
-            "names": {"in_claim": list(claim_names), "matched": list(name_matches)}
+            "numbers": {
+                "in_claim": claim_numbers_display,
+                "matched": matched_number_displays,
+                "unmatched": unmatched_number_displays,
+            },
+            "years": {
+                "in_claim": claim_years,
+                "matched": matched_years,
+                "unmatched": unmatched_years,
+            },
+            "names": {
+                "in_claim": tracked_claim_names,
+                "matched": matched_names,
+                "unmatched": unmatched_names,
+            },
+            "mismatches": mismatches,
         }
     
     # =========================================================================
@@ -580,6 +823,8 @@ class FactVerifier:
         # Check citation support types
         support_citations = [c for c in citations if c.support_type == "supports"]
         refute_citations = [c for c in citations if c.support_type == "refutes"]
+        mismatches = entity_details.get("mismatches", [])
+        has_entity_mismatch = bool(mismatches)
         
         # Build reasoning
         reasoning_parts = []
@@ -592,6 +837,23 @@ class FactVerifier:
         entity_info = entity_details.get("numbers", {})
         if entity_info.get("matched"):
             reasoning_parts.append(f"Numbers matched: {', '.join(entity_info['matched'])}")
+
+        year_info = entity_details.get("years", {})
+        if year_info.get("matched"):
+            reasoning_parts.append(f"Years matched: {', '.join(year_info['matched'])}")
+
+        for mismatch in mismatches:
+            ctx_vals = mismatch.get("context_values") or []
+            if ctx_vals:
+                reasoning_parts.append(
+                    f"Entity mismatch ({mismatch['type']}): claim '{mismatch['claim_value']}' "
+                    f"conflicts with context '{', '.join(ctx_vals)}'"
+                )
+            else:
+                reasoning_parts.append(
+                    f"Entity mismatch ({mismatch['type']}): claim '{mismatch['claim_value']}' "
+                    "not found in context"
+                )
         
         if has_negation:
             reasoning_parts.append("Warning: Negation conflict detected")
@@ -602,6 +864,11 @@ class FactVerifier:
         if has_negation and len(refute_citations) > len(support_citations):
             verdict = "REFUTED"
             confidence = min(0.9, aggregate + 0.2)
+        elif has_entity_mismatch:
+            # A differing or unsupported year, amount/number, or named entity
+            # must never be reported as heuristically SUPPORTED (#720).
+            verdict = "NEUTRAL" if aggregate >= 0.4 else "INSUFFICIENT_EVIDENCE"
+            confidence = min(aggregate, 0.65)
         elif aggregate >= 0.7 and len(support_citations) >= len(refute_citations):
             verdict = "SUPPORTED"
             confidence = aggregate
