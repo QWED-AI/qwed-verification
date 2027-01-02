@@ -34,9 +34,12 @@ path ends in `/v22`. Read "Upgrading to 22.0.0" below.
   and `nan` are values as before.
 - **Agent tools, for code that calls the registry (#804):** a
   `max_uses_per_day` of 0 refuses every use; it was read as no limit. Leave
-  it `None` for no limit. Uses are counted per tool by exact name,
-  and every attempt the permission let through counts, whether or not the
-  tool then ran.
+  it `None` for no limit. A tool's uses are today's `ToolCall` rows for
+  its exact name, which `ToolApprovalSystem.approve_tool_call` writes
+  whether or not the tool then runs. `check_permission` records nothing: a
+  caller that uses it alone must call `approve_tool_call` after it, in the
+  same session, or the use is not counted. The server's tool-call route
+  calls both.
 - **`SchemaVerifier`, for library callers (#834):** a Python value that
   reuses a container so that, with every route expanded, it passes 100,000
   nodes is `BLOCKED` with a work-limit reason. A cyclic value is refused as
@@ -47,8 +50,9 @@ path ends in `/v22`. Read "Upgrading to 22.0.0" below.
   `http://localhost` no longer sees its requests. Run a local server, or
   give the client an `https://` base URL.
 - **SQL:** the server image and `requirements.txt` move to sqlglot 30.41.0.
-  `ARRAY_UNION`, `ZIP_WITH` and `MAP_VALUES` are admitted in the dialects
-  where they are built in, and refused elsewhere, as under older sqlglot.
+  With it, `ARRAY_UNION`, `ZIP_WITH` and `MAP_VALUES` are admitted only in
+  the dialects where they are built in. The package still allows sqlglot
+  from 28.0.0, and before 30.41.0 all three are refused in every dialect.
 - **A stored `proof_ref`:** no server route refuses an answer 21.0.0 gave.
   Audit records and signed tokens are not affected.
 - **Not fixed yet:** `Money.round()` rounds to a cent, and `str(Money)` shows
